@@ -35,7 +35,7 @@ func Run(ctx context.Context, cfg interface{ Reload(context.Context) error }, op
 		return err
 	}
 	if isNil(cfg) || len(watchers) == 0 {
-		return errors.New("reload target and watchers required")
+		return errors.New("conf: reload target and watchers required")
 	}
 	if opts.Debounce == 0 {
 		opts.Debounce = 75 * time.Millisecond
@@ -47,7 +47,7 @@ func Run(ctx context.Context, cfg interface{ Reload(context.Context) error }, op
 		opts.RetryMax = 30 * time.Second
 	}
 	if opts.Debounce < 0 || opts.RetryInitial <= 0 || opts.RetryMax < opts.RetryInitial {
-		return errors.New("invalid reload interval")
+		return errors.New("conf: invalid reload interval")
 	}
 
 	ctx, cancel := context.WithCancel(ctx)
@@ -59,14 +59,14 @@ func Run(ctx context.Context, cfg interface{ Reload(context.Context) error }, op
 	}()
 	for _, w := range watchers {
 		if isNil(w) {
-			return errors.New("nil watcher")
+			return errors.New("conf: nil watcher")
 		}
 		ch, err := w.Watch(ctx)
 		if err != nil {
 			return err
 		}
 		if ch == nil {
-			return errors.New("watcher returned nil channel")
+			return errors.New("conf: watcher returned nil channel")
 		}
 		workers.Go(func() {
 			for {

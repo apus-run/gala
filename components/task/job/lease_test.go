@@ -708,3 +708,44 @@ func TestLeaseLockerPanicIsRecovered(t *testing.T) {
 		t.Fatalf("Run() error = %v, want *PanicError unlock boom", err)
 	}
 }
+
+type panickingRefreshLocker struct {
+	unlocks atomic.Int32
+}
+
+func (l *panickingRefreshLocker) Lock(context.Context) error    { return nil }
+func (l *panickingRefreshLocker) Refresh(context.Context) error { panic("refresh boom") }
+func (l *panickingRefreshLocker) Unlock(context.Context) error {
+	l.unlocks.Add(1)
+	return nil
+}
+
+func TestLeaseRefreshPanicIsRecovered(t *testing.T) {
+	locker := &panickingRefreshLocker{}
+	r := NewRegistry(WithLockerProvider(
+		fixedProvider(locker),
+		WithLockRefreshInterval(5*time.Millisecond),
+	))
+	if err := r.Register("boom", func(ctx context.Context) error {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(2 * time.Second):
+			return errors.New("job context was not canceled after refresh panic")
+		}
+	}); err != nil {
+		t.Fatalf("Register() error = %v", err)
+	}
+
+	err := r.Run(context.Background(), Invocation{Name: "boom"})
+	var panicErr *PanicError
+	if !errors.As(err, &panicErr) || panicErr.Value != "refresh boom" {
+		t.Fatalf("Run() error = %v, want *PanicError refresh boom", err)
+	}
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("Run() error = %v, want context.Canceled joined in", err)
+	}
+	if got := locker.unlocks.Load(); got != 1 {
+		t.Fatalf("Unlock called %d times, want 1", got)
+	}
+}

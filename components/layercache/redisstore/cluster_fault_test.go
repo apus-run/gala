@@ -451,12 +451,12 @@ func testFaultASK(t *testing.T, ctx context.Context, f *faultFleet, c *redis.Clu
 	}
 	require.NotEmpty(t, third)
 	require.NoError(t, c.Set(ctx, third, "third", 20*time.Second).Err())
-	values, err := store.MGet(ctx, []string{physical, stable, third})
+	values, err := store.GetMany(ctx, []string{physical, stable, third})
 	require.NoError(t, err)
 	require.Len(t, values, 3)
 	broken := redisIntegrationKey(ns, tag+":broken")
 	require.NoError(t, c.RPush(ctx, broken, "wrong-type").Err())
-	partial, err := store.MGet(ctx, []string{physical, stable, third, broken})
+	partial, err := store.GetMany(ctx, []string{physical, stable, third, broken})
 	require.ErrorContains(t, err, "WRONGTYPE")
 	require.Len(t, partial, 3, "healthy ASK/source/third-primary snapshots must survive an unrelated error")
 	conditional := redisIntegrationKey(ns, tag+":conditional")
@@ -476,10 +476,10 @@ func testFaultASK(t *testing.T, ctx context.Context, f *faultFleet, c *redis.Clu
 	_, ok, err = store.AcquireLease(ctx, lease, "b", time.Minute)
 	require.NoError(t, err)
 	require.False(t, ok)
-	receipts, err := store.MSet(ctx, map[string][]byte{physical: values[physical].Data, conditional: []byte("pipeline"), third: []byte("third-updated")}, 10*time.Second)
+	receipts, err := store.SetMany(ctx, map[string][]byte{physical: values[physical].Data, conditional: []byte("pipeline"), third: []byte("third-updated")}, 10*time.Second)
 	require.NoError(t, err)
 	require.Len(t, receipts, 3)
-	written, err := store.MGet(ctx, []string{physical, conditional, third})
+	written, err := store.GetMany(ctx, []string{physical, conditional, third})
 	require.NoError(t, err)
 	require.Len(t, written, 3)
 	require.Equal(t, []byte("pipeline"), written[conditional].Data)
@@ -701,6 +701,16 @@ func testFaultFailover(t *testing.T, ctx context.Context, f *faultFleet, c *redi
 	waitFaultSignal(t, ctx, refreshStarted)
 	short := tag + ":ttl"
 	require.NoError(t, view.Set(ctx, short, "expires", layercache.TTL(600*time.Millisecond)))
+	// Every winning write precedes the same-shard replication barrier.
+	var verifyRefresh []func()
+	if kind == "crash" {
+		for _, winner := range []struct {
+			write     string
+			loseReply bool
+		}{{"set", false}, {"set_many", true}, {"touch", false}, {"touch", true}} {
+			verifyRefresh = append(verifyRefresh, holdFlexibleRefresh(t, ctx, f, c, protocol, ns, tag, replica, winner.write, winner.loseReply))
+		}
+	}
 	faultReplicationBarrier(t, ctx, primary, redisIntegrationKey(ns, tag+":barrier"))
 	var heal func()
 	if kind == "crash" {
@@ -731,14 +741,14 @@ func testFaultFailover(t *testing.T, ctx context.Context, f *faultFleet, c *redi
 	for key := range healthyPackets {
 		requested = append(requested, key)
 	}
-	partial, partialErr := store.MGet(partialCtx, requested)
+	partial, partialErr := store.GetMany(partialCtx, requested)
 	stopPartial()
+	t.Logf("fault batch confirmed snapshots=%d error=%v", len(partial), partialErr)
 	for key, value := range healthyPackets {
 		if kind != "crash" {
 			require.Equal(t, value, partial[key].Data, "[fault:partial_batch]")
 		}
 	}
-	t.Logf("fault batch confirmed snapshots=%d error=%v", len(partial), partialErr)
 	for _, k := range append(keys, key) {
 		require.NoError(t, base.InvalidateLocal(ctx, k))
 	}
@@ -770,6 +780,9 @@ func testFaultFailover(t *testing.T, ctx context.Context, f *faultFleet, c *redi
 	c.ReloadState(ctx)
 	t.Logf("automatic failover slot=%d %s -> %s", slot, oldPrimary, promoted)
 	require.Eventually(t, func() bool { got, err := view.Get(ctx, key); return err == nil && got == "baseline" }, 10*time.Second, 50*time.Millisecond)
+	for _, verify := range verifyRefresh {
+		verify()
+	}
 	_, ok, err = store.AcquireLease(ctx, lease, "owner-b", time.Minute)
 	require.NoError(t, err)
 	require.False(t, ok, "replicated live lease must not be stolen")
@@ -784,10 +797,10 @@ func testFaultFailover(t *testing.T, ctx context.Context, f *faultFleet, c *redi
 			require.NoError(t, err)
 			batch[p] = value
 		}
-		receipts, err := store.MSet(ctx, batch, time.Minute)
+		receipts, err := store.SetMany(ctx, batch, time.Minute)
 		require.NoError(t, err)
 		require.Len(t, receipts, 3, "[fault:crash_batch_write]")
-		t.Log("post-promotion cross-primary MSet confirmed 3 receipts")
+		t.Log("post-promotion cross-primary SetMany confirmed 3 receipts")
 	}
 	require.NoError(t, view.Set(ctx, missing[0], "new"))
 	resume()
@@ -989,7 +1002,7 @@ func testFaultClusterDown(t *testing.T, ctx context.Context, f *faultFleet, c *r
 		require.NoError(t, base.InvalidateLocal(ctx, k))
 	}
 	require.NoError(t, base.InvalidateLocal(ctx, key))
-	packets, err := store.MGet(ctx, requested)
+	packets, err := store.GetMany(ctx, requested)
 	require.ErrorContains(t, err, "CLUSTERDOWN", "[fault:down_batch]")
 	require.Empty(t, packets, "no shard confirmed a snapshot during CLUSTERDOWN")
 	var originCalls atomic.Int64
@@ -1006,7 +1019,7 @@ func testFaultClusterDown(t *testing.T, ctx context.Context, f *faultFleet, c *r
 	for _, k := range keys {
 		writes[redisIntegrationKey(ns, k)] = []byte("unconfirmed")
 	}
-	receipts, err := store.MSet(ctx, writes, time.Minute)
+	receipts, err := store.SetMany(ctx, writes, time.Minute)
 	require.ErrorContains(t, err, "CLUSTERDOWN")
 	require.Empty(t, receipts, "[fault:down_receipt]")
 	deadline, acquired, err := store.AcquireLease(ctx, healthyLease, "owner-b", time.Minute)

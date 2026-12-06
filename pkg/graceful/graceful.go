@@ -44,7 +44,7 @@ import (
 
 // ErrTimeout is returned when not all registered goroutines finish within the
 // graceful timeout | 超过优雅关停时限仍未全部退出时返回 ErrTimeout.
-var ErrTimeout = errors.New("timeout error")
+var ErrTimeout = errors.New("graceful: timeout error")
 
 // Gracefuller is the contract of a graceful shutdown helper | Gracefuller 是优雅关停辅助器的契约.
 type Gracefuller interface {
@@ -124,6 +124,7 @@ func (g *Graceful) SetGracefulTimeout(timeout time.Duration) {
 // 然后按 sync.WaitGroup 等待所有主 goroutine 结束。
 // 注意：Await 是同步（阻塞）调用，不能放进 goroutine，应放在 main 函数末尾。
 func (g *Graceful) Await() error {
+	defer signal.Stop(g.osSigsCh)
 	select {
 	case <-g.ctx.Done():
 		slog.Info("context done, graceful shutdown started")

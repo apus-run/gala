@@ -92,7 +92,7 @@ var _ dlock.Locker = (*Lock)(nil)
 // 之前调用一次 [Init] 建表或迁移。
 func NewLock(_ context.Context, db *gorm.DB, opts ...dlock.Option) (*Lock, error) {
 	if db == nil {
-		return nil, fmt.Errorf("dlock/gorm: nil gorm db")
+		return nil, errors.New("dlock/gorm: nil gorm db")
 	}
 
 	o := dlock.ApplyOptions(opts...)
@@ -122,7 +122,7 @@ func NewLock(_ context.Context, db *gorm.DB, opts ...dlock.Option) (*Lock, error
 // 该表之前调用一次；并发调用没有同步保护。
 func Init(ctx context.Context, db *gorm.DB) error {
 	if db == nil {
-		return fmt.Errorf("dlock/gorm: nil gorm db")
+		return errors.New("dlock/gorm: nil gorm db")
 	}
 	if err := db.WithContext(ctx).AutoMigrate(&GORMLock{}); err != nil {
 		return fmt.Errorf("dlock/gorm: migrate gorm_locks: %w", err)

@@ -17,6 +17,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/apus-run/gala/components/plugin"
 )
@@ -60,10 +61,17 @@ func (p *servicePlugin) Install(a *App) error {
 // run 复刻 Lifecycle 文档的宿主写法：AfterStop 无条件 Join，启动中途失败也一样。
 func run(ctx context.Context, reg *plugin.Registry[*App]) (err error) {
 	a := &App{}
-	defer func() { err = errors.Join(err, a.Life.RunAfterStop(ctx)) }()
+	defer func() {
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		err = errors.Join(err, a.Life.RunAfterStop(cleanup))
+	}()
 
 	ps, err := reg.Select("config", "db", "http")
 	if err != nil {
+		return err
+	}
+	if _, err = plugin.Inspect(nil, ps...); err != nil {
 		return err
 	}
 	if err = plugin.Install(a, ps...); err != nil {

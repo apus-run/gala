@@ -22,7 +22,7 @@ const (
 
 // ErrSessionInvalid means the session is expired, revoked, or already rotated
 // | ErrSessionInvalid 表示会话已过期、已吊销或已轮换.
-var ErrSessionInvalid = errors.New("session expired, revoked, or already rotated")
+var ErrSessionInvalid = errors.New("authn: session expired, revoked, or already rotated")
 
 // SessionClaims binds a token to one generation of a login session.
 // Subject identifies the user; business permissions remain the caller's concern.

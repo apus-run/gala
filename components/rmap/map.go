@@ -39,6 +39,7 @@ package rmap
 import (
 	"context"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -135,7 +136,7 @@ const (
 // 客户端应在退出前调用 Close 停止更新并释放资源，此后成为只读的时点快照.
 func Join(ctx context.Context, name string, rdb *redis.Client) (*Map, error) {
 	if !isValidRedisKeyName(name) {
-		return nil, fmt.Errorf("pulse map: not a valid map name %q", name)
+		return nil, fmt.Errorf("rmap: not a valid map name %q", name)
 	}
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
@@ -370,14 +371,14 @@ func (sm *Map) SetAndWait(ctx context.Context, key, value string) (string, error
 	case <-ctx.Done():
 		return "", ctx.Err()
 	case <-sm.done:
-		return "", fmt.Errorf("pulse map: %s is stopped", sm.Name)
+		return "", fmt.Errorf("rmap: %s is stopped", sm.Name)
 	case ev := <-notifyCh:
 		if ev.key == key && ev.value == value {
 			return prev, nil
 		}
 		// This shouldn't happen as we only send matching notifications
 		// 不应发生：我们只发送匹配的通知
-		return "", fmt.Errorf("pulse map: received unexpected notification key=%s value=%s", ev.key, ev.value)
+		return "", fmt.Errorf("rmap: received unexpected notification key=%s value=%s", ev.key, ev.value)
 	}
 }
 
@@ -438,7 +439,7 @@ func (sm *Map) Inc(ctx context.Context, key string, delta int) (int, error) {
 	}
 	v, err := strconv.ParseInt(res.(string), 10, 64)
 	if err != nil {
-		return 0, fmt.Errorf("pulse map: %s: %s", key, err)
+		return 0, fmt.Errorf("rmap: %s: %s", key, err)
 	}
 	return int(v), nil
 }
@@ -675,7 +676,7 @@ func (sm *Map) init(ctx context.Context) error {
 		sm.setIfNotExistsScript,
 	} {
 		if err := script.Load(ctx, sm.rdb).Err(); err != nil {
-			return fmt.Errorf("pulse map: %s failed to load Lua scripts %v: %w", sm.Name, script, err)
+			return fmt.Errorf("rmap: %s failed to load Lua scripts %v: %w", sm.Name, script, err)
 		}
 	}
 
@@ -684,7 +685,7 @@ func (sm *Map) init(ctx context.Context) error {
 	sm.sub = sm.rdb.Subscribe(ctx, sm.chankey)
 	_, err := sm.sub.Receive(ctx) // Fail fast if we can't subscribe.
 	if err != nil {
-		return fmt.Errorf("pulse map: %s failed to join: %w", sm.Name, err)
+		return fmt.Errorf("rmap: %s failed to join: %w", sm.Name, err)
 	}
 	sm.msgch = sm.sub.Channel()
 
@@ -698,7 +699,7 @@ func (sm *Map) init(ctx context.Context) error {
 	// 这不是问题——本地副本会被相同数据覆盖.
 	cmd := sm.rdb.HGetAll(ctx, sm.hashkey)
 	if err := cmd.Err(); err != nil {
-		return fmt.Errorf("pulse map: %s failed to read initial content: %w", sm.Name, err)
+		return fmt.Errorf("rmap: %s failed to read initial content: %w", sm.Name, err)
 	}
 	sm.content = cmd.Val()
 
@@ -834,19 +835,19 @@ func (sm *Map) runLuaScript(ctx context.Context, name string, script *redis.Scri
 	sm.lock.RLock()
 	if sm.closing && name != "reset" {
 		sm.lock.RUnlock()
-		return "", fmt.Errorf("pulse map: %s is stopped", sm.Name)
+		return "", fmt.Errorf("rmap: %s is stopped", sm.Name)
 	}
 	sm.lock.RUnlock()
 	key := args[0].(string)
 	if len(key) == 0 {
-		return nil, fmt.Errorf("pulse map: %s key cannot be empty in %q", sm.Name, name)
+		return nil, fmt.Errorf("rmap: %s key cannot be empty in %q", sm.Name, name)
 	}
 	if strings.Contains(key, "=") {
-		return nil, fmt.Errorf("pulse map: %s key %q cannot contain '=' in %q", sm.Name, key, name)
+		return nil, fmt.Errorf("rmap: %s key %q cannot contain '=' in %q", sm.Name, key, name)
 	}
 	res, err := script.EvalSha(ctx, sm.rdb, []string{sm.hashkey, sm.chankey}, args...).Result()
 	if err != nil && err != redis.Nil {
-		return nil, fmt.Errorf("pulse map: %s failed to run %q for key %s: %w", sm.Name, name, key, err)
+		return nil, fmt.Errorf("rmap: %s failed to run %q for key %s: %w", sm.Name, name, key, err)
 	}
 
 	return res, nil
@@ -890,12 +891,12 @@ func isValidRedisKeyName(key string) bool {
 // unpackString 按 struct.pack "ic0" 格式从缓冲读取带长度前缀的字符串.
 func unpackString(data []byte) (string, []byte, error) {
 	if len(data) < 4 {
-		return "", nil, fmt.Errorf("buffer too short for length")
+		return "", nil, errors.New("rmap: buffer too short for length")
 	}
 	length := int(binary.LittleEndian.Uint32(data))
 	data = data[4:]
 	if len(data) < length {
-		return "", nil, fmt.Errorf("buffer too short for string")
+		return "", nil, errors.New("rmap: buffer too short for string")
 	}
 	return string(data[:length]), data[length:], nil
 }

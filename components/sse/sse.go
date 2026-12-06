@@ -81,6 +81,18 @@ type Event struct {
 	Retry time.Duration
 }
 
+// JSON decodes Data into a fresh T using encoding/json/v2.
+// On failure it returns the zero value of T and the original decoding error.
+// JSON 用 encoding/json/v2 将 Data 解码到一个新的 T 值，失败时返回 T 的零值和原始解码错误。
+func (e Event) JSON[T any]() (T, error) {
+	var value T
+	if err := json.Unmarshal(e.Data, &value); err != nil {
+		var zero T
+		return zero, err
+	}
+	return value, nil
+}
+
 // Writer sends events on one HTTP response. It is safe for concurrent use, so
 // a heartbeat goroutine may share it with the event loop, but like the
 // http.ResponseWriter it wraps it must not be used after the handler returns.

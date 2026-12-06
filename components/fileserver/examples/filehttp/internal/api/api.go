@@ -16,12 +16,15 @@
 package api
 
 import (
+	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
 
+	"github.com/apus-run/gala/components/fileserver/examples/filehttp/internal/model"
 	"github.com/apus-run/gala/components/fileserver/examples/filehttp/internal/service"
 	"github.com/apus-run/gala/components/ginx"
 	"github.com/apus-run/gala/pkg/errorsx"
@@ -161,12 +164,15 @@ func mustUser(c *ginx.Context) (uint64, bool) {
 // the error, and the body carries the business code and message.
 // fail 组装错误响应体：ginx.W 用错误里的 HTTP 状态写回，body 带上业务码与消息。
 func fail(err error) (ginx.Result, error) {
-	res := ginx.Result{Msg: err.Error()}
 	var e *errorsx.Error
-	if errors.As(err, &e) {
-		res.Code = e.Code
+	if errors.As(err, &e) && e != nil {
+		msg := e.Message
+		if msg == "" {
+			msg = http.StatusText(e.Code)
+		}
+		return ginx.Result{Code: e.Code, Msg: msg}, err
 	}
-	return res, err
+	return ginx.Result{Code: http.StatusInternalServerError, Msg: http.StatusText(http.StatusInternalServerError)}, err
 }
 
 func ok(msg string, data any) (ginx.Result, error) {
@@ -247,24 +253,52 @@ func (h *FileHandler) ListFiles(c *ginx.Context) (ginx.Result, error) {
 	if !valid {
 		return ginx.Result{}, ginx.ErrNoResponse
 	}
-	page, _ := strconv.Atoi(c.DefaultQuery("page", "1"))
-	pageSize, _ := strconv.Atoi(c.DefaultQuery("page_size", "20"))
-	items, total, err := h.svc.List(c.Request.Context(), uid, c.Context.Query("folder"), page, pageSize)
-	if err != nil {
-		return fail(err)
-	}
-	return ok("", gin.H{"data": items, "total": total, "page": page, "page_size": pageSize})
+	return fileList(c, func(page model.FilePage) ([]model.FileListItem, int64, error) {
+		return h.svc.List(c.Request.Context(), uid, c.Context.Query("folder"), page)
+	})
 }
 
 // ListAllFiles returns the public file list across all users | ListAllFiles 获取所有用户的公开文件列表。
 func (h *FileHandler) ListAllFiles(c *ginx.Context) (ginx.Result, error) {
-	page, _ := strconv.Atoi(c.DefaultQuery("page", "1"))
-	pageSize, _ := strconv.Atoi(c.DefaultQuery("page_size", "20"))
-	items, total, err := h.svc.ListAllFiles(c.Request.Context(), page, pageSize)
+	return fileList(c, func(page model.FilePage) ([]model.PublicFileItem, int64, error) {
+		return h.svc.ListAllFiles(c.Request.Context(), page)
+	})
+}
+
+func fileList[T interface{ Position() model.FilePosition }](c *ginx.Context, list func(model.FilePage) ([]T, int64, error)) (ginx.Result, error) {
+	number, _ := strconv.Atoi(c.DefaultQuery("page", "1"))
+	size, _ := strconv.Atoi(c.DefaultQuery("page_size", "20"))
+	page := model.NewFilePage(number, size)
+	// The empty cursor explicitly requests the first page without a count.
+	if token, present := c.Request.URL.Query()["cursor"]; present {
+		if c.Request.URL.Query().Has("page") || len(token) != 1 {
+			return fail(errorsx.BadRequest("INVALID_PAGE").WithMessage("choose either page or one cursor"))
+		}
+		page.After = &model.FilePosition{}
+		if token[0] != "" {
+			data, err := base64.RawURLEncoding.DecodeString(token[0])
+			if err != nil || json.Unmarshal(data, page.After) != nil || page.After.ID == 0 {
+				return fail(errorsx.BadRequest("INVALID_CURSOR").WithMessage("invalid file cursor"))
+			}
+		}
+	}
+	items, total, err := list(page)
 	if err != nil {
 		return fail(err)
 	}
-	return ok("", gin.H{"data": items, "total": total, "page": page, "page_size": pageSize})
+	if page.After == nil {
+		return ok("", gin.H{"data": items, "total": total, "page": page.Number, "page_size": page.Size})
+	}
+	next := ""
+	if len(items) > page.Size {
+		items = items[:page.Size]
+		data, err := json.Marshal(items[len(items)-1].Position())
+		if err != nil {
+			return fail(err)
+		}
+		next = base64.RawURLEncoding.EncodeToString(data)
+	}
+	return ok("", gin.H{"data": items, "next_cursor": next, "page_size": page.Size})
 }
 
 // FileMetaUpdate renames a file (authenticated, ownership checked) | FileMetaUpdate 更新文件名称（需认证，校验归属）。

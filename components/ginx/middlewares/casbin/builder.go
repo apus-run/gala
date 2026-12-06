@@ -136,13 +136,13 @@ func (cfg Builder) handler(empty bool, check func(*gin.Context, string) (bool, e
 
 func (cfg Builder) normalized() (Builder, error) {
 	if cfg.enforcer == nil {
-		return cfg, errors.New("casbin middleware: Enforcer is required")
+		return cfg, errors.New("ginx/casbin: Enforcer is required")
 	}
 	if isNil(cfg.enforcer) {
-		return cfg, errors.New("casbin middleware: typed nil Enforcer")
+		return cfg, errors.New("ginx/casbin: typed nil Enforcer")
 	}
 	if cfg.lookup == nil {
-		return cfg, errors.New("casbin middleware: Lookup is required")
+		return cfg, errors.New("ginx/casbin: Lookup is required")
 	}
 	if cfg.skip == nil {
 		cfg.skip = func(*gin.Context) bool { return false }

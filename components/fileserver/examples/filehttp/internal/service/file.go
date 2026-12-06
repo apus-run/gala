@@ -82,7 +82,7 @@ type FileService interface {
 	OpenByHash(ctx context.Context, hash string, off, length int64) (io.ReadCloser, error)
 	// List returns the user's files under folder ("" is the root).
 	// List 返回用户在 folder 目录下的文件（"" 为根）。
-	List(ctx context.Context, userID uint64, folder string, page, pageSize int) ([]model.FileListItem, int64, error)
+	List(ctx context.Context, userID uint64, folder string, page model.FilePage) ([]model.FileListItem, int64, error)
 	// Replace replaces the hash owned by the user with new content: keeps the
 	// display name and folder; the old content is removed by reference count.
 	// Replace 用新内容替换用户名下的 hash：保留显示名与目录，旧内容按引用计数移除。
@@ -94,7 +94,7 @@ type FileService interface {
 	CreateFolder(ctx context.Context, userID uint64, path string) error
 	DeleteFolder(ctx context.Context, userID uint64, path string) error
 	// ListAllFiles returns the public list of every registered file | ListAllFiles 分页返回全部登记文件的公开列表。
-	ListAllFiles(ctx context.Context, page, pageSize int) ([]model.PublicFileItem, int64, error)
+	ListAllFiles(ctx context.Context, page model.FilePage) ([]model.PublicFileItem, int64, error)
 	// Rename renames the user's display name for the hash | Rename 重命名该用户对指定哈希的显示名。
 	Rename(ctx context.Context, userID uint64, hash, name string) error
 	// Remove deletes the user's link; the physical object is deleted when the
@@ -294,13 +294,11 @@ func (s *fileSvc) OpenByHash(ctx context.Context, hash string, off, length int64
 }
 
 // List returns the user's files under a folder, paginated | List 分页返回用户在目录下的文件.
-func (s *fileSvc) List(ctx context.Context, userID uint64, folder string, page, pageSize int) ([]model.FileListItem, int64, error) {
+func (s *fileSvc) List(ctx context.Context, userID uint64, folder string, page model.FilePage) ([]model.FileListItem, int64, error) {
 	if err := validateFolder(folder); err != nil {
 		return nil, 0, err
 	}
-	return listPage(page, pageSize, func(offset, limit int) ([]model.FileListItem, int64, error) {
-		return s.repo.ListUserFiles(ctx, userID, folder, offset, limit)
-	})
+	return s.repo.ListUserFiles(ctx, userID, folder, page)
 }
 
 // Folders lists the user's folders | Folders 列出用户的文件夹.
@@ -342,23 +340,8 @@ func (s *fileSvc) DeleteFolder(ctx context.Context, userID uint64, path string) 
 }
 
 // ListAllFiles returns the public file list, paginated | ListAllFiles 分页返回公开文件列表.
-func (s *fileSvc) ListAllFiles(ctx context.Context, page, pageSize int) ([]model.PublicFileItem, int64, error) {
-	return listPage(page, pageSize, func(offset, limit int) ([]model.PublicFileItem, int64, error) {
-		return s.repo.ListAllFiles(ctx, offset, limit)
-	})
-}
-
-// listPage normalizes the pagination parameters and delegates to the query
-// function.
-// listPage 归一分页参数后委托给查询函数。
-func listPage[T any](page, pageSize int, query func(offset, limit int) ([]T, int64, error)) ([]T, int64, error) {
-	if page < 1 {
-		page = 1
-	}
-	if pageSize < 1 || pageSize > 50 {
-		pageSize = 20
-	}
-	return query((page-1)*pageSize, pageSize)
+func (s *fileSvc) ListAllFiles(ctx context.Context, page model.FilePage) ([]model.PublicFileItem, int64, error) {
+	return s.repo.ListAllFiles(ctx, page)
 }
 
 // Rename renames the user's display name for the hash | Rename 重命名该用户对指定哈希的显示名.
@@ -446,7 +429,7 @@ func (s *fileSvc) bestEffortRemove(ctx context.Context, key string) {
 func stagingKey() (string, error) {
 	var b [16]byte
 	if _, err := rand.Read(b[:]); err != nil {
-		return "", fmt.Errorf("staging key: %w", err)
+		return "", fmt.Errorf("service: staging key: %w", err)
 	}
 	return fmt.Sprintf("staging/%s/%x", time.Now().Format("2006/01/02"), b), nil
 }

@@ -30,7 +30,7 @@ const (
 // key prefix, which this plugin keeps for itself.
 //
 // ErrReservedMetadata 在实例元数据使用了本插件保留的 "gala." key 前缀时返回.
-var ErrReservedMetadata = errors.New("consul registry: metadata key uses reserved prefix \"gala.\"")
+var ErrReservedMetadata = errors.New("registry/consul: metadata key uses reserved prefix \"gala.\"")
 
 // agentService is the body of PUT /v1/agent/service/register.
 // agentService 是 PUT /v1/agent/service/register 的请求体.
@@ -86,10 +86,10 @@ func toAgentService(ins *registry.ServiceInstance, o *Options) (*agentService, e
 	}
 	endpoints, err := json.Marshal(ins.Endpoints)
 	if err != nil {
-		return nil, fmt.Errorf("consul registry: encode endpoints: %w", err)
+		return nil, fmt.Errorf("registry/consul: encode endpoints: %w", err)
 	}
 	if len(endpoints) > maxMetaValue {
-		return nil, fmt.Errorf("consul registry: endpoints take %d bytes, Consul allows %d per meta value",
+		return nil, fmt.Errorf("registry/consul: endpoints take %d bytes, Consul allows %d per meta value",
 			len(endpoints), maxMetaValue)
 	}
 	meta[metaID] = ins.ID

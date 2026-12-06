@@ -47,7 +47,7 @@ func NewWithLookup(bindings map[string]string, lookup func(string) (string, bool
 func Scan(environ func() []string, mapping func(string) (string, bool)) *Source {
 	return &Source{load: func(ctx context.Context) (map[string]any, error) {
 		if environ == nil || mapping == nil {
-			return nil, errors.New("invalid scan callbacks")
+			return nil, errors.New("conf/env: invalid scan callbacks")
 		}
 		bindings := make(map[string]string)
 		values := make(map[string]string)
@@ -61,7 +61,7 @@ func Scan(environ func() []string, mapping func(string) (string, bool)) *Source 
 			}
 			if path, use := mapping(name); use {
 				if _, dup := bindings[name]; dup {
-					return nil, errors.New("duplicate environment variable")
+					return nil, errors.New("conf/env: duplicate environment variable")
 				}
 				bindings[name], values[name] = path, value
 			}
@@ -97,7 +97,7 @@ func prepareBindings(bindings map[string]string) ([]binding, error) {
 			if strings.IndexFunc(name, unicode.IsControl) >= 0 {
 				return nil, err
 			}
-			return nil, fmt.Errorf("environment variable %s: %w", name, err)
+			return nil, fmt.Errorf("conf/env: environment variable %s: %w", name, err)
 		}
 		ordered = append(ordered, binding{name: name, path: path})
 	}

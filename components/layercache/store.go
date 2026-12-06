@@ -70,6 +70,32 @@ func (c *Cache) acceptRemote(ctx context.Context, t *ticket, e Entry, err error,
 	}
 	return e, nil
 }
+
+// A Store can return joined errors. A miss accompanied by a backend failure
+// cannot establish absence or authorize a loader to replace the value.
+func confirmedCacheMiss(err error) bool {
+	return confirmedAbsence(err, ErrMiss, nil)
+}
+
+// A wrapped absence is conclusive only if every joined cause indicates absence.
+func confirmedAbsence(err, sentinel, alternative error) bool {
+	if err == nil || errors.Is(err, ErrCorrupt) {
+		return false
+	}
+	if !errors.Is(err, sentinel) && (alternative == nil || !errors.Is(err, alternative)) {
+		return false
+	}
+	var joined interface{ Unwrap() []error }
+	if errors.As(err, &joined) {
+		for _, cause := range joined.Unwrap() {
+			if !confirmedAbsence(cause, sentinel, alternative) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 func validateSnapshot(e Entry) error {
 	if e.ExpiresAt.IsZero() {
 		return ErrInvalidTTL
@@ -125,6 +151,9 @@ func (c *Cache) commitEntry(ctx context.Context, t *ticket, data []byte, i ItemO
 		if err := c.contextError(ctx); err != nil {
 			return committed, err
 		}
+		if i.receipt != nil {
+			*i.receipt = deadline
+		}
 		if !i.skipLocal {
 			c.setLocal(t.key, Entry{Data: data}, deadline)
 		}
@@ -136,7 +165,10 @@ func (c *Cache) commitEntry(ctx context.Context, t *ticket, data []byte, i ItemO
 // All writes, including refresh, share this backend-first commit path.
 // 包括刷新在内的所有写入都走这条"后端优先"的提交路径。
 func (c *Cache) writeEntry(ctx context.Context, key string, data []byte, i ItemOptions) (bool, error) {
-	ttl := c.ttl(i.ttl, isNegative(data))
+	ttl := i.ttl
+	if negative := isNegative(data); i.flexible == nil || negative {
+		ttl = c.ttl(ttl, negative)
+	}
 	if ttl <= 0 {
 		return false, ErrInvalidTTL
 	}
@@ -149,7 +181,13 @@ func (c *Cache) writeEntry(ctx context.Context, key string, data []byte, i ItemO
 		return committed, err
 	}
 	if !i.skipLocal {
-		c.setLocal(key, Entry{Data: data}, deadline)
+		localDeadline := c.setLocal(key, Entry{Data: data}, deadline)
+		if c.remote == nil {
+			deadline = localDeadline
+		}
+	}
+	if i.receipt != nil {
+		*i.receipt = deadline
 	}
 	return true, nil
 }
@@ -165,7 +203,7 @@ func (c *Cache) writeRemote(ctx context.Context, key string, data []byte, ttl ti
 	if mode == SetAlways {
 		deadline, err = c.remote.Set(op, key, data, ttl)
 	} else {
-		r, ok := c.remote.(ConditionalRemote)
+		r, ok := c.remote.(ConditionalStore)
 		if !ok {
 			return time.Time{}, ErrUnsupported
 		}
@@ -222,14 +260,20 @@ func (c *Cache) removeLocal(key string) {
 		c.local.Remove(key)
 	}
 }
-func (c *Cache) setLocal(key string, e Entry, deadline time.Time) {
+func (c *Cache) setLocal(key string, e Entry, deadline time.Time) time.Time {
 	if c.local == nil {
-		return
+		return time.Time{}
 	}
-	c.removeLocal(key)
-	if localDeadline := time.Now().Add(c.opts.localTTL); localDeadline.Before(deadline) {
+	if localDeadline := time.Now().Add(c.opts.localTTL); localDeadline.Before(deadline) && (c.remote != nil || !hasFlexibleStamp(e.Data)) {
 		deadline = localDeadline
 	}
+	c.putLocal(key, e, deadline)
+	return deadline
+}
+
+// putLocal writes an authoritative local deadline (or the capped L1 deadline).
+func (c *Cache) putLocal(key string, e Entry, deadline time.Time) {
+	c.removeLocal(key)
 	e.ExpiresAt = deadline
 	if ttl := time.Until(deadline); ttl > 0 {
 		c.local.Set(key, e, ttl)
@@ -270,11 +314,22 @@ func (c *Cache) encode(value any, negative bool) ([]byte, error) {
 	return append([]byte{'L', 'C', 2, kind}, payload...), nil
 }
 func envelope(data []byte) (byte, []byte, error) {
-	if len(data) < 4 || !bytes.Equal(data[:2], []byte("LC")) || (data[2] != 1 && data[2] != 2) {
+	data = originalPacket(data)
+	if len(data) < 4 || !bytes.Equal(data[:2], []byte("LC")) {
 		return 0, nil, ErrCorrupt
 	}
 	kind := data[3]
 	payload := data[4:]
+	switch data[2] {
+	case 1, 2:
+	case flexibleVersion:
+		if !hasFlexibleStamp(data) || kind == 1 {
+			return 0, nil, ErrCorrupt
+		}
+		payload = data[flexibleHeaderSize:]
+	default:
+		return 0, nil, ErrCorrupt
+	}
 	if kind > 4 || (data[2] == 1 && kind > 1) || (kind == 0 && len(payload) == 0) || ((kind == 1 || kind == 4) && len(payload) != 0) {
 		return 0, nil, ErrCorrupt
 	}

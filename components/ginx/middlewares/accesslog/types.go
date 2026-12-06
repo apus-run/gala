@@ -46,30 +46,42 @@ type responseWriter struct {
 	al *AccessLog
 	gin.ResponseWriter
 	maxLength int64
+	buf       []byte
 }
 
 // WriteHeader records the status, then delegates | WriteHeader 记录状态码后委托底层写入.
-func (r responseWriter) WriteHeader(statusCode int) {
+func (r *responseWriter) WriteHeader(statusCode int) {
 	r.al.StatusCode = statusCode
 	r.ResponseWriter.WriteHeader(statusCode)
 }
 
-// Write captures the (truncated) body, then delegates | Write 捕获（截断后的）响应体后委托底层写入.
-func (r responseWriter) Write(data []byte) (int, error) {
-	curLen := int64(len(data))
-	if curLen >= r.maxLength {
-		data = data[:r.maxLength]
+func (r *responseWriter) capture(data []byte) {
+	if r.maxLength <= 0 {
+		return
 	}
-	r.al.RespBody = string(data)
+	remaining := int(r.maxLength) - len(r.buf)
+	if remaining <= 0 {
+		return
+	}
+	if len(data) > remaining {
+		data = data[:remaining]
+	}
+	r.buf = append(r.buf, data...)
+	r.al.RespBody = string(r.buf)
+}
+
+// Write captures the (truncated) body for logging, then delegates the full payload
+// | Write 捕获（截断后的）响应体用于日志，并把完整数据委托给底层写入.
+func (r *responseWriter) Write(data []byte) (int, error) {
+	r.capture(data)
 	return r.ResponseWriter.Write(data)
 }
 
-// WriteString captures the (truncated) body, then delegates | WriteString 捕获（截断后的）响应体后委托底层写入.
-func (r responseWriter) WriteString(data string) (int, error) {
-	curLen := int64(len(data))
-	if curLen >= r.maxLength {
-		data = data[:r.maxLength]
+// WriteString captures the (truncated) body for logging, then delegates the full payload
+// | WriteString 捕获（截断后的）响应体用于日志，并把完整数据委托给底层写入.
+func (r *responseWriter) WriteString(data string) (int, error) {
+	if r.maxLength > 0 && len(r.buf) < int(r.maxLength) {
+		r.capture([]byte(data))
 	}
-	r.al.RespBody = data
 	return r.ResponseWriter.WriteString(data)
 }

@@ -488,7 +488,7 @@ func (av AnyValue) AsString() (string, error) {
 		}
 		val = string(valueOf.Bytes())
 	default:
-		return "", errors.New("未兼容类型，暂时无法转换")
+		return "", errors.New("value: 未兼容类型，暂时无法转换")
 	}
 
 	return val, nil

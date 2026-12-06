@@ -2,13 +2,17 @@ package repo
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"testing"
 
+	"github.com/stretchr/testify/require"
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 
+	"github.com/apus-run/gala/components/db"
+	"github.com/apus-run/gala/components/db/internal/query"
 	"github.com/apus-run/gala/components/db/page"
 )
 
@@ -18,24 +22,180 @@ type UserModel struct {
 	Email string `gorm:"uniqueIndex"`
 }
 
-func setupTestDB(t *testing.T) *gorm.DB {
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+func setupTestDB(t *testing.T, opts ...gorm.Option) db.Provider {
+	t.Helper()
+	p, err := db.NewDB(sqlite.Open(":memory:"), opts...)
 	if err != nil {
 		t.Fatalf("Failed to open test database: %v", err)
 	}
-	if err := db.AutoMigrate(&UserModel{}); err != nil {
+	t.Cleanup(func() { _ = p.Close() })
+	if err := p.DB(t.Context()).AutoMigrate(&UserModel{}); err != nil {
 		t.Fatalf("Failed to migrate test database: %v", err)
 	}
-	return db
+	return p
+}
+
+func TestScalarQueriesMatchFind(t *testing.T) {
+	for _, name := range []string{"ordinal order", "scoped model", "distinct query callback"} {
+		t.Run(name, func(t *testing.T) {
+			r, g := newItemRepo(t)
+			seedItems(t, g)
+			ctx := t.Context()
+			if name == "distinct query callback" {
+				require.NoError(t, g.Callback().Query().Before("gorm:query").Register("test:distinct", func(q *gorm.DB) {
+					q.Distinct()
+				}))
+			}
+			require.NoError(t, g.Transaction(func(tx *gorm.DB) error {
+				switch name {
+				case "ordinal order":
+					tx = tx.Order("2 DESC")
+				case "scoped model":
+					tx = tx.Scopes(func(q *gorm.DB) *gorm.DB { return q.Model(&Item{ID: 2}) })
+				}
+				q := r.WithTransaction(tx).WhereNotNull("id").Offset(1)
+				rows, err := q.Find(ctx)
+				require.NoError(t, err)
+				require.Len(t, rows, 3)
+				count, err := q.Count(ctx)
+				require.NoError(t, err)
+				require.EqualValues(t, len(rows), count)
+				exists, err := q.Exists(ctx)
+				require.NoError(t, err)
+				require.True(t, exists)
+				meta, page, err := q.Paginate(2, 1).Execute(ctx)
+				require.NoError(t, err)
+				require.EqualValues(t, 4, meta.Total)
+				require.Len(t, page, 1)
+				return nil
+			}))
+		})
+	}
+}
+
+func TestScalarQueriesApplyLiveQueryFilters(t *testing.T) {
+	r, g := newItemRepo(t)
+	seedItems(t, g)
+	ctx := t.Context()
+	var calls int
+	require.NoError(t, g.Callback().Query().Before("gorm:query").Register("test:tenant", func(q *gorm.DB) {
+		if !q.DryRun {
+			calls++
+			q.Where("grp = ?", "x")
+		}
+	}))
+	q := r.WhereNotNull("id")
+	count, err := q.Count(ctx)
+	require.NoError(t, err)
+	require.EqualValues(t, 2, count)
+	exists, err := r.Where("grp", "y").Exists(ctx)
+	require.NoError(t, err)
+	require.False(t, exists)
+	meta, rows, err := q.Paginate(1, 3).Execute(ctx)
+	require.NoError(t, err)
+	require.EqualValues(t, 2, meta.Total)
+	require.Len(t, rows, 2)
+	require.Equal(t, 4, calls)
+}
+
+func TestScalarQueriesPreserveGroupPositions(t *testing.T) {
+	r, g := newItemRepo(t)
+	seedItems(t, g)
+	ctx := t.Context()
+	require.NoError(t, g.Transaction(func(tx *gorm.DB) error {
+		q := r.WithTransaction(tx.Group("1, 2")).WhereNotNull("id")
+		rows, err := q.Find(ctx)
+		require.NoError(t, err)
+		require.Len(t, rows, 4)
+		n, err := q.Count(ctx)
+		require.NoError(t, err)
+		require.EqualValues(t, len(rows), n)
+		exists, err := q.Offset(1).Exists(ctx)
+		require.NoError(t, err)
+		require.True(t, exists)
+		meta, pageRows, err := q.Paginate(2, 1).Execute(ctx)
+		require.NoError(t, err)
+		require.EqualValues(t, len(rows), meta.Total)
+		require.Len(t, pageRows, 1)
+		return nil
+	}))
+}
+
+func TestResultColumnsClosesRowsOnCallbackError(t *testing.T) {
+	_, g := newItemRepo(t)
+	pool, err := g.DB()
+	require.NoError(t, err)
+	var cursor *sql.Rows
+	rejected := errors.New("metadata rejected")
+	require.NoError(t, g.Callback().Row().After("gorm:row").Register("test:reject_metadata", func(q *gorm.DB) {
+		cursor, _ = q.Statement.Dest.(*sql.Rows)
+		q.AddError(rejected)
+	}))
+	t.Cleanup(func() {
+		if cursor != nil {
+			_ = cursor.Close()
+		}
+	})
+	compiled := g.Session(&gorm.Session{DryRun: true}).Select("COUNT(*) AS score").Find(&[]Item{})
+	require.NoError(t, compiled.Error)
+	_, err = query.ResultColumns(compiled, false)
+	require.ErrorIs(t, err, rejected)
+	require.NotNil(t, cursor)
+	require.Zero(t, pool.Stats().InUse)
+}
+
+func TestPluckUsesFinalTransactionScope(t *testing.T) {
+	r, g := newItemRepo(t)
+	require.NoError(t, g.Create(&[]Item{{Grp: "x", Score: 1}, {Grp: "x", Score: 1}, {Grp: "y", Score: 2}}).Error)
+	ctx := t.Context()
+	require.NoError(t, g.Transaction(func(tx *gorm.DB) error {
+		r := r.WithTransaction(tx.Scopes(func(q *gorm.DB) *gorm.DB { return q.Distinct() }))
+		groups, err := r.Pluck(ctx, "grp")
+		require.NoError(t, err)
+		require.ElementsMatch(t, []any{"x", "y"}, groups)
+		groups, err = r.WhereNotNull("id").Pluck(ctx, "items.grp")
+		require.NoError(t, err)
+		require.ElementsMatch(t, []any{"x", "y"}, groups)
+		names, err := r.PluckString(ctx, "Grp")
+		require.NoError(t, err)
+		require.ElementsMatch(t, []string{"x", "y"}, names)
+		scores, err := r.PluckInt(ctx, "score")
+		require.NoError(t, err)
+		require.ElementsMatch(t, []int{1, 2}, scores)
+		return nil
+	}))
+}
+
+func TestFirstRespectsFinalWindow(t *testing.T) {
+	r, g := newItemRepo(t)
+	seedItems(t, g)
+	ctx := t.Context()
+	_, err := r.Limit(0).First(ctx)
+	require.ErrorIs(t, err, ErrRecordNotFound)
+	require.NoError(t, g.Transaction(func(tx *gorm.DB) error {
+		empty := r.WithTransaction(tx.Scopes(func(q *gorm.DB) *gorm.DB { return q.Limit(0) }))
+		_, err := empty.First(ctx)
+		require.ErrorIs(t, err, ErrRecordNotFound)
+		_, err = empty.FindByID(ctx, 1)
+		require.ErrorIs(t, err, ErrRecordNotFound)
+		scoped := r.WithTransaction(tx.Scopes(func(q *gorm.DB) *gorm.DB {
+			return q.Where("grp = ?", "y").Order("score DESC")
+		}))
+		row, err := scoped.First(ctx)
+		require.NoError(t, err)
+		require.Equal(t, "d", row.Name)
+		_, err = scoped.FindByID(ctx, 1)
+		require.ErrorIs(t, err, ErrRecordNotFound)
+		return nil
+	}))
 }
 
 func TestConnectDB(t *testing.T) {
-	db := setupTestDB(t)
-	sqlDB, err := db.DB()
+	p := setupTestDB(t)
+	sqlDB, err := p.DB(t.Context()).DB()
 	if err != nil {
 		t.Fatalf("Failed to get sql.DB from gorm.DB: %v", err)
 	}
-	defer sqlDB.Close()
 
 	if err := sqlDB.Ping(); err != nil {
 		t.Fatalf("Failed to ping database: %v", err)
@@ -53,16 +213,14 @@ type UserRepository interface {
 // userRepository implements UserRepository
 type userRepository struct {
 	Repository[UserModel]
-	db *gorm.DB
 }
 
-func NewUserRepository(db *gorm.DB) UserRepository {
-	var baseRepo Repository[UserModel]
-	baseRepo = NewGormRepository(db, UserModel{}, "users")
-	return &userRepository{
-		Repository: baseRepo,
-		db:         db,
+func NewUserRepository(p db.Provider) (UserRepository, error) {
+	r, err := NewGormRepository[UserModel](p)
+	if err != nil {
+		return nil, err
 	}
+	return &userRepository{Repository: r}, nil
 }
 
 func (r *userRepository) FindByEmail(ctx context.Context, email string) (*UserModel, error) {
@@ -77,13 +235,14 @@ func (r *userRepository) FindByEmail(ctx context.Context, email string) (*UserMo
 }
 
 func TestRepoCRUD(t *testing.T) {
-	db := setupTestDB(t)
-	userRepo := NewUserRepository(db)
+	p := setupTestDB(t)
+	userRepo, err := NewUserRepository(p)
+	require.NoError(t, err)
 
 	ctx := context.Background()
 	// Create
 	user := &UserModel{Name: "John Doe", Email: "moocss@163.com"}
-	err := userRepo.Create(ctx, user)
+	err = userRepo.Create(ctx, user)
 	if err != nil {
 		t.Fatalf("Failed to create user: %v", err)
 	}
@@ -108,19 +267,19 @@ func TestRepoCRUD(t *testing.T) {
 }
 
 func TestGormPaginate(t *testing.T) {
-	db := setupTestDB(t)
+	p := setupTestDB(t)
 
 	for i := range 25 {
 		user := &UserModel{
 			Name:  fmt.Sprintf("user-%02d", i),
 			Email: fmt.Sprintf("user-%02d@example.com", i),
 		}
-		if err := db.Create(user).Error; err != nil {
+		if err := p.DB(t.Context()).Create(user).Error; err != nil {
 			t.Fatalf("seed user: %v", err)
 		}
 	}
 
-	userRepo := NewGormRepository(db, UserModel{}, "users")
+	userRepo := mustRepository[UserModel](t, p)
 
 	// 调用方事先设置的 Limit/Offset 不能影响总数与分页参数。
 	meta, rows, err := userRepo.Limit(5).Offset(3).OrderBy("id", "ASC").Paginate(2, 10).Execute(context.Background())
@@ -150,9 +309,35 @@ func TestGormPaginate(t *testing.T) {
 	}
 }
 
+func TestFirstPageOverridesExistingWindow(t *testing.T) {
+	r, g := newItemRepo(t)
+	seedItems(t, g)
+	ctx := t.Context()
+	q := r.OrderBy("id", "asc").Limit(1).Offset(2)
+	check := func(q Query[Item]) {
+		t.Helper()
+		meta, rows, err := q.Paginate(1, 2).Execute(ctx)
+		require.NoError(t, err)
+		require.EqualValues(t, 4, meta.Total)
+		require.Equal(t, "ab", names(rows))
+	}
+	check(q)
+	rows, err := q.Offset(0).Find(ctx)
+	require.NoError(t, err)
+	require.Equal(t, "a", names(rows))
+
+	require.NoError(t, g.Transaction(func(tx *gorm.DB) error {
+		scoped := r.WithTransaction(tx.Scopes(func(q *gorm.DB) *gorm.DB {
+			return q.Scopes(func(q *gorm.DB) *gorm.DB { return q.Limit(1).Offset(3) })
+		}))
+		check(scoped.OrderBy("id", "asc"))
+		return nil
+	}))
+}
+
 func TestGormPaginateEmpty(t *testing.T) {
-	db := setupTestDB(t)
-	userRepo := NewGormRepository(db, UserModel{}, "users")
+	p := setupTestDB(t)
+	userRepo := mustRepository[UserModel](t, p)
 
 	meta, rows, err := userRepo.Limit(100).Paginate(1, 0).Execute(context.Background())
 	if err != nil {
@@ -170,11 +355,11 @@ func TestGormPaginateEmpty(t *testing.T) {
 }
 
 func TestGormPaginateBeyondEnd(t *testing.T) {
-	db := setupTestDB(t)
-	if err := db.Create(&UserModel{Name: "only", Email: "only@example.com"}).Error; err != nil {
+	p := setupTestDB(t)
+	if err := p.DB(t.Context()).Create(&UserModel{Name: "only", Email: "only@example.com"}).Error; err != nil {
 		t.Fatalf("seed user: %v", err)
 	}
-	userRepo := NewGormRepository(db, UserModel{}, "users")
+	userRepo := mustRepository[UserModel](t, p)
 
 	meta, rows, err := userRepo.Limit(100).Paginate(9, 10).Execute(context.Background())
 	if err != nil {

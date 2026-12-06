@@ -22,7 +22,7 @@ func (r *Renderer) Render(data any) (string, error) {
 	}
 
 	if r.template == nil {
-		return "", errors.New("invalid or nil template")
+		return "", errors.New("templatex: invalid or nil template")
 	}
 
 	buf := new(bytes.Buffer)

@@ -2,11 +2,13 @@ package sse_test
 
 import (
 	"bytes"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"sort"
 	"sync"
 	"testing"
@@ -108,6 +110,71 @@ func TestSendJSON(t *testing.T) {
 	}
 	if got := rec.Body.String(); got != "data: {\"delta\":\"hi\"}\n\ndata: ok\n\n" {
 		t.Fatalf("stream corrupted: %q", got)
+	}
+}
+
+type chatChunk struct {
+	Role  string `json:"role,omitzero"`
+	Delta string `json:"delta,omitzero"`
+}
+
+func TestEventJSONRoundTrip(t *testing.T) {
+	rec := httptest.NewRecorder()
+	w, err := sse.NewWriter(rec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := chatChunk{Role: "assistant"}
+	if err := w.SendJSON(first); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.SendJSON(map[string]string{"delta": "hi"}); err != nil {
+		t.Fatal(err)
+	}
+
+	r := sse.NewReader(rec.Body)
+	for i, want := range []chatChunk{first, {Delta: "hi"}} {
+		event, err := r.Next()
+		if err != nil {
+			t.Fatalf("Next for event %d: %v", i+1, err)
+		}
+		if got, err := event.JSON[chatChunk](); err != nil || got != want {
+			t.Errorf("event %d JSON() = (%+v, %v), want (%+v, nil)", i+1, got, err, want)
+		}
+	}
+}
+
+func TestEventJSONTypeErrorPreservesNextEvent(t *testing.T) {
+	const bad = `{"role":"assistant","delta":42}`
+	const good = `{"delta":"next"}`
+	r := sse.NewReader(bytes.NewBufferString("data: " + bad + "\n\ndata: " + good + "\n\n"))
+	event, err := r.Next()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var partial chatChunk
+	nativeErr := json.Unmarshal(event.Data, &partial)
+	if partial != (chatChunk{Role: "assistant"}) {
+		t.Fatalf("direct Unmarshal filled %+v, want only Role before the error", partial)
+	}
+	if typeErr, ok := nativeErr.(*json.SemanticError); !ok || typeErr.JSONPointer != "/delta" {
+		t.Fatalf("direct Unmarshal error = %v, want a type error at /delta", nativeErr)
+	}
+	got, err := event.JSON[chatChunk]()
+	if got != (chatChunk{}) {
+		t.Errorf("JSON() returned partial value %+v, want zero", got)
+	}
+	if !reflect.DeepEqual(err, nativeErr) {
+		t.Errorf("JSON() error = %T %v, want the unwrapped %T %v", err, err, nativeErr, nativeErr)
+	}
+
+	next, err := r.Next()
+	if err != nil {
+		t.Fatalf("Next after JSON error: %v", err)
+	}
+	if got, err := next.JSON[chatChunk](); err != nil || got != (chatChunk{Delta: "next"}) {
+		t.Errorf("next event JSON() = (%+v, %v), want delta next", got, err)
 	}
 }
 

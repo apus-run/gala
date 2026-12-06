@@ -45,26 +45,35 @@ func (b *Builder) SetTimeout(timeout time.Duration) *Builder {
 // Build returns the middleware returning 504 once the deadline expires
 // | Build 返回超时后返回 504 的中间件。
 func (b *Builder) Build() gin.HandlerFunc {
+	timeout := b.timeout
 	return func(c *gin.Context) {
+		if timeout <= 0 {
+			c.Next()
+			return
+		}
+
+		origReq := c.Request
 		// wrap the request context with a timeout
 		// 用带超时的 context 包装请求 context
-		ctx, cancel := context.WithTimeout(c.Request.Context(), b.timeout)
+		ctx, cancel := context.WithTimeout(origReq.Context(), timeout)
 
 		defer func() {
+			timedOut := ctx.Err() == context.DeadlineExceeded
 			// cancel to clear resources after finished
 			// 结束后 cancel 释放资源
 			cancel()
+			c.Request = origReq
 
 			// The status code cannot change once headers are written, or a
 			// JSON blob would be appended after the already-sent body.
 			// 已经写出响应头时不能再改状态码，否则会在已发出的响应体后追加一段 JSON
-			if ctx.Err() == context.DeadlineExceeded && !c.Writer.Written() {
+			if timedOut && !c.Writer.Written() {
 				log.Println("server timeout:", c.Request.Method, c.Request.URL.Path)
 
 				// write response and abort the request
 				// 写响应并中止请求
 				c.AbortWithStatusJSON(http.StatusGatewayTimeout, gin.H{
-					"code":    504,
+					"code":    http.StatusGatewayTimeout,
 					"message": http.StatusText(http.StatusGatewayTimeout),
 				})
 			}
@@ -72,9 +81,7 @@ func (b *Builder) Build() gin.HandlerFunc {
 
 		// replace request with context wrapped request
 		// 用包装后的 context 替换请求
-		c.Request = c.Request.WithContext(ctx)
+		c.Request = origReq.WithContext(ctx)
 		c.Next()
 	}
 }
-
-// cost.NewBuilder().Build() | 用法示例

@@ -34,6 +34,7 @@ package retry
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -75,16 +76,16 @@ func NewRetry(cfg Config) (strategy.Strategy, error) {
 	switch cfg.Type {
 	case "fixed":
 		if cfg.FixedInterval == nil {
-			return nil, fmt.Errorf("fixed 重试配置不能为空")
+			return nil, errors.New("retry: fixed 重试配置不能为空")
 		}
 		return strategy.NewFixedIntervalRetryStrategy(cfg.FixedInterval.Interval, cfg.FixedInterval.MaxRetries), nil
 	case "exponential":
 		if cfg.ExponentialBackoff == nil {
-			return nil, fmt.Errorf("exponential 重试配置不能为空")
+			return nil, errors.New("retry: exponential 重试配置不能为空")
 		}
 		return strategy.NewExponentialBackoffRetryStrategy(cfg.ExponentialBackoff.InitialInterval, cfg.ExponentialBackoff.MaxInterval, cfg.ExponentialBackoff.MaxRetries), nil
 	default:
-		return nil, fmt.Errorf("未知重试类型: %s", cfg.Type)
+		return nil, fmt.Errorf("retry: 未知重试类型: %s", cfg.Type)
 	}
 }
 
@@ -99,6 +100,16 @@ func Retry(ctx context.Context,
 	s strategy.Strategy,
 	bizFunc func() error,
 ) error {
+	return RetryWhen(ctx, s, nil, bizFunc)
+}
+
+// RetryWhen reports each result of fn to s, then calls shouldRetry on failure.
+// If shouldRetry returns false, RetryWhen returns the original error immediately.
+// Otherwise the strategy controls retries. A nil shouldRetry behaves like [Retry].
+//
+// RetryWhen 将每次执行结果上报给策略。失败时，shouldRetry 返回 false 则直接返回本次错误。
+// shouldRetry 返回 true 时，由策略决定重试次数和间隔。传入 nil 等同于调用 Retry。
+func RetryWhen(ctx context.Context, s strategy.Strategy, shouldRetry func(error) bool, fn func() error) error {
 	var (
 		timer   *time.Timer
 		retries int32
@@ -115,7 +126,7 @@ func Retry(ctx context.Context,
 		default:
 		}
 
-		err := bizFunc()
+		err := fn()
 		if nextStrategy := s.Report(err); nextStrategy != nil {
 			s = nextStrategy
 		}
@@ -124,11 +135,14 @@ func Retry(ctx context.Context,
 		if err == nil {
 			return nil
 		}
+		if shouldRetry != nil && !shouldRetry(err) {
+			return err
+		}
 
 		retries++
 		duration, ok := s.NextWithRetries(retries)
 		if !ok {
-			return fmt.Errorf("ekit: 重试耗尽, 原因: %w", err)
+			return fmt.Errorf("retry: 重试耗尽, 原因: %w", err)
 		}
 
 		if timer == nil {

@@ -49,7 +49,7 @@ func CompileWholeStringMatcher(re string, flags Flags) (WholeStringMatcher, erro
 	}
 	compiled, err := regexp.Compile(fmt.Sprintf("^(?%s:%s)$", flags.regexRepr(), re))
 	if err != nil {
-		return nil, errors.Wrap(err, "invalid regex")
+		return nil, errors.Wrap(err, "regex: invalid regex")
 	}
 	return &wholeStringMatcher{r: compiled}, nil
 }

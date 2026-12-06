@@ -28,6 +28,54 @@ func mustLoc(t testing.TB, name string) *time.Location {
 	return l
 }
 
+func TestDailyAtAndWeekdaysAt(t *testing.T) {
+	t.Parallel()
+
+	shanghai := mustLoc(t, "Asia/Shanghai")
+	// Friday 23:58 in Shanghai. Daily schedules can fire on Saturday.
+	after := time.Date(2026, time.June, 5, 15, 58, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name string
+		expr string
+		want string
+		next time.Time
+	}{
+		{"daily midnight", DailyAt(0, 0), "0 0 * * *", time.Date(2026, 6, 6, 0, 0, 0, 0, shanghai)},
+		{"daily last minute", DailyAt(23, 59), "59 23 * * *", time.Date(2026, 6, 5, 23, 59, 0, 0, shanghai)},
+		{"weekdays Friday", WeekdaysAt(23, 59), "59 23 * * MON-FRI", time.Date(2026, 6, 5, 23, 59, 0, 0, shanghai)},
+		{"weekdays skip weekend", WeekdaysAt(9, 5), "5 9 * * MON-FRI", time.Date(2026, 6, 8, 9, 5, 0, 0, shanghai)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.expr != tc.want {
+				t.Fatalf("expression = %q, want %q", tc.expr, tc.want)
+			}
+			schedule, err := NewSchedule("CRON_TZ=Asia/Shanghai " + tc.expr)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := schedule.Next(after); !got.Equal(tc.next) {
+				t.Fatalf("Next(%v) = %v, want %v", after, got, tc.next)
+			}
+		})
+	}
+}
+
+func TestAddRejectsInvalidTimeOfDay(t *testing.T) {
+	t.Parallel()
+
+	for name, at := range map[string]func(int, int) string{"DailyAt": DailyAt, "WeekdaysAt": WeekdaysAt} {
+		t.Run(name, func(t *testing.T) {
+			c := New()
+			for _, clock := range []struct{ hour, minute int }{{-1, 0}, {24, 0}, {0, -1}, {0, 60}} {
+				expr := at(clock.hour, clock.minute)
+				if err := c.Add("brief", expr, func() {}); err == nil {
+					t.Errorf("Add accepted %s(%d, %d) = %q", name, clock.hour, clock.minute, expr)
+				}
+			}
+		})
+	}
+}
+
 func TestNewScheduleParsing(t *testing.T) {
 	t.Parallel()
 

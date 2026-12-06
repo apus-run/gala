@@ -120,7 +120,7 @@ func (p *Producer) SendBatch(ctx context.Context, messages []*mq.Message) (mq.Se
 		return mq.SendResponse{}, err
 	}
 	if len(messages) == 0 {
-		return mq.SendResponse{}, errors.New("redisstream: empty batch")
+		return mq.SendResponse{}, errors.New("mq/rds: empty batch")
 	}
 	batch := make([]prepared, len(messages))
 	for i, m := range messages {
@@ -152,7 +152,7 @@ func (p *Producer) SendAsync(ctx context.Context, callback mq.AsyncSendCallback,
 		return err
 	}
 	if callback == nil {
-		return errors.New("redisstream: nil callback")
+		return errors.New("mq/rds: nil callback")
 	}
 	if err := ctx.Err(); err != nil {
 		return err

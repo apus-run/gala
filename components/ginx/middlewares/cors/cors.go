@@ -18,6 +18,7 @@ package cors
 
 import (
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -142,7 +143,14 @@ func WithMaxAge(maxAge time.Duration) CORSOption {
 
 // NewCORS creates a CORS from the defaults plus opts | NewCORS 基于默认值加 opts 创建 CORS。
 func NewCORS(opts ...CORSOption) *CORS {
-	cors := defaultCORS
+	cors := CORS{
+		allowCredentials: defaultCORS.allowCredentials,
+		allowHeaders:     slices.Clone(defaultCORS.allowHeaders),
+		maxAge:           defaultCORS.maxAge,
+		allowOrigins:     slices.Clone(defaultCORS.allowOrigins),
+		exposeHeaders:    slices.Clone(defaultCORS.exposeHeaders),
+		allowMethods:     slices.Clone(defaultCORS.allowMethods),
+	}
 	for _, opt := range opts {
 		opt.apply(&cors)
 	}
@@ -161,7 +169,14 @@ func (m *CORS) Build() gin.HandlerFunc {
 
 		origin := c.Request.Header.Get(originHeader)
 		if b, allowOrigins := isOriginAllowed(m.allowOrigins, origin); b {
-			m.setCORSHeader(c, allowOrigins)
+			// Never combine wildcard "*" with Access-Control-Allow-Credentials:
+			// reflecting an arbitrary Origin with credentials allows any site
+			// to read authenticated responses. Require explicit origins instead.
+			// 绝不将通配符 "*" 与 Access-Control-Allow-Credentials 组合：
+			// 把任意 Origin 回显并附带凭据头会让任意站点读取鉴权响应，须显式配置来源。
+			if !(m.allowCredentials && len(allowOrigins) == 1 && allowOrigins[0] == "*") {
+				m.setCORSHeader(c, allowOrigins)
+			}
 		}
 
 		if c.Request.Method == http.MethodOptions {

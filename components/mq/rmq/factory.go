@@ -36,10 +36,10 @@ func (f *Factory) NewProducer(config mq.ProducerConfig) (mq.Producer, error) {
 
 func producerOptions(config mq.ProducerConfig) ([]producer.Option, error) {
 	if len(config.Addr) == 0 {
-		return nil, errors.New("addr is empty")
+		return nil, errors.New("mq/rmq: addr is empty")
 	}
 	if config.RetryTimes < 0 || config.ProduceTimeout < 0 {
-		return nil, errors.New("negative retry count or produce timeout")
+		return nil, errors.New("mq/rmq: negative retry count or produce timeout")
 	}
 	opts := []producer.Option{
 		producer.WithNsResolver(NewCustomResolver(config.Addr)),
@@ -50,7 +50,7 @@ func producerOptions(config mq.ProducerConfig) ([]producer.Option, error) {
 		opts = append(opts, producer.WithSendMsgTimeout(config.ProduceTimeout))
 	}
 	if config.Compression != mq.CompressionNone {
-		return nil, errors.New("compression not supported")
+		return nil, errors.New("mq/rmq: compression not supported")
 	}
 	if config.ProducerGroup != nil {
 		opts = append(opts, producer.WithGroupName(*config.ProducerGroup))
@@ -62,13 +62,13 @@ func producerOptions(config mq.ProducerConfig) ([]producer.Option, error) {
 // NewConsumer creates a push Consumer for config | NewConsumer 依据 config 创建 push 消费者。
 func (f *Factory) NewConsumer(config mq.ConsumerConfig) (mq.Consumer, error) {
 	if len(config.Addr) == 0 {
-		return nil, errors.New("addr is empty")
+		return nil, errors.New("mq/rmq: addr is empty")
 	}
 	if config.Topic == "" {
-		return nil, errors.New("topic is empty")
+		return nil, errors.New("mq/rmq: topic is empty")
 	}
 	if config.ConsumerGroup == "" {
-		return nil, errors.New("consumer group is empty")
+		return nil, errors.New("mq/rmq: consumer group is empty")
 	}
 
 	opts := []consumer.Option{

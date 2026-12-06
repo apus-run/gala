@@ -2,6 +2,8 @@ package db
 
 import (
 	"context"
+	"maps"
+	"slices"
 
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -37,28 +39,38 @@ func NewDB(dialer gorm.Dialector, opts ...gorm.Option) (Provider, error) {
 	if err != nil {
 		return nil, err
 	}
+	db.TranslateError = true
 	return &provider{db: db}, nil
 }
 
 // Unwrap recovers the underlying *gorm.DB | Unwrap 取回底层 *gorm.DB。
 func Unwrap(db Provider) (*gorm.DB, bool) {
-	if p, ok := db.(*provider); ok && p.db != nil {
+	if p, ok := db.(*provider); ok && p != nil && p.db != nil {
 		return p.db, true
 	}
 	return nil, false
 }
 
-// withTranslateError enables TranslateError on a caller-supplied *gorm.Config.
-// Another Config must not be appended: gorm.Open applies Config by whole-value
-// assignment, so a later one overwrites the earlier one.
-// withTranslateError 在调用方已有的 *gorm.Config 上开启 TranslateError。
-// 不能再追加一个 Config：gorm.Open 按整体赋值应用 Config，后者会覆盖前者。
+// GORM sorts opts, then installs its pool, callbacks and clause builders on the
+// supplied config. Each open needs its own copy, even when providers share options.
 func withTranslateError(opts []gorm.Option) []gorm.Option {
-	for _, o := range opts {
-		if c, ok := o.(*gorm.Config); ok {
-			c.TranslateError = true
-			return opts
+	opts = slices.Clone(opts)
+	hasConfig := false
+	for i, opt := range opts {
+		if c, ok := opt.(*gorm.Config); ok {
+			var cfg gorm.Config
+			if c != nil {
+				cfg = *c
+				cfg.ClauseBuilders = maps.Clone(c.ClauseBuilders)
+				cfg.Plugins = maps.Clone(c.Plugins)
+			}
+			cfg.TranslateError = true
+			opts[i] = &cfg
+			hasConfig = true
 		}
+	}
+	if hasConfig {
+		return opts
 	}
 	return append(opts, &gorm.Config{TranslateError: true})
 }
@@ -92,8 +104,13 @@ func (p *provider) DB(ctx context.Context, opts ...Option) *gorm.DB {
 	if opt.tx != nil {
 		session = opt.tx
 	}
+	// An incoming transaction may already hold a chained statement.
+	session = session.WithContext(ctx)
 	if opt.debug {
 		session = session.Debug()
+	}
+	if !opt.withMaster && !opt.withDeleted && !opt.selectForUpdate {
+		return session
 	}
 	if opt.withMaster {
 		session = session.Clauses(dbresolver.Write)
@@ -104,7 +121,7 @@ func (p *provider) DB(ctx context.Context, opts ...Option) *gorm.DB {
 	if opt.selectForUpdate {
 		session = session.Clauses(clause.Locking{Strength: "UPDATE"})
 	}
-	return session.WithContext(ctx)
+	return session.Session(&gorm.Session{})
 }
 
 // TX runs fn inside a transaction, nested as a savepoint when ctx already
@@ -115,4 +132,23 @@ func (p *provider) TX(ctx context.Context, fn func(ctx context.Context) error, o
 	return p.DB(ctx, opts...).Transaction(func(tx *gorm.DB) error {
 		return fn(context.WithValue(ctx, txKey{p}, tx))
 	})
+}
+
+// TransactionValue passes opts to [Provider.TX] and calls fn with its transaction
+// context. It returns fn's value on success, or the zero value of T and the error
+// returned by TX. Writes in a nested transaction depend on the outer commit.
+// TransactionValue 将 opts 传给 [Provider.TX]，用事务上下文调用 fn。
+// TX 成功时返回 fn 的值，失败时返回 T 的零值和 TX 的错误。嵌套事务的写入由外层提交。
+func TransactionValue[T any](ctx context.Context, p Provider, fn func(txCtx context.Context) (T, error), opts ...Option) (T, error) {
+	var value T
+	err := p.TX(ctx, func(txCtx context.Context) error {
+		var err error
+		value, err = fn(txCtx)
+		return err
+	}, opts...)
+	if err != nil {
+		var zero T
+		return zero, err
+	}
+	return value, nil
 }

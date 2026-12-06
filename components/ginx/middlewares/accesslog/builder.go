@@ -5,13 +5,13 @@
 //
 // NewBuilder takes the sink that receives the assembled [AccessLog];
 // request/response body logging is off by default and enabled per Builder.
-// Bodies and URLs are truncated to MaxLength (1 KiB default); /ping, /pong
-// and /health are skipped until IgnoreRoutes adds more. Enabling the request
-// body reads it fully and rewinds it for downstream handlers.
+// Bodies and URLs are truncated to MaxLength (1 KiB default). The middleware
+// skips /ping, /pong and /health by default. When enabled, request body logging
+// peeks at most MaxLength bytes and leaves the body readable by the handler.
 // NewBuilder 接收汇聚 [AccessLog] 的输出函数；请求/响应体日志默认关闭，按
-// Builder 显式开启。响应体与 URL 截断到 MaxLength（默认 1 KiB）；/ping、/pong、
-// /health 默认跳过，IgnoreRoutes 可追加。开启请求体日志会整体读取并回填
-// Body，供下游继续读取。
+// Builder 显式开启。响应体与 URL 截断到 MaxLength（默认 1 KiB）。/ping、/pong、
+// /health 默认跳过，IgnoreRoutes 可追加。开启请求体日志时最多预读 MaxLength
+// 字节，下游仍可读取完整请求体。
 //
 // # Example | 示例
 //
@@ -22,9 +22,7 @@
 package accesslog
 
 import (
-	"bytes"
 	"context"
-	"io"
 	"net"
 	"os"
 	"strconv"
@@ -39,7 +37,7 @@ type Builder struct {
 	allowReqBody  atomic.Bool
 	allowRespBody atomic.Bool
 
-	// Max length of http response body and request URL | http 响应体与请求 URL 的最大长度.
+	// Maximum byte length of logged bodies and URLs.
 	maxLength atomic.Int64
 
 	// Routes whose logs are skipped | 忽略指定路由的日志打印.
@@ -77,9 +75,10 @@ func (b *Builder) AllowRespBody() *Builder {
 	return b
 }
 
-// MaxLength caps the logged body and URL length | MaxLength 限制日志中响应体与 URL 的长度。
+// MaxLength caps logged bodies and URLs in bytes. Nonpositive limits capture zero bytes.
+// MaxLength 限制日志中请求体、响应体与 URL 的字节数，非正上限按零处理。
 func (b *Builder) MaxLength(maxLength int64) *Builder {
-	b.maxLength.Store(maxLength)
+	b.maxLength.Store(max(0, maxLength))
 	return b
 }
 
@@ -95,6 +94,14 @@ func (b *Builder) IgnoreRoutes(routes ...string) *Builder {
 // Build returns the gin access-log middleware | Build 返回 gin 访问日志中间件。
 func (b *Builder) Build() gin.HandlerFunc {
 	pid := strconv.Itoa(os.Getpid())
+	logFunc := b.logFunc
+	if logFunc == nil {
+		logFunc = func(context.Context, *AccessLog) {}
+	}
+	ignoreRoutes := make(map[string]struct{}, len(b.ignoreRoutes))
+	for route := range b.ignoreRoutes {
+		ignoreRoutes[route] = struct{}{}
+	}
 	return func(c *gin.Context) {
 		start := time.Now()
 		maxLength := b.maxLength.Load()
@@ -103,7 +110,7 @@ func (b *Builder) Build() gin.HandlerFunc {
 
 		// ignore printing of the specified route
 		// 忽略指定路由的日志打印
-		if _, ok := b.ignoreRoutes[c.Request.URL.Path]; ok {
+		if _, ok := ignoreRoutes[c.Request.URL.Path]; ok {
 			c.Next()
 			return
 		}
@@ -123,17 +130,18 @@ func (b *Builder) Build() gin.HandlerFunc {
 		url := c.Request.URL
 		urlStr := url.String()
 		urlLen := int64(len(urlStr))
-		if urlLen >= maxLength {
+		if urlLen > maxLength {
 			urlStr = urlStr[:maxLength]
 		}
 		accessLog := &AccessLog{
 			PID:      pid,
 			Referer:  c.Request.Header.Get("Referer"),
-			Protocol: url.Scheme,
+			Protocol: c.Request.Proto,
 			Port:     port,
 			IP:       ip,
 			IPs:      c.Request.Header.Get("X-Forwarded-For"),
 			Host:     host,
+			ClientIP: c.ClientIP(),
 			URL:      urlStr,
 			UA:       c.Request.Header.Get("User-Agent"),
 
@@ -141,28 +149,14 @@ func (b *Builder) Build() gin.HandlerFunc {
 			Path:   url.Path,
 		}
 
-		if allowReqBody && c.Request.Body != nil {
-			// The error can be ignored; it does not affect the program.
-			// GetRawData is implemented as io.ReadAll(c.Request.Body).
-			// 可以直接忽略 error，不影响程序运行；
-			// GetRawData 实现了 io.ReadAll(c.Request.Body)。
-			body, _ := c.GetRawData()
-			// Request.Body is a stream that can only be read once, so put it
-			// back afterwards or later steps will read nothing.
-			// Request.Body 是一个 Stream（流）对象，只能读取一次；
-			// 读完之后要放回去，不然后续步骤是读不到的。
-			c.Request.Body = io.NopCloser(bytes.NewBuffer(body))
-
-			// Guard against an oversized body | 防止 body 内容过大，保护起来
-			if int64(len(body)) >= maxLength {
-				body = body[:maxLength]
-			}
-			// Mind the resource cost | 注意资源的消耗
+		if allowReqBody {
+			// Log the available bytes. The handler still receives any read error.
+			body, _ := PeekBody(c.Request, maxLength)
 			accessLog.ReqBody = string(body)
 		}
 
 		if allowRespBody {
-			c.Writer = responseWriter{
+			c.Writer = &responseWriter{
 				al:             accessLog,
 				ResponseWriter: c.Writer,
 				maxLength:      maxLength,
@@ -172,7 +166,8 @@ func (b *Builder) Build() gin.HandlerFunc {
 		defer func() {
 			duration := time.Since(start)
 			accessLog.Duration = duration.String()
-			b.logFunc(c, accessLog)
+			accessLog.StatusCode = c.Writer.Status()
+			logFunc(c, accessLog)
 		}()
 
 		c.Next()

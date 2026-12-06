@@ -21,7 +21,7 @@ func (s *Source) Load(ctx context.Context) (map[string]any, error) {
 		return nil, err
 	}
 	if s.flags == nil || !s.flags.Parsed() {
-		return nil, errors.New("parsed flag set required")
+		return nil, errors.New("conf/flagset: parsed flag set required")
 	}
 	tree := map[string]any{}
 	// Reserve all paths before requesting values from user-defined flag.Value.

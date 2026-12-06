@@ -128,7 +128,7 @@ func fsKey(fsys fs.FS, patterns []string) string {
 // 使用的 Renderer 实例。至少要指定 1 个文件名。
 func (r *Registry) LoadFiles(filenames ...string) *Renderer {
 	if len(filenames) == 0 {
-		return &Renderer{parseError: errors.New("at least 1 filename is required")}
+		return &Renderer{parseError: errors.New("templatex: at least 1 filename is required")}
 	}
 
 	// The prefix separates the key spaces of the three sources; %#v keeps

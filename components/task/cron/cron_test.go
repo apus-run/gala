@@ -195,6 +195,38 @@ func TestCronTimezones(t *testing.T) {
 	}
 }
 
+func TestCronWeekdaysAtUsesTaskTimezone(t *testing.T) {
+	t.Parallel()
+
+	const zone = "CRON_TZ=Asia/Shanghai "
+	for _, tc := range []struct {
+		name string
+		utc  time.Time
+		want int32
+	}{
+		{"Shanghai Saturday, UTC Friday", time.Date(2026, time.June, 5, 16, 5, 0, 0, time.UTC), 0},
+		{"Shanghai Monday, UTC Sunday", time.Date(2026, time.June, 7, 16, 5, 0, 0, time.UTC), 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := New(WithLocation(time.UTC))
+			var daily, weekdays atomic.Int32
+			c.MustAdd("daily", zone+DailyAt(0, 5), func() { daily.Add(1) })
+			c.MustAdd("weekdays", zone+WeekdaysAt(0, 5), func() { weekdays.Add(1) })
+
+			c.runDue(tc.utc)
+			if err := c.Shutdown(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if got := daily.Load(); got != 1 {
+				t.Fatalf("daily runs at 00:05 Shanghai = %d, want 1", got)
+			}
+			if got := weekdays.Load(); got != tc.want {
+				t.Errorf("weekday runs at 00:05 Shanghai = %d, want %d", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestCronSetTimezoneResetsDedup(t *testing.T) {
 	t.Parallel()
 
@@ -548,5 +580,69 @@ func TestCronStopFromInsideJobDoesNotBlock(t *testing.T) {
 	}
 	if err := c.Shutdown(context.Background()); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestCronShutdownNilContext(t *testing.T) {
+	t.Parallel()
+
+	c := New()
+	var ran atomic.Bool
+	c.MustAdd("a", "* * * * *", func() { ran.Store(true) })
+	c.runDue(time.Now())
+
+	if err := c.Shutdown(nil); err != nil {
+		t.Fatalf("Shutdown(nil) = %v, want nil", err)
+	}
+	if !ran.Load() {
+		t.Fatal("job did not finish before Shutdown(nil) returned")
+	}
+}
+
+func TestCronSkipIfRunningAfterReplaceFromRegular(t *testing.T) {
+	t.Parallel()
+
+	c := New()
+	started := make(chan struct{})
+	release := make(chan struct{})
+
+	c.MustAdd("j", "* * * * *", func() {
+		close(started)
+		<-release
+	})
+
+	base := time.Date(2026, 6, 1, 10, 0, 0, 0, time.UTC)
+	c.runDue(base)
+
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("original job did not start")
+	}
+
+	var replacedRuns atomic.Int32
+	c.MustAdd("j", "* * * * *", func() {
+		replacedRuns.Add(1)
+	}, SkipIfRunning())
+
+	// While the original non-SkipIfRunning version is still running, the
+	// replacement with SkipIfRunning must skip.
+	c.runDue(base.Add(time.Minute))
+
+	close(release)
+	if err := c.Shutdown(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got := replacedRuns.Load(); got != 0 {
+		t.Fatalf("replacement ran %d times while original was still running, want 0", got)
+	}
+
+	// Once the original finished, the replacement can run.
+	c.runDue(base.Add(2 * time.Minute))
+	if err := c.Shutdown(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got := replacedRuns.Load(); got != 1 {
+		t.Fatalf("replacement ran %d times after original finished, want 1", got)
 	}
 }

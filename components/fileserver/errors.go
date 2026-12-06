@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 )
 
 // Sentinel errors. Callers classify them with errors.Is only; drivers use
@@ -58,10 +59,11 @@ type Error struct {
 
 // Error returns the formatted message | Error 返回格式化的错误消息.
 func (e *Error) Error() string {
+	detail := strings.TrimPrefix(fmt.Sprint(e.Err), "fileserver: ")
 	if e.Key == "" {
-		return fmt.Sprintf("fileserver: %s: %v", e.Op, e.Err)
+		return fmt.Sprintf("fileserver: %s: %s", e.Op, detail)
 	}
-	return fmt.Sprintf("fileserver: %s %q: %v", e.Op, e.Key, e.Err)
+	return fmt.Sprintf("fileserver: %s %q: %s", e.Op, e.Key, detail)
 }
 
 // Unwrap returns the underlying error so errors.Is reaches both the sentinel

@@ -79,6 +79,9 @@ func New(opts ...Opt) (*tls.Config, error) {
 	cfg := &tls.Config{MinVersion: tls.VersionTLS12}
 
 	for _, opt := range opts {
+		if opt == nil {
+			continue
+		}
 		if err := opt(cfg); err != nil {
 			return nil, err
 		}
@@ -96,7 +99,7 @@ func WithKeyPair(cert, key []byte) Opt {
 	return func(cfg *tls.Config) error {
 		pair, err := tls.X509KeyPair(cert, key)
 		if err != nil {
-			return fmt.Errorf("unable to load keypair: %w", err)
+			return fmt.Errorf("tlscfg: unable to load keypair: %w", err)
 		}
 		cfg.Certificates = append(cfg.Certificates, pair)
 		return nil
@@ -111,15 +114,15 @@ func WithKeyPair(cert, key []byte) Opt {
 func WithDiskKeyPair(certPath, keyPath string) Opt {
 	return func(cfg *tls.Config) error {
 		if certPath == "" || keyPath == "" {
-			return errors.New("both cert and key paths must be specified")
+			return errors.New("tlscfg: both cert and key paths must be specified")
 		}
 		cert, err := os.ReadFile(certPath)
 		if err != nil {
-			return fmt.Errorf("unable to read cert at %q: %w", certPath, err)
+			return fmt.Errorf("tlscfg: unable to read cert at %q: %w", certPath, err)
 		}
 		key, err := os.ReadFile(keyPath)
 		if err != nil {
-			return fmt.Errorf("unable to read key at %q: %w", keyPath, err)
+			return fmt.Errorf("tlscfg: unable to read key at %q: %w", keyPath, err)
 		}
 		return WithKeyPair(cert, key)(cfg)
 	}
@@ -165,7 +168,7 @@ func WithCA(ca []byte, forKind ForKind) Opt {
 		}
 
 		if !(*pool).AppendCertsFromPEM(ca) {
-			return errors.New("no cert could be found in the ca bytes")
+			return errors.New("tlscfg: no cert could be found in the ca bytes")
 		}
 		return nil
 	}
@@ -179,11 +182,11 @@ func WithCA(ca []byte, forKind ForKind) Opt {
 func WithDiskCA(path string, forKind ForKind) Opt {
 	return func(cfg *tls.Config) error {
 		if path == "" {
-			return errors.New("ca path must be specified")
+			return errors.New("tlscfg: ca path must be specified")
 		}
 		ca, err := os.ReadFile(path)
 		if err != nil {
-			return fmt.Errorf("unable to read ca at %q: %w", path, err)
+			return fmt.Errorf("tlscfg: unable to read ca at %q: %w", path, err)
 		}
 		return WithCA(ca, forKind)(cfg)
 	}
@@ -223,7 +226,7 @@ func WithSystemCertPool() Opt {
 			if *pool == nil {
 				p, err := x509.SystemCertPool()
 				if err != nil {
-					return fmt.Errorf("unable to load system cert pool: %w", err)
+					return fmt.Errorf("tlscfg: unable to load system cert pool: %w", err)
 				}
 				*pool = p
 			}
@@ -317,11 +320,11 @@ func (t *Config) Config() (*tls.Config, error) {
 
 	minV, err := convertVersion(t.MinVersion, defaultMinTLSVersion)
 	if err != nil {
-		return nil, fmt.Errorf("invalid TLS min_version: %w", err)
+		return nil, fmt.Errorf("tlscfg: invalid TLS min_version: %w", err)
 	}
 	maxV, err := convertVersion(t.MaxVersion, defaultMaxTLSVersion)
 	if err != nil {
-		return nil, fmt.Errorf("invalid TLS max_version: %w", err)
+		return nil, fmt.Errorf("tlscfg: invalid TLS max_version: %w", err)
 	}
 
 	opts = append(opts, func(c *tls.Config) error {

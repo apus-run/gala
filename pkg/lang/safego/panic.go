@@ -11,7 +11,7 @@ type panicErr struct {
 
 // Error implements the error interface, printing the panic info and stack | 实现 error 接口，输出 panic 信息与堆栈.
 func (p *panicErr) Error() string {
-	return fmt.Sprintf("panic error: %v, \nstack: %s", p.info, string(p.stack))
+	return fmt.Sprintf("safego: panic error: %v, \nstack: %s", p.info, string(p.stack))
 }
 
 // NewPanicErr creates a new panic error.

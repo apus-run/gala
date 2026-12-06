@@ -5,7 +5,7 @@ go 1.27
 require (
 	github.com/a-h/templ v0.3.1070
 	github.com/apus-run/gala/components/conf v0.17.1
-	github.com/apus-run/gala/components/db v0.17.1
+	github.com/apus-run/gala/components/db v0.18.0
 	github.com/apus-run/gala/components/fileserver v0.17.1
 	github.com/apus-run/gala/components/fileserver/objectstore/s3 v0.17.1
 	github.com/apus-run/gala/components/ginx v0.17.1
@@ -23,6 +23,7 @@ require (
 	filippo.io/edwards25519 v1.2.0 // indirect
 	github.com/apus-run/gala/components/sse v0.17.1 // indirect
 	github.com/apus-run/gala/pkg/lang v0.17.1 // indirect
+	github.com/apus-run/gala/pkg/scope v0.18.0 // indirect
 	github.com/aws/aws-sdk-go-v2/aws/protocol/eventstream v1.7.22 // indirect
 	github.com/aws/aws-sdk-go-v2/credentials v1.18.10 // indirect
 	github.com/aws/aws-sdk-go-v2/feature/ec2/imds v1.18.6 // indirect
@@ -98,5 +99,11 @@ replace github.com/apus-run/gala/components/fileserver => ../../
 
 replace github.com/apus-run/gala/components/fileserver/objectstore/s3 => ../../objectstore/s3
 
-// TODO(release): db 发布 ctx 事务版本后删除，把 require 提到该版本。
+// TODO(release): db、page、where 发布 v0.18.0 后移除对应的本地 replace。
 replace github.com/apus-run/gala/components/db => ../../../db
+
+replace github.com/apus-run/gala/components/db/page => ../../../db/page
+
+replace github.com/apus-run/gala/components/db/where => ../../../db/where
+
+replace github.com/apus-run/gala/pkg/scope => ../../../../pkg/scope

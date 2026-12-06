@@ -291,7 +291,7 @@ func (s *chunkSvc) removeChunks(ctx context.Context, uploadID string, total int)
 	for i := 0; i < total; i++ {
 		key := chunkKey(uploadID, i)
 		if err := s.files.storage.Remove(ctx, key); err != nil && !errors.Is(err, fileserver.ErrNotFound) {
-			return fmt.Errorf("remove %s: %w", key, err)
+			return fmt.Errorf("service: remove %s: %w", key, err)
 		}
 	}
 	return nil

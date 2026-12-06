@@ -174,7 +174,7 @@ func (c *Cache) dispatchRefresh(slots chan struct{}) {
 			job.busy = false
 			c.mu.Unlock()
 			<-slots
-			if err != nil && !c.IsNotFound(err) && !errors.Is(err, ErrInvalidated) {
+			if err != nil && !c.IsNotFound(err) && !errors.Is(err, ErrInvalidated) && !errors.Is(err, ErrClosed) {
 				c.incr(statRefreshError)
 				c.backgroundError(err)
 			}
@@ -203,7 +203,7 @@ func (c *Cache) refreshOne(ctx context.Context, t *ticket, job *refreshTask, i I
 	}
 	c.incr(statRefresh)
 	if c.remote != nil {
-		remote := c.remote.(LeaseRemote)
+		remote := c.remote.(LeaseStore)
 		op, cancel := context.WithTimeout(ctx, c.opts.remoteTimeout)
 		// A reserved domain cannot collide with data keys, which start with the
 		// decimal namespace length. Lease expiry, not unconditional DEL, releases it.
@@ -248,7 +248,7 @@ func (c *Cache) refreshOne(ctx context.Context, t *ticket, job *refreshTask, i I
 	if err := c.checkGeneration(t); err != nil {
 		return nil, err
 	}
-	data, err := c.load(ctx, t.key[len(c.prefix):], t, i, true)
+	data, err := c.loadOrigin(ctx, t.key[len(c.prefix):], t, i, true)
 	if c.IsNotFound(err) {
 		return nil, nil
 	}
@@ -261,7 +261,7 @@ func (c *Cache) refreshOne(ctx context.Context, t *ticket, job *refreshTask, i I
 // 未命中只清 L1，不写入空值。
 func (c *Cache) refreshLocal(ctx context.Context, t *ticket) error {
 	e, readErr := c.readCache(ctx, t, true)
-	if readErr != nil && !errors.Is(readErr, ErrMiss) {
+	if readErr != nil && !confirmedCacheMiss(readErr) {
 		return readErr
 	}
 	if err := c.lockKey(ctx, t); err != nil {

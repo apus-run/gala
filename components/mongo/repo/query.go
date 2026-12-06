@@ -3,7 +3,6 @@ package repo
 import (
 	"context"
 	"errors"
-	"fmt"
 	"time"
 
 	"go.mongodb.org/mongo-driver/bson"
@@ -246,7 +245,7 @@ func (q *MongoQuery[T]) FirstOrFail(ctx context.Context) (*T, error) {
 	result, err := q.First(ctx)
 	if err != nil {
 		if errors.Is(err, ErrRecordNotFound) {
-			return nil, fmt.Errorf("no records found matching query")
+			return nil, errors.New("mongo/repo: no records found matching query")
 		}
 		return nil, err
 	}

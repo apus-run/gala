@@ -11,6 +11,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 
 	"github.com/apus-run/gala/components/plugin"
@@ -40,7 +41,7 @@ func (s *stdoutSink) dump() {
 func transportLayer(c *plugin.Container) error {
 	sink, ok := plugin.Inject[RequestSink](c)
 	if !ok {
-		return fmt.Errorf("transport: no RequestSink provided")
+		return errors.New("transport: no RequestSink provided")
 	}
 	sink.Write("GET /users")
 	sink.Write("POST /orders")
@@ -52,7 +53,7 @@ func transportLayer(c *plugin.Container) error {
 func metricsLayer(c *plugin.Container) error {
 	sink, ok := plugin.Inject[RequestSink](c)
 	if !ok {
-		return fmt.Errorf("metrics: no RequestSink provided")
+		return errors.New("metrics: no RequestSink provided")
 	}
 	sink.Write("counter requests=2")
 	return nil

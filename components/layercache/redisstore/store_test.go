@@ -3,6 +3,8 @@ package redisstore
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"errors"
 	"io"
 	"math"
 	"net"
@@ -73,7 +75,7 @@ func TestLayercacheIntegration(t *testing.T) {
 	store, err := New(client)
 	require.NoError(t, err)
 	local := ecache.New[string, layercache.Entry](ecache.WithMaxKeys(10))
-	base, err := layercache.New(layercache.WithLocal(local), layercache.WithRemote(store), layercache.WithNamespace("users:v1"), layercache.WithNotFoundTTL(time.Second))
+	base, err := layercache.New(layercache.WithLocal(local), layercache.WithStore(store), layercache.WithNamespace("users:v1"), layercache.WithNotFoundTTL(time.Second))
 	c := layercache.NewTyped[string](base)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, c.Close()) })
@@ -148,7 +150,7 @@ type delayedSetClient struct {
 func (c *delayedSetClient) Process(_ context.Context, cmd redis.Cmder) error {
 	c.ttl = time.Duration(cmd.Args()[4].(int64)) * time.Millisecond
 	time.Sleep(20 * time.Millisecond)
-	cmd.(*redis.StatusCmd).SetVal("OK")
+	cmd.(*oneShotCmd).SetVal("OK")
 	return nil
 }
 
@@ -164,6 +166,72 @@ func TestWriteReceiptArithmetic(t *testing.T) {
 		require.Equal(t, start.Add(999*time.Millisecond), deadline)
 		require.Equal(t, 979*time.Millisecond, time.Until(deadline))
 	})
+}
+
+// A cluster retry can expire after one shard replied. go-redis keeps that
+// command's decoded value while setting the context error on every command.
+type expiredPipelineRetry struct{}
+
+func (expiredPipelineRetry) DialHook(next redis.DialHook) redis.DialHook          { return next }
+func (expiredPipelineRetry) ProcessHook(next redis.ProcessHook) redis.ProcessHook { return next }
+func (expiredPipelineRetry) ProcessPipelineHook(next redis.ProcessPipelineHook) redis.ProcessPipelineHook {
+	return func(ctx context.Context, cmds []redis.Cmder) error {
+		if err := next(ctx, cmds[:1]); err != nil {
+			return err
+		}
+		for _, cmd := range cmds {
+			cmd.SetErr(context.DeadlineExceeded)
+		}
+		return context.DeadlineExceeded
+	}
+}
+
+func TestGetManyKeepsConfirmedSnapshotOnRetryDeadline(t *testing.T) {
+	server := miniredis.RunT(t)
+	client := redis.NewClient(&redis.Options{Addr: server.Addr()})
+	t.Cleanup(func() { require.NoError(t, client.Close()) })
+	store, err := New(client)
+	require.NoError(t, err)
+	for _, key := range []string{"replied", "unconfirmed"} {
+		_, err := store.Set(t.Context(), key, []byte(key), time.Minute)
+		require.NoError(t, err)
+	}
+	client.AddHook(expiredPipelineRetry{})
+	entries, err := store.GetMany(t.Context(), []string{"replied", "unconfirmed"})
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.Len(t, entries, 1)
+	require.Equal(t, []byte("replied"), entries["replied"].Data)
+}
+
+func TestTypedSetManyKeepsRedisAcknowledgementOnDeadline(t *testing.T) {
+	server := miniredis.RunT(t)
+	client := redis.NewClient(&redis.Options{Addr: server.Addr()})
+	t.Cleanup(func() { require.NoError(t, client.Close()) })
+	store, err := New(client)
+	require.NoError(t, err)
+	view := layercache.NewTyped[string](newRedisIntegrationCache(t, store, "receipts"))
+	require.NoError(t, client.Ping(t.Context()).Err())
+	client.AddHook(expiredPipelineRetry{})
+	keys, err := view.SetMany(t.Context(), map[string]string{"a": "A", "b": "B"}, time.Minute)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.Len(t, keys, 1)
+	require.Equal(t, []string{redisIntegrationKey("receipts", keys[0])}, server.Keys())
+}
+
+func TestTypedSetManyLostRedisReply(t *testing.T) {
+	server := miniredis.RunT(t)
+	const value = "applied-but-reply-lost"
+	client, attempts := lostReplyClient(t, server.Addr(), value, 2)
+	store, err := New(client)
+	require.NoError(t, err)
+	view := layercache.NewTyped[string](newRedisIntegrationCache(t, store, "batch"))
+	keys, err := view.SetMany(t.Context(), map[string]string{"k": value}, time.Minute)
+	require.ErrorIs(t, err, io.EOF)
+	require.Empty(t, keys)
+	require.EqualValues(t, 1, attempts.Load())
+	got, err := view.Get(t.Context(), "k")
+	require.NoError(t, err)
+	require.Equal(t, value, got)
 }
 
 func TestConditionalAndBatchPipeline(t *testing.T) {
@@ -188,15 +256,15 @@ func TestConditionalAndBatchPipeline(t *testing.T) {
 	_, stored, err = store.SetIf(ctx, "absent", nil, time.Minute, layercache.SetIfPresent)
 	require.NoError(t, err)
 	require.False(t, stored)
-	deadlines, err := store.MSet(ctx, map[string][]byte{"a": []byte("A"), "b": []byte("B")}, time.Minute)
+	deadlines, err := store.SetMany(ctx, map[string][]byte{"a": []byte("A"), "b": []byte("B")}, time.Minute)
 	require.NoError(t, err)
 	require.Len(t, deadlines, 2)
-	entries, err := store.MGet(ctx, []string{"a", "b", "missing"})
+	entries, err := store.GetMany(ctx, []string{"a", "b", "missing"})
 	require.NoError(t, err)
 	require.Len(t, entries, 2)
 	require.Equal(t, []byte("A"), entries["a"].Data)
 	require.NoError(t, server.Set("persistent", "bad"))
-	entries, err = store.MGet(ctx, []string{"a", "persistent"})
+	entries, err = store.GetMany(ctx, []string{"a", "persistent"})
 	require.ErrorIs(t, err, layercache.ErrInvalidTTL)
 	require.Contains(t, entries, "a")
 }
@@ -207,7 +275,7 @@ func TestTypedBatchThroughRealAdapter(t *testing.T) {
 	t.Cleanup(func() { require.NoError(t, client.Close()) })
 	remote, err := New(client)
 	require.NoError(t, err)
-	base, err := layercache.New(layercache.WithLocal(nil), layercache.WithRemote(remote), layercache.WithNamespace("batch"), layercache.WithNotFoundTTL(time.Minute))
+	base, err := layercache.New(layercache.WithLocal(nil), layercache.WithStore(remote), layercache.WithNamespace("batch"), layercache.WithNotFoundTTL(time.Minute))
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, base.Close()) })
 	c := layercache.NewT[int, string](base)
@@ -257,13 +325,15 @@ func TestLeaseOwnershipRenewalAndExpiry(t *testing.T) {
 // retry-enabled client, an ordinary Cmd would retry NX and return 0 on attempt 2.
 type lostReplyConn struct {
 	net.Conn
+	dropped  chan<- string
+	script   string
 	armed    atomic.Bool
 	injected *atomic.Bool
 	attempts *atomic.Int64
 }
 
 func (c *lostReplyConn) Write(b []byte) (int, error) {
-	if bytes.Contains(b, []byte(conditionalScript)) {
+	if bytes.Contains(b, []byte(c.script)) {
 		c.attempts.Add(1)
 		if c.injected.CompareAndSwap(false, true) {
 			c.armed.Store(true)
@@ -274,25 +344,35 @@ func (c *lostReplyConn) Write(b []byte) (int, error) {
 func (c *lostReplyConn) Read(b []byte) (int, error) {
 	n, err := c.Conn.Read(b)
 	if c.armed.Swap(false) && err == nil && n > 0 {
+		if c.dropped != nil {
+			c.dropped <- string(b[:n])
+		}
+		_ = c.Conn.Close()
 		return 0, io.EOF
 	}
 	return n, err
 }
-func TestLostConditionalReplyIsNotRetriedIntoRejection(t *testing.T) {
-	server := miniredis.RunT(t)
+func lostReplyClient(t *testing.T, addr, script string, protocol int) (*redis.Client, *atomic.Int64) {
+	t.Helper()
 	var injected atomic.Bool
-	var attempts atomic.Int64
-	client := redis.NewClient(&redis.Options{Addr: server.Addr(), Protocol: 2, ContextTimeoutEnabled: true, MaxRetries: 3, MinRetryBackoff: time.Millisecond, MaxRetryBackoff: time.Millisecond, Dialer: func(ctx context.Context, network, addr string) (net.Conn, error) {
+	attempts := new(atomic.Int64)
+	client := redis.NewClient(&redis.Options{Addr: addr, Protocol: protocol, ContextTimeoutEnabled: true, MaxRetries: 3, MinRetryBackoff: time.Millisecond, MaxRetryBackoff: time.Millisecond, Dialer: func(ctx context.Context, network, addr string) (net.Conn, error) {
 		conn, err := (&net.Dialer{}).DialContext(ctx, network, addr)
 		if err != nil {
 			return nil, err
 		}
-		return &lostReplyConn{Conn: conn, injected: &injected, attempts: &attempts}, nil
+		return &lostReplyConn{Conn: conn, injected: &injected, attempts: attempts, script: script}, nil
 	}})
 	t.Cleanup(func() { require.NoError(t, client.Close()) })
+	return client, attempts
+}
+
+func TestLostConditionalReplyIsNotRetriedIntoRejection(t *testing.T) {
+	server := miniredis.RunT(t)
+	client, attempts := lostReplyClient(t, server.Addr(), conditionalScript, 2)
 	remote, err := New(client)
 	require.NoError(t, err)
-	base, err := layercache.New(layercache.WithLocal(nil), layercache.WithRemote(remote), layercache.WithNamespace("retry"), layercache.WithLoadTimeout(5*time.Second), layercache.WithRemoteTimeout(time.Second))
+	base, err := layercache.New(layercache.WithLocal(nil), layercache.WithStore(remote), layercache.WithNamespace("retry"), layercache.WithLoadTimeout(5*time.Second), layercache.WithRemoteTimeout(time.Second))
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, base.Close()) })
 	typed := layercache.NewTyped[string](base)
@@ -337,7 +417,7 @@ func TestNewAcceptsFunctionAndValueClients(t *testing.T) {
 	called := 0
 	fn := processFunc(func(_ context.Context, cmd redis.Cmder) error {
 		called++
-		cmd.(*redis.StatusCmd).SetVal("OK")
+		cmd.(*oneShotCmd).SetVal("OK")
 		return nil
 	})
 	for _, client := range []Client{fn, processValue{fn}} {
@@ -347,4 +427,144 @@ func TestNewAcceptsFunctionAndValueClients(t *testing.T) {
 		require.NoError(t, err)
 	}
 	require.Equal(t, 2, called)
+}
+
+func TestFlexibleRedisWinner(t *testing.T) {
+	server := miniredis.RunT(t)
+	server.SetTime(time.Now())
+	client := redis.NewClient(&redis.Options{Addr: server.Addr()})
+	t.Cleanup(func() { require.NoError(t, client.Close()) })
+	testFlexibleWinner(t, client, "winner-"+rand.Text())
+}
+
+// Both Redis topologies and the protocol emulator run this same two-cache
+// race. PEXPIRETIME observes Redis's absolute millisecond deadline directly.
+func testFlexibleWinner(t *testing.T, client redis.UniversalClient, namespace string) {
+	for _, tc := range []struct {
+		name        string
+		negativeTTL time.Duration
+		sourceErr   error
+	}{
+		{"positive", 0, nil},
+		{"negative", time.Minute, layercache.ErrNotFound},
+		{"delete", 0, layercache.ErrNotFound},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			testSlowRefresh(t, client, namespace+"-"+tc.name, tc.negativeTTL, tc.sourceErr, "set")
+		})
+	}
+	t.Run("set_many", func(t *testing.T) {
+		testSlowRefresh(t, client, namespace+"-set-many", 0, nil, "set_many")
+	})
+	t.Run("touch", func(t *testing.T) {
+		testSlowRefresh(t, client, namespace+"-touch", 0, nil, "touch")
+	})
+}
+
+type observedCAS struct {
+	*Store
+	settled chan bool
+}
+
+func (s observedCAS) CompareAndSwap(ctx context.Context, key string, old, next []byte, ttl time.Duration) (time.Time, bool, error) {
+	deadline, swapped, err := s.Store.CompareAndSwap(ctx, key, old, next, ttl)
+	if old != nil {
+		s.settled <- swapped
+	}
+	return deadline, swapped, err
+}
+
+func testSlowRefresh(t *testing.T, client redis.UniversalClient, namespace string, negativeTTL time.Duration, sourceErr error, mutation string) {
+	store, err := New(client)
+	require.NoError(t, err)
+	observed := observedCAS{store, make(chan bool, 1)}
+	a := layercache.NewTyped[string](newRedisIntegrationCache(t, observed, namespace, layercache.WithLocalTTL(time.Hour), layercache.WithNotFoundTTL(negativeTTL)))
+	b := layercache.NewTyped[string](newRedisIntegrationCache(t, store, namespace))
+	ctx := t.Context()
+	const key = "ranking"
+	physical := redisIntegrationKey(namespace, key)
+	_, err = a.Flexible(ctx, key, 0, time.Hour, func(context.Context, string) (string, error) { return "old", nil })
+	require.NoError(t, err)
+	started, release := make(chan struct{}), make(chan struct{})
+	value, err := a.Flexible(ctx, key, 0, time.Hour, func(task context.Context, _ string) (string, error) {
+		close(started)
+		select {
+		case <-release:
+			return "late", sourceErr
+		case <-task.Done():
+			return "", task.Err()
+		}
+	})
+	require.NoError(t, err)
+	require.Equal(t, "old", value)
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("refresh never started")
+	}
+	want := "winner"
+	switch mutation {
+	case "set_many":
+		keys, err := b.SetMany(ctx, map[string]string{key: "winner", "other": "value"}, 10*time.Minute)
+		require.NoError(t, err)
+		require.Equal(t, []string{"other", key}, keys)
+	case "touch":
+		want = "old"
+		ok, err := b.Touch(ctx, key, 10*time.Minute)
+		require.NoError(t, err)
+		require.True(t, ok)
+	default:
+		require.NoError(t, b.Set(ctx, key, "winner", layercache.TTL(10*time.Minute)))
+	}
+	before, err := client.Get(ctx, physical).Bytes()
+	require.NoError(t, err)
+	deadline, err := client.Do(ctx, "PEXPIRETIME", physical).Int64()
+	require.NoError(t, err)
+	require.Positive(t, deadline)
+	remaining, err := client.PTTL(ctx, physical).Result()
+	require.NoError(t, err)
+	require.Greater(t, remaining, 9*time.Minute)
+	require.LessOrEqual(t, remaining, 10*time.Minute)
+	close(release)
+	select {
+	case swapped := <-observed.settled:
+		require.False(t, swapped, "the slow refresh must lose the comparison")
+	case <-time.After(2 * time.Second):
+		t.Fatal("refresh never submitted its CAS")
+	}
+	require.Eventually(t, func() bool {
+		v, err := a.Get(ctx, key)
+		return err == nil && v == want
+	}, 2*time.Second, time.Millisecond)
+	after, err := client.Get(ctx, physical).Bytes()
+	require.NoError(t, err)
+	require.Equal(t, before, after)
+	finalDeadline, err := client.Do(ctx, "PEXPIRETIME", physical).Int64()
+	require.NoError(t, err)
+	require.Equal(t, deadline, finalDeadline)
+}
+
+func TestFlexibleLostRedisReply(t *testing.T) {
+	testLostCASReply(t, miniredis.RunT(t).Addr(), 2)
+}
+
+func testLostCASReply(t *testing.T, addr string, protocol int) {
+	client, attempts := lostReplyClient(t, addr, compareAndSwapScript, protocol)
+	store, err := New(client)
+	require.NoError(t, err)
+	namespace := "lost-cas-" + rand.Text()
+	key := redisIntegrationKey(namespace, "key")
+	defer client.Del(context.Background(), key)
+	local := ecache.New[string, layercache.Entry](ecache.WithMaxKeys(8))
+	view := layercache.NewTyped[string](newRedisIntegrationCache(t, store, namespace, layercache.WithLocal(local)))
+	_, err = view.Flexible(t.Context(), "key", time.Second, time.Minute, func(context.Context, string) (string, error) { return "applied", nil })
+	// RESP3 may surface the bounded operation timeout after losing the reply.
+	require.True(t, errors.Is(err, io.EOF) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, net.ErrClosed), "lost response: %v", err)
+	require.NotErrorIs(t, err, layercache.ErrNotStored)
+	require.EqualValues(t, 1, attempts.Load())
+	_, found := local.Get(key)
+	require.False(t, found)
+	value, err := view.Get(t.Context(), "key")
+	require.NoError(t, err)
+	require.Equal(t, "applied", value)
 }

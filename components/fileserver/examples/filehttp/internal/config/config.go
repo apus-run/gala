@@ -15,6 +15,7 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -54,30 +55,30 @@ func Load() (Config, error) {
 	}
 	c := conf.New([]file.Source{file.NewSource(path)})
 	if err := c.Load(); err != nil {
-		return Config{}, fmt.Errorf("load config %q: %w", path, err)
+		return Config{}, fmt.Errorf("config: load config %q: %w", path, err)
 	}
 	v := c.File(configName(path))
 	if v == nil {
-		return Config{}, fmt.Errorf("config %q: no file named %q", path, configName(path))
+		return Config{}, fmt.Errorf("config: config %q: no file named %q", path, configName(path))
 	}
 
 	bindLegacyEnv(v)
 
 	var cfg Config
 	if err := v.Unmarshal(&cfg); err != nil {
-		return Config{}, fmt.Errorf("decode config %q: %w", path, err)
+		return Config{}, fmt.Errorf("config: decode config %q: %w", path, err)
 	}
 	if cfg.Server.ListenAddr == "" {
-		return Config{}, fmt.Errorf("config: server.listen_addr is required")
+		return Config{}, errors.New("config: server.listen_addr is required")
 	}
 	if cfg.Server.MaxUploadBytes <= 0 {
-		return Config{}, fmt.Errorf("config: server.max_upload_bytes must be positive")
+		return Config{}, errors.New("config: server.max_upload_bytes must be positive")
 	}
 	if cfg.Database.DSN == "" {
-		return Config{}, fmt.Errorf("config: database.dsn is required")
+		return Config{}, errors.New("config: database.dsn is required")
 	}
 	if cfg.Storage.FSRoot == "" {
-		return Config{}, fmt.Errorf("config: storage.fs_root is required")
+		return Config{}, errors.New("config: storage.fs_root is required")
 	}
 	if cfg.Storage.S3Region == "" {
 		cfg.Storage.S3Region = "us-east-1"

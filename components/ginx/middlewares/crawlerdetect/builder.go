@@ -135,6 +135,11 @@ func (b *Builder) RemoveUserAgent(userAgents ...string) *Builder {
 
 // Build returns the middleware | Build 返回中间件。
 func (b *Builder) Build() gin.HandlerFunc {
+	userAgents := make(map[string]string, len(b.userAgents))
+	for k, v := range b.userAgents {
+		userAgents[k] = v
+	}
+	resolver := b.resolver
 	return func(ctx *gin.Context) {
 		ip := ctx.ClientIP()
 		if ip == "" {
@@ -143,13 +148,19 @@ func (b *Builder) Build() gin.HandlerFunc {
 			return
 		}
 
-		name, ok := b.matchUserAgent(ctx.GetHeader("User-Agent"))
+		name, ok := matchUserAgent(userAgents, ctx.GetHeader("User-Agent"))
 		if !ok {
 			ctx.AbortWithStatus(http.StatusForbidden)
 			return
 		}
 
-		pass, err := crawlers[name].check(ctx.Request.Context(), b.resolver, ip)
+		c, exists := crawlers[name]
+		if !exists {
+			ctx.AbortWithStatus(http.StatusForbidden)
+			return
+		}
+
+		pass, err := c.check(ctx.Request.Context(), resolver, ip)
 		if err != nil {
 			slog.ErrorContext(ctx, "crawlerdetect", "error", err)
 			ctx.AbortWithStatus(http.StatusInternalServerError)
@@ -163,8 +174,8 @@ func (b *Builder) Build() gin.HandlerFunc {
 	}
 }
 
-func (b *Builder) matchUserAgent(userAgent string) (string, bool) {
-	for prefix, name := range b.userAgents {
+func matchUserAgent(userAgents map[string]string, userAgent string) (string, bool) {
+	for prefix, name := range userAgents {
 		if strings.Contains(userAgent, prefix) {
 			return name, true
 		}
@@ -198,9 +209,11 @@ func (c crawler) check(ctx context.Context, r Resolver, ip string) (bool, error)
 }
 
 func matchHost(hosts, names []string) (string, bool) {
-	for _, host := range hosts {
-		for _, name := range names {
-			if strings.Contains(name, host) {
+	for _, name := range names {
+		normalized := strings.ToLower(strings.TrimSuffix(name, "."))
+		for _, host := range hosts {
+			h := strings.ToLower(strings.TrimSuffix(host, "."))
+			if normalized == h || strings.HasSuffix(normalized, "."+h) {
 				return name, true
 			}
 		}

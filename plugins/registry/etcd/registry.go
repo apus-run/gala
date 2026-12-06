@@ -34,7 +34,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"sync"
 	"time"
 
@@ -71,7 +70,7 @@ type Registry struct {
 // NewRegistry 启动共享租约的保活。client 归调用方所有.
 func NewRegistry(client *clientv3.Client) (*Registry, error) {
 	if client == nil {
-		return nil, fmt.Errorf("etcd registry: nil client")
+		return nil, errors.New("registry/etcd: nil client")
 	}
 	session, err := concurrency.NewSession(client)
 	if err != nil {

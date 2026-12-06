@@ -80,7 +80,7 @@ var _ dlock.Locker = (*Lock)(nil)
 // 之前调用一次 [Init] 建立 name 唯一索引。
 func NewLock(_ context.Context, _ *mongo.Client, collection *mongo.Collection, opts ...dlock.Option) (*Lock, error) {
 	if collection == nil {
-		return nil, fmt.Errorf("dlock/mongo: nil collection")
+		return nil, errors.New("dlock/mongo: nil collection")
 	}
 
 	o := dlock.ApplyOptions(opts...)
@@ -108,7 +108,7 @@ func NewLock(_ context.Context, _ *mongo.Client, collection *mongo.Collection, o
 // Init 建立锁协议依赖的 name 唯一索引。启动时调用一次；并发调用不会出错但会浪费。
 func Init(ctx context.Context, collection *mongo.Collection) error {
 	if collection == nil {
-		return fmt.Errorf("dlock/mongo: nil collection")
+		return errors.New("dlock/mongo: nil collection")
 	}
 	if _, err := collection.Indexes().CreateOne(ctx, mongo.IndexModel{
 		Keys:    bson.D{{Key: "name", Value: 1}},

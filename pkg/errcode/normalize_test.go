@@ -199,13 +199,49 @@ type nonTimeoutError struct{ error }
 func (nonTimeoutError) Timeout() bool   { return false }
 func (e nonTimeoutError) Unwrap() error { return e.error }
 
+type ptrTimeoutError struct{ timeout bool }
+
+func (e *ptrTimeoutError) Error() string {
+	if e == nil {
+		return "<nil>"
+	}
+	return "ptr timeout"
+}
+
+func (e *ptrTimeoutError) Timeout() bool { return e.timeout }
+
 func TestNormalize_DeadlineIsNotHiddenByNonTimeoutWrapper(t *testing.T) {
-	for _, deadline := range []error{context.DeadlineExceeded, os.ErrDeadlineExceeded} {
+	netTimeout := &net.DNSError{IsTimeout: true}
+	for _, deadline := range []error{context.DeadlineExceeded, os.ErrDeadlineExceeded, netTimeout} {
 		input := fmt.Errorf("upstream: %w", nonTimeoutError{deadline})
 		got := Normalize(input)
 		if got.Reason() != ErrTimeout.Reason() || !errors.Is(got, deadline) || errors.Unwrap(got) != input {
 			t.Fatalf("outer Timeout() == false hid the deadline or lost its chain: %v", got)
 		}
+	}
+	joined := errors.Join(nonTimeoutError{errors.New("other")}, netTimeout)
+	if got := Normalize(joined); got.Reason() != ErrTimeout.Reason() || !errors.Is(got, netTimeout) {
+		t.Fatalf("joined non-timeout sibling hid timeout error: %v", got)
+	}
+}
+
+func TestNormalize_TypedNilTimeoutDoesNotPanic(t *testing.T) {
+	var nilTimeout *ptrTimeoutError
+	if got := Normalize(nilTimeout); got.Reason() != ErrInternal.Reason() {
+		t.Fatalf("typed-nil timeout error = %v, want InternalError", got)
+	}
+	if got := Normalize(fmt.Errorf("dial: %w", nilTimeout)); got.Reason() != ErrInternal.Reason() {
+		t.Fatalf("wrapped typed-nil timeout error = %v, want InternalError", got)
+	}
+	netTimeout := &net.DNSError{IsTimeout: true}
+	if got := Normalize(errors.Join(nilTimeout, netTimeout)); got.Reason() != ErrTimeout.Reason() {
+		t.Fatalf("joined typed-nil and real timeout = %v, want ErrTimeout", got)
+	}
+	if got := Normalize(errors.Join(nilTimeout, errors.New("other"))); got.Reason() != ErrInternal.Reason() {
+		t.Fatalf("joined typed-nil and non-timeout = %v, want InternalError", got)
+	}
+	if got := Normalize(nonTimeoutError{}); got.Reason() != ErrInternal.Reason() {
+		t.Fatalf("non-timeout wrapper with nil inner = %v, want InternalError", got)
 	}
 }
 
@@ -242,19 +278,28 @@ func TestNormalize_Fallback(t *testing.T) {
 }
 
 func TestHTTPStatus_Error(t *testing.T) {
+	raw := errors.New("record missing")
+	mapNotFound := func(err error) *AppError {
+		if errors.Is(err, raw) {
+			return ErrNotFound
+		}
+		return nil
+	}
 	tests := []struct {
-		name string
-		err  error
-		want int
+		name    string
+		err     error
+		mappers []Mapper
+		want    int
 	}{
-		{"nil", nil, http.StatusOK},
-		{"business error", fmt.Errorf("load: %w", ErrNotFound), http.StatusNotFound},
-		{"deadline", context.DeadlineExceeded, http.StatusGatewayTimeout},
-		{"canceled", context.Canceled, 499},
-		{"unknown", errors.New("boom"), http.StatusInternalServerError},
+		{"nil", nil, nil, http.StatusOK},
+		{"business error", fmt.Errorf("load: %w", ErrNotFound), nil, http.StatusNotFound},
+		{"deadline", context.DeadlineExceeded, nil, http.StatusGatewayTimeout},
+		{"canceled", context.Canceled, nil, 499},
+		{"unknown", errors.New("boom"), nil, http.StatusInternalServerError},
+		{"mapped", fmt.Errorf("query: %w", raw), []Mapper{mapNotFound}, http.StatusNotFound},
 	}
 	for _, tt := range tests {
-		if got := HTTPStatus(tt.err); got != tt.want {
+		if got := HTTPStatus(tt.err, tt.mappers...); got != tt.want {
 			t.Errorf("%s: HTTPStatus(%v) = %d, want %d", tt.name, tt.err, got, tt.want)
 		}
 	}

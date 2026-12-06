@@ -187,7 +187,7 @@ func (d *Discovery) fetch(ctx context.Context, serviceName string, index uint64)
 	var entries []healthEntry
 	newIndex, err := d.c.do(ctx, "GET", "/v1/health/service/"+url.PathEscape(serviceName), q, nil, &entries, blocking)
 	if err != nil {
-		return nil, 0, fmt.Errorf("consul registry: query %s: %w", serviceName, err)
+		return nil, 0, fmt.Errorf("registry/consul: query %s: %w", serviceName, err)
 	}
 
 	seen := make(map[string]struct{}, len(entries))

@@ -129,21 +129,45 @@ type StagingObject struct {
 // TableName returns the table name | TableName 返回表名。
 func (StagingObject) TableName() string { return "staging_objects" }
 
+// FilePosition retains the database's exact sort values across HTTP requests.
+// SQLite timestamp text can include fractional seconds and a zone name.
+type FilePosition struct {
+	Stamp *string `gorm:"column:sort_time" json:"t"`
+	ID    uint64  `gorm:"column:sort_id" json:"i"`
+}
+
+func (p FilePosition) Position() FilePosition { return p }
+
+// A nil After selects numbered pagination. A zero position starts a cursor walk.
+type FilePage struct {
+	Number, Size int
+	After        *FilePosition
+}
+
+func NewFilePage(number, size int) FilePage {
+	if size < 1 || size > 50 {
+		size = 20
+	}
+	return FilePage{Number: max(number, 1), Size: size}
+}
+
 // FileListItem is a user file-list item (join result) | FileListItem 是用户文件列表项（联查结果）。
 type FileListItem struct {
-	FileHash  string    `gorm:"column:file_hash" json:"file_hash"`
-	FileName  string    `gorm:"column:file_name" json:"file_name"`
-	FileSize  int64     `gorm:"column:file_size" json:"file_size"`
-	CreatedAt time.Time `gorm:"column:created_at" json:"created_at"`
+	FilePosition `gorm:"embedded" json:"-"`
+	FileHash     string    `gorm:"column:file_hash" json:"file_hash"`
+	FileName     string    `gorm:"column:file_name" json:"file_name"`
+	FileSize     int64     `gorm:"column:file_size" json:"file_size"`
+	CreatedAt    time.Time `gorm:"column:created_at" json:"created_at"`
 }
 
 // PublicFileItem is a public file-list item: every registered file,
 // regardless of ownership | PublicFileItem 是公开文件列表项：全部登记文件，不区分归属。
 type PublicFileItem struct {
-	FileHash   string    `gorm:"column:file_hash" json:"file_hash"`
-	FileName   string    `gorm:"column:file_name" json:"file_name"`
-	FileSize   int64     `gorm:"column:file_size" json:"file_size"`
-	RefCount   int       `gorm:"column:ref_count" json:"ref_count"`
-	UploaderID uint64    `gorm:"column:uploader_id" json:"uploader_id"`
-	CreatedAt  time.Time `gorm:"column:created_at" json:"created_at"`
+	FilePosition `gorm:"embedded" json:"-"`
+	FileHash     string    `gorm:"column:file_hash" json:"file_hash"`
+	FileName     string    `gorm:"column:file_name" json:"file_name"`
+	FileSize     int64     `gorm:"column:file_size" json:"file_size"`
+	RefCount     int       `gorm:"column:ref_count" json:"ref_count"`
+	UploaderID   uint64    `gorm:"column:uploader_id" json:"uploader_id"`
+	CreatedAt    time.Time `gorm:"column:created_at" json:"created_at"`
 }

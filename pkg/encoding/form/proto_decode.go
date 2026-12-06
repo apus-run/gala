@@ -22,7 +22,7 @@ import (
 
 const fieldSeparator = "."
 
-var errInvalidFormatMapKey = errors.New("invalid formatting for map key")
+var errInvalidFormatMapKey = errors.New("encoding/form: invalid formatting for map key")
 
 // DecodeValues decode url value into proto message.
 // DecodeValues 将 url.Values 逐字段解码进 proto 消息.
@@ -41,10 +41,10 @@ func DecodeValues(msg proto.Message, values url.Values) error {
 
 func populateFieldValues(v protoreflect.Message, fieldPath []string, values []string) error {
 	if len(fieldPath) < 1 {
-		return errors.New("no field path")
+		return errors.New("encoding/form: no field path")
 	}
 	if len(values) < 1 {
-		return errors.New("no value provided")
+		return errors.New("encoding/form: no value provided")
 	}
 
 	var fd protoreflect.FieldDescriptor
@@ -66,14 +66,14 @@ func populateFieldValues(v protoreflect.Message, fieldPath []string, values []st
 				// 处理 map 子键。
 				return populateMapField(fd, v.Mutable(fd).Map(), []string{fieldPath[1]}, values)
 			}
-			return fmt.Errorf("invalid path: %q is not a message", fieldName)
+			return fmt.Errorf("encoding/form: invalid path: %q is not a message", fieldName)
 		}
 
 		v = v.Mutable(fd).Message()
 	}
 	if of := fd.ContainingOneof(); of != nil {
 		if f := v.WhichOneof(of); f != nil {
-			return fmt.Errorf("field already set for oneof %q", of.FullName().Name())
+			return fmt.Errorf("encoding/form: field already set for oneof %q", of.FullName().Name())
 		}
 	}
 	switch {
@@ -83,7 +83,7 @@ func populateFieldValues(v protoreflect.Message, fieldPath []string, values []st
 		return populateMapField(fd, v.Mutable(fd).Map(), fieldPath, values)
 	}
 	if len(values) > 1 {
-		return fmt.Errorf("too many values for field %q: %s", fd.FullName().Name(), strings.Join(values, ", "))
+		return fmt.Errorf("encoding/form: too many values for field %q: %s", fd.FullName().Name(), strings.Join(values, ", "))
 	}
 	return populateField(fd, v, values[0])
 }
@@ -130,7 +130,7 @@ func populateField(fd protoreflect.FieldDescriptor, v protoreflect.Message, valu
 	}
 	val, err := parseField(fd, value)
 	if err != nil {
-		return fmt.Errorf("parsing field %q: %w", fd.FullName().Name(), err)
+		return fmt.Errorf("encoding/form: parsing field %q: %w", fd.FullName().Name(), err)
 	}
 	if !val.IsValid() {
 		return nil
@@ -143,7 +143,7 @@ func populateRepeatedField(fd protoreflect.FieldDescriptor, list protoreflect.Li
 	for _, value := range values {
 		v, err := parseField(fd, value)
 		if err != nil {
-			return fmt.Errorf("parsing list %q: %w", fd.FullName().Name(), err)
+			return fmt.Errorf("encoding/form: parsing list %q: %w", fd.FullName().Name(), err)
 		}
 		if !v.IsValid() {
 			continue
@@ -160,11 +160,11 @@ func populateMapField(fd protoreflect.FieldDescriptor, mp protoreflect.Map, fiel
 	}
 	key, err := parseField(fd.MapKey(), keyName)
 	if err != nil {
-		return fmt.Errorf("parsing map key %q: %w", fd.FullName().Name(), err)
+		return fmt.Errorf("encoding/form: parsing map key %q: %w", fd.FullName().Name(), err)
 	}
 	value, err := parseField(fd.MapValue(), values[len(values)-1])
 	if err != nil {
-		return fmt.Errorf("parsing map value %q: %w", fd.FullName().Name(), err)
+		return fmt.Errorf("encoding/form: parsing map value %q: %w", fd.FullName().Name(), err)
 	}
 	if !value.IsValid() {
 		return nil

@@ -96,7 +96,7 @@ func (o *Options) Apply(opts ...Option) error {
 func WithMode(mode string) Option {
 	return func(o *Options) error {
 		if strings.ToLower(mode) != "dev" && strings.ToLower(mode) != "prod" {
-			return errors.New("mode must be dev or prod")
+			return errors.New("ginx: mode must be dev or prod")
 		}
 		o.mode = mode
 		return nil
@@ -108,7 +108,7 @@ func WithMode(mode string) Option {
 func WithAddr(host string) Option {
 	return func(o *Options) error {
 		if host == "" {
-			return errors.New("host can not be empty")
+			return errors.New("ginx: host can not be empty")
 		}
 		o.host = host
 		return nil
@@ -120,7 +120,7 @@ func WithAddr(host string) Option {
 func WithPort(port string) Option {
 	return func(o *Options) error {
 		if port == "" {
-			return errors.New("port can not be empty")
+			return errors.New("ginx: port can not be empty")
 		}
 		o.port = port
 		return nil
@@ -132,7 +132,7 @@ func WithPort(port string) Option {
 func WithMaxPingCount(maxPingCount int) Option {
 	return func(o *Options) error {
 		if maxPingCount <= 0 {
-			return errors.New("maxPingCount must be greater than 0")
+			return errors.New("ginx: maxPingCount must be greater than 0")
 		}
 		o.maxPingCount = maxPingCount
 		return nil
@@ -145,7 +145,7 @@ func WithMaxPingCount(maxPingCount int) Option {
 func BeforeStart(fn func(context.Context) error) Option {
 	return func(o *Options) error {
 		if fn == nil {
-			return errors.New("beforeStart func can not be nil")
+			return errors.New("ginx: beforeStart func can not be nil")
 		}
 		o.beforeStart = append(o.beforeStart, fn)
 		return nil
@@ -156,7 +156,7 @@ func BeforeStart(fn func(context.Context) error) Option {
 func AfterStart(fn func(context.Context) error) Option {
 	return func(o *Options) error {
 		if fn == nil {
-			return errors.New("afterStart func can not be nil")
+			return errors.New("ginx: afterStart func can not be nil")
 		}
 		o.afterStart = append(o.afterStart, fn)
 		return nil
@@ -167,7 +167,7 @@ func AfterStart(fn func(context.Context) error) Option {
 func AfterStop(fn func(context.Context) error) Option {
 	return func(o *Options) error {
 		if fn == nil {
-			return errors.New("afterStop func can not be nil")
+			return errors.New("ginx: afterStop func can not be nil")
 		}
 		o.afterStop = append(o.afterStop, fn)
 		return nil

@@ -157,6 +157,14 @@ func TestSendResult(t *testing.T) {
 	}
 }
 
+func TestBatchValidationIncludesSourceAndIndex(t *testing.T) {
+	p := &Producer{}
+	_, err := p.SendBatch(t.Context(), []*mq.Message{mq.NewMessage("events", nil), nil})
+	if err == nil || err.Error() != "mq/rmq: message 1: message is nil" {
+		t.Fatalf("SendBatch validation error = %v", err)
+	}
+}
+
 func TestSendValidation(t *testing.T) {
 	valid := mq.NewMessage("events", []byte("body"))
 	for _, tc := range []struct {

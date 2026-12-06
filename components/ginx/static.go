@@ -42,7 +42,7 @@ func SetupStaticAssets(rg *gin.RouterGroup, dir string) error {
 
 		if info.IsDir() && info.Name() != rootDirName {
 			rg.Static(info.Name(), path)
-			return nil
+			return filepath.SkipDir
 		}
 
 		if info.Name() == "index.html" {

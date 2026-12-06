@@ -46,10 +46,10 @@ import (
 var (
 	// ErrClosed is returned by operations on a closed producer
 	// | ErrClosed 由已关闭生产者上的操作返回。
-	ErrClosed = errors.New("redisstream: closed")
+	ErrClosed = errors.New("mq/rds: closed")
 	// ErrBackpressure is returned when too many async sends are still pending
 	// | ErrBackpressure 表示未完成的异步发送过多。
-	ErrBackpressure = errors.New("redisstream: too many asynchronous sends")
+	ErrBackpressure = errors.New("mq/rds: too many asynchronous sends")
 )
 
 // Options tunes consumer retry and polling behavior | Options 调整消费者的重试与轮询行为。
@@ -111,7 +111,7 @@ func DefaultOptions() Options {
 // Validate 校验重试次数与时长，不修改 Options 本身。
 func (o *Options) Validate() error {
 	if o.maxRetries < 0 || o.pollInterval < time.Millisecond || o.claimIdle < time.Millisecond {
-		return errors.New("redisstream: invalid retry count or polling/claim duration")
+		return errors.New("mq/rds: invalid retry count or polling/claim duration")
 	}
 	return nil
 }
@@ -119,12 +119,12 @@ func (o *Options) Validate() error {
 // NewFactory builds a Factory over the given client | NewFactory 基于给定 client 创建 Factory。
 func NewFactory(client *redis.Client, opts ...Option) (*Factory, error) {
 	if client == nil {
-		return nil, errors.New("redisstream: Redis client is required")
+		return nil, errors.New("mq/rds: Redis client is required")
 	}
 	o := DefaultOptions()
 	for _, option := range opts {
 		if option == nil {
-			return nil, errors.New("redisstream: nil option")
+			return nil, errors.New("mq/rds: nil option")
 		}
 		option.apply(&o)
 	}
@@ -143,17 +143,17 @@ func NewFactory(client *redis.Client, opts ...Option) (*Factory, error) {
 // NewProducer 依据 cfg 创建 Producer；ProduceTimeout 为 0 时默认 5 秒。
 func (f *Factory) NewProducer(cfg mq.ProducerConfig) (mq.Producer, error) {
 	if cfg.ProduceTimeout < 0 || cfg.RetryTimes < 0 {
-		return nil, errors.New("redisstream: negative timeout or retries")
+		return nil, errors.New("mq/rds: negative timeout or retries")
 	}
 	if len(cfg.Addr) > 0 || cfg.Compression != mq.CompressionNone || cfg.RetryTimes != 0 || cfg.ProducerGroup != nil {
-		return nil, fmt.Errorf("redisstream: producer config: %w", mq.ErrUnsupported)
+		return nil, fmt.Errorf("mq/rds: producer config: %w", mq.ErrUnsupported)
 	}
 	clientOpts := f.client.Options()
 	if !clientOpts.ContextTimeoutEnabled {
-		return nil, errors.New("rds: producer requires Redis ContextTimeoutEnabled=true")
+		return nil, errors.New("mq/rds: producer requires Redis ContextTimeoutEnabled=true")
 	}
 	if clientOpts.ReadTimeout < 0 || clientOpts.WriteTimeout < 0 {
-		return nil, errors.New("rds: producer requires Redis socket deadline setting enabled")
+		return nil, errors.New("mq/rds: producer requires Redis socket deadline setting enabled")
 	}
 	timeout := cfg.ProduceTimeout
 	if timeout == 0 {
@@ -169,17 +169,17 @@ func (f *Factory) NewProducer(cfg mq.ProducerConfig) (mq.Producer, error) {
 // 且配置的 claim idle 必须大于该超时。
 func (f *Factory) NewConsumer(cfg mq.ConsumerConfig) (mq.Consumer, error) {
 	if strings.TrimSpace(cfg.Topic) == "" || strings.TrimSpace(cfg.ConsumerGroup) == "" || cfg.ConsumeTimeout < 0 || cfg.ConsumeGoroutineNums < 0 {
-		return nil, errors.New("redisstream: invalid consumer configuration")
+		return nil, errors.New("mq/rds: invalid consumer configuration")
 	}
 	if len(cfg.Addr) > 0 || cfg.Orderly || cfg.TagExpression != "" {
-		return nil, fmt.Errorf("redisstream: consumer config: %w", mq.ErrUnsupported)
+		return nil, fmt.Errorf("mq/rds: consumer config: %w", mq.ErrUnsupported)
 	}
 	timeout := cfg.ConsumeTimeout
 	if timeout == 0 {
 		timeout = 30 * time.Second
 	}
 	if f.opts.claimIdle <= timeout {
-		return nil, errors.New("redisstream: claim idle must exceed consume timeout")
+		return nil, errors.New("mq/rds: claim idle must exceed consume timeout")
 	}
 	return &Consumer{client: f.client, opts: f.opts, topic: cfg.Topic, group: cfg.ConsumerGroup, timeout: timeout, workers: max(1, cfg.ConsumeGoroutineNums)}, nil
 }

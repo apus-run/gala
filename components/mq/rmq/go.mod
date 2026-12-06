@@ -10,6 +10,7 @@ require (
 )
 
 require (
+	github.com/apus-run/gala/pkg/scope v0.18.0 // indirect
 	github.com/davecgh/go-spew v1.1.2-0.20180830191138-d8f796af33cc // indirect
 	github.com/emirpasic/gods v1.12.0 // indirect
 	github.com/golang/mock v1.3.1 // indirect
@@ -35,3 +36,5 @@ require (
 )
 
 replace github.com/apus-run/gala/components/mq => ../
+
+replace github.com/apus-run/gala/pkg/scope => ../../../pkg/scope

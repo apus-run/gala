@@ -27,7 +27,7 @@ func TestSharedSlowPathIncludesRemoteReads(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := newRemote()
 		readRelease, loadRelease := make(chan struct{}), make(chan struct{})
-		r.get = func(context.Context, string) (RemoteEntry, error) { <-readRelease; return RemoteEntry{}, ErrMiss }
+		r.get = func(context.Context, string) (Entry, error) { <-readRelease; return Entry{}, ErrMiss }
 		c := newCache[string](t, newLocal(), r)
 		var calls atomic.Int64
 		load := func(context.Context, string) (string, error) { calls.Add(1); <-loadRelease; return "value", nil }
@@ -146,9 +146,9 @@ func TestMutationsFenceRemoteReadSnapshots(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			r := newRemote()
 			release := make(chan struct{})
-			r.get = func(context.Context, string) (RemoteEntry, error) {
+			r.get = func(context.Context, string) (Entry, error) {
 				<-release
-				return RemoteEntry{Data: []byte{'L', 'C', 1, 0, '"', 'o', 'l', 'd', '"'}, ExpiresAt: time.Now().Add(time.Minute)}, nil
+				return Entry{Data: []byte{'L', 'C', 1, 0, '"', 'o', 'l', 'd', '"'}, ExpiresAt: time.Now().Add(time.Minute)}, nil
 			}
 			c := newCache[string](t, newLocal(), r)
 			old := make(chan error, 1)
@@ -162,7 +162,7 @@ func TestMutationsFenceRemoteReadSnapshots(t *testing.T) {
 				old <- err
 			}()
 			synctest.Wait()
-			// Remote reads must not hold the mutation gate.
+			// Store reads must not hold the mutation gate.
 			require.NoError(t, c.Delete(ctx, "key"))
 			close(release)
 			require.ErrorIs(t, <-old, ErrInvalidated)
@@ -283,7 +283,7 @@ func TestRemoteTimeoutAndClose(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				r := newRemote()
 				block := func(task context.Context) error { <-task.Done(); return task.Err() }
-				r.get = func(task context.Context, _ string) (RemoteEntry, error) { return RemoteEntry{}, block(task) }
+				r.get = func(task context.Context, _ string) (Entry, error) { return Entry{}, block(task) }
 				r.set = func(task context.Context, _ string, _ []byte, _ time.Duration) error { return block(task) }
 				r.del = func(task context.Context, _ string) error { return block(task) }
 				c := newCache[string](t, nil, r, WithRemoteTimeout(50*time.Millisecond))
@@ -397,7 +397,7 @@ func TestReadersArrivingDuringMutationCannotResurrectOldValue(t *testing.T) {
 					r.set = func(_ context.Context, key string, data []byte, ttl time.Duration) error {
 						<-release
 						r.mu.Lock()
-						r.data[key] = RemoteEntry{Data: data, ExpiresAt: time.Now().Add(ttl)}
+						r.data[key] = Entry{Data: data, ExpiresAt: time.Now().Add(ttl)}
 						r.mu.Unlock()
 						return nil
 					}
@@ -594,9 +594,9 @@ func TestMechanismCloseCancellation(t *testing.T) {
 func TestMechanismInvalidationDoesNotWaitForRemoteRead(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := newRemote()
-		r.get = func(task context.Context, _ string) (RemoteEntry, error) {
+		r.get = func(task context.Context, _ string) (Entry, error) {
 			<-task.Done()
-			return RemoteEntry{}, task.Err()
+			return Entry{}, task.Err()
 		}
 		c := newCache[string](t, nil, r)
 		read := make(chan error, 1)
@@ -638,9 +638,9 @@ func TestMechanismFiniteBudgets(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := newRemote()
 		var remoteDeadline, loadDeadline time.Time
-		r.get = func(task context.Context, _ string) (RemoteEntry, error) {
+		r.get = func(task context.Context, _ string) (Entry, error) {
 			remoteDeadline, _ = task.Deadline()
-			return RemoteEntry{}, ErrMiss
+			return Entry{}, ErrMiss
 		}
 		c := newCache[string](t, nil, r)
 		start := time.Now()

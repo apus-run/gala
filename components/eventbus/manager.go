@@ -142,7 +142,7 @@ func (m *Manager) Close() error {
 	m.mu.Lock()
 	if m.closed {
 		m.mu.Unlock()
-		return fmt.Errorf("event bus manager already closed")
+		return errors.New("eventbus: event bus manager already closed")
 	}
 	m.closed = true
 	buses := m.buses

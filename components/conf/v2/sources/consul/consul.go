@@ -75,7 +75,7 @@ func (s *Source) query(ctx context.Context, index uint64) (api.KVPairs, uint64, 
 		return nil, 0, err
 	}
 	if meta == nil {
-		return nil, 0, errors.New("missing query metadata")
+		return nil, 0, errors.New("conf/consul: missing query metadata")
 	}
 	if meta.ResultsFilteredByACLs {
 		return nil, 0, fs.ErrPermission
@@ -90,7 +90,7 @@ func (s *Source) Load(ctx context.Context) (map[string]any, error) {
 		return nil, err
 	}
 	if !s.valid() {
-		return nil, errors.New("invalid consul source")
+		return nil, errors.New("conf/consul: invalid consul source")
 	}
 	pairs, _, err := s.query(ctx, 0)
 	if err != nil {
@@ -101,18 +101,18 @@ func (s *Source) Load(ctx context.Context) (map[string]any, error) {
 	}
 	if s.decode != nil {
 		if pairs[0].Key != s.key {
-			return nil, errors.New("invalid consul response")
+			return nil, errors.New("conf/consul: invalid consul response")
 		}
 		return document.Decode(pairs[0].Value, s.decode)
 	}
 	tree := map[string]any{}
 	for _, p := range pairs {
 		if p == nil {
-			return nil, errors.New("invalid consul response")
+			return nil, errors.New("conf/consul: invalid consul response")
 		}
 		path, ok := strings.CutPrefix(p.Key, s.key)
 		if !ok {
-			return nil, errors.New("key outside prefix")
+			return nil, errors.New("conf/consul: key outside prefix")
 		}
 		if strings.HasSuffix(p.Key, "/") && len(p.Value) == 0 {
 			continue

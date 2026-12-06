@@ -45,6 +45,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"regexp"
 	"runtime"
 	"strings"
 	"sync"
@@ -140,15 +141,22 @@ var (
 	_ persist.BatchAdapter = (*Adapter)(nil)
 )
 
+var sqlIdentPattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)?$`)
+
+func validateSQLIdentifier(kind, name string) error {
+	if !sqlIdentPattern.MatchString(name) {
+		return fmt.Errorf("authz/gorm: invalid %s identifier %q", kind, name)
+	}
+	return nil
+}
+
 // finalizer is the destructor for Adapter | finalizer 是 Adapter 的析构函数.
 func finalizer(a *Adapter) {
-	sqlDB, err := a.db.DB()
-	if err != nil {
-		panic(err)
+	if a == nil || a.db == nil {
+		return
 	}
-	err = sqlDB.Close()
-	if err != nil {
-		panic(err)
+	if sqlDB, err := a.db.DB(); err == nil && sqlDB != nil {
+		_ = sqlDB.Close()
 	}
 }
 
@@ -207,7 +215,7 @@ func NewAdapter(driverName string, dataSourceName string, params ...interface{})
 		case string:
 			a.databaseName = p1
 		default:
-			return nil, errors.New("wrong format")
+			return nil, errors.New("authz/gorm: wrong format")
 		}
 	} else if len(params) == 2 {
 		switch p2 := params[1].(type) {
@@ -215,29 +223,32 @@ func NewAdapter(driverName string, dataSourceName string, params ...interface{})
 			a.dbSpecified = p2
 			p1, ok := params[0].(string)
 			if !ok {
-				return nil, errors.New("wrong format")
+				return nil, errors.New("authz/gorm: wrong format")
 			}
 			a.databaseName = p1
 		case string:
 			p1, ok := params[0].(string)
 			if !ok {
-				return nil, errors.New("wrong format")
+				return nil, errors.New("authz/gorm: wrong format")
 			}
 			a.databaseName = p1
 			a.tableName = p2
 		default:
-			return nil, errors.New("wrong format")
+			return nil, errors.New("authz/gorm: wrong format")
 		}
 	} else if len(params) == 3 {
-		if p3, ok := params[2].(bool); ok {
+		p1, ok1 := params[0].(string)
+		p2, ok2 := params[1].(string)
+		p3, ok3 := params[2].(bool)
+		if ok1 && ok2 && ok3 {
+			a.databaseName = p1
+			a.tableName = p2
 			a.dbSpecified = p3
-			a.databaseName = params[0].(string)
-			a.tableName = params[1].(string)
 		} else {
-			return nil, errors.New("wrong format")
+			return nil, errors.New("authz/gorm: wrong format")
 		}
 	} else if len(params) != 0 {
-		return nil, errors.New("too many parameters")
+		return nil, errors.New("authz/gorm: too many parameters")
 	}
 
 	// Open the DB, creating it if it does not exist.
@@ -290,11 +301,11 @@ func NewAdapterByDBUseTableName(db *gorm.DB, prefix string, tableName string) (*
 //	a = NewAdapterByMulDb(dbPool, "casbin2", "", "casbin_rule2")
 func InitDbResolver(dbArr []gorm.Dialector, dbNames []string) (DbPool, error) {
 	if len(dbArr) == 0 {
-		panic("dbArr len is 0")
+		return DbPool{}, errors.New("authz/gorm: dbArr len is 0")
 	}
 	source, e := gorm.Open(dbArr[0])
 	if e != nil {
-		panic(e.Error())
+		return DbPool{}, e
 	}
 	var p specificPolicy
 	p = 0
@@ -417,7 +428,7 @@ func openDBConnection(driverName, dataSourceName string) (*gorm.DB, error) {
 	} else if driverName == "sqlite3" {
 		db, err = gorm.Open(sqlite.Open(dataSourceName), config)
 	} else {
-		return nil, errors.New("Database dialect '" + driverName + "' is not supported. Supported databases are postgres, mysql, sqlserver and sqlite3")
+		return nil, errors.New("authz/gorm: Database dialect '" + driverName + "' is not supported. Supported databases are postgres, mysql, sqlserver and sqlite3")
 	}
 	if err != nil {
 		return nil, err
@@ -426,10 +437,16 @@ func openDBConnection(driverName, dataSourceName string) (*gorm.DB, error) {
 }
 
 func (a *Adapter) createDatabase() error {
+	if err := validateSQLIdentifier("database", a.databaseName); err != nil {
+		return err
+	}
 	var err error
 	db, err := openDBConnection(a.driverName, a.dataSourceName)
 	if err != nil {
 		return err
+	}
+	if sqlDB, dbErr := db.DB(); dbErr == nil && sqlDB != nil {
+		defer func() { _ = sqlDB.Close() }()
 	}
 	if a.driverName == "postgres" {
 		if err = db.Exec("CREATE DATABASE " + a.databaseName).Error; err != nil {
@@ -488,8 +505,15 @@ func (a *Adapter) AddLogger(l logger.Interface) {
 
 // Close closes the underlying connection | Close 关闭底层连接.
 func (a *Adapter) Close() error {
-	finalizer(a)
-	return nil
+	runtime.SetFinalizer(a, nil)
+	if a == nil || a.db == nil {
+		return nil
+	}
+	sqlDB, err := a.db.DB()
+	if err != nil {
+		return err
+	}
+	return sqlDB.Close()
 }
 
 // getTableInstance returns a new row instance for the table
@@ -533,6 +557,9 @@ func (a *Adapter) createTable() error {
 	}
 
 	tableName := a.getFullTableName()
+	if err := validateSQLIdentifier("table", tableName); err != nil {
+		return err
+	}
 	index := strings.ReplaceAll("idx_"+tableName, ".", "_")
 	hasIndex := a.db.Migrator().HasIndex(t, index)
 	if !hasIndex {
@@ -554,7 +581,7 @@ func (a *Adapter) dropTable() error {
 
 func policyValues(line CasbinRule) ([]string, error) {
 	if line.Ptype == "" {
-		return nil, errors.New("gorm adapter: empty policy type")
+		return nil, errors.New("authz/gorm: empty policy type")
 	}
 	values := []string{line.Ptype, line.V0, line.V1, line.V2, line.V3, line.V4, line.V5}
 	for len(values) > 1 && values[len(values)-1] == "" {
@@ -617,7 +644,7 @@ func (a *Adapter) LoadFilteredPolicy(model model.Model, filter interface{}) erro
 	case *BatchFilter:
 		batchFilter = *filterValue
 	default:
-		return errors.New("unsupported filter type")
+		return errors.New("authz/gorm: unsupported filter type")
 	}
 
 	for _, f := range batchFilter.filters {
@@ -811,7 +838,7 @@ func (a *Adapter) Transaction(e casbin.IEnforcer, fc func(casbin.IEnforcer) erro
 	// 检查适配器类型
 	adapter, ok := e.GetAdapter().(*Adapter)
 	if !ok {
-		return errors.New("expected adapter of type Adapter, but got incompatible type")
+		return errors.New("authz/gorm: expected adapter of type Adapter, but got incompatible type")
 	}
 
 	// check whether we are already in a transaction, by checking whether the
@@ -825,7 +852,7 @@ func (a *Adapter) Transaction(e casbin.IEnforcer, fc func(casbin.IEnforcer) erro
 		// create savepoint
 		// 创建保存点
 		if err := adapter.db.SavePoint(savepointName).Error; err != nil {
-			return errors.Wrap(err, "failed to create savepoint for nested transaction")
+			return errors.Wrap(err, "authz/gorm: failed to create savepoint for nested transaction")
 		}
 
 		// save model state before the inner transaction
@@ -837,7 +864,7 @@ func (a *Adapter) Transaction(e casbin.IEnforcer, fc func(casbin.IEnforcer) erro
 			// roll back database changes
 			// 回滚数据库变更
 			if rollbackErr := adapter.db.RollbackTo(savepointName).Error; rollbackErr != nil {
-				return errors.Wrap(rollbackErr, "failed to rollback savepoint")
+				return errors.Wrap(rollbackErr, "authz/gorm: failed to rollback savepoint")
 			}
 			// restore model state to undo the inner transaction's changes
 			// 恢复模型状态，撤销内层事务的改动
@@ -897,9 +924,9 @@ func (a *Adapter) Transaction(e casbin.IEnforcer, fc func(casbin.IEnforcer) erro
 		// 但前面各层已有校验，失败很少见。事务失败后内存模型可能失同步，
 		// 需要靠 LoadPolicy 从数据库重载来恢复一致性。
 		if loadErr := e.LoadPolicy(); loadErr != nil {
-			return errors.Wrap(loadErr, "failed to load policy after transaction failure")
+			return errors.Wrap(loadErr, "authz/gorm: failed to load policy after transaction failure")
 		}
-		return errors.Wrap(err, "transaction execution failed")
+		return errors.Wrap(err, "authz/gorm: transaction execution failed")
 	}
 
 	return nil
@@ -942,7 +969,7 @@ type GormTransactionContext struct {
 // Commit commits the database transaction | Commit 提交数据库事务.
 func (gtx *GormTransactionContext) Commit() error {
 	if gtx.committed || gtx.rolledBack {
-		return errors.New("transaction already finished")
+		return errors.New("authz/gorm: transaction already finished")
 	}
 
 	err := gtx.tx.Commit().Error
@@ -955,7 +982,7 @@ func (gtx *GormTransactionContext) Commit() error {
 // Rollback rolls back the database transaction | Rollback 回滚数据库事务.
 func (gtx *GormTransactionContext) Rollback() error {
 	if gtx.committed || gtx.rolledBack {
-		return errors.New("transaction already finished")
+		return errors.New("authz/gorm: transaction already finished")
 	}
 
 	err := gtx.tx.Rollback().Error
@@ -1034,7 +1061,7 @@ func (a *Adapter) RemoveFilteredPolicyCtx(ctx context.Context, sec string, ptype
 	// 合法范围是 [0, 5]；越界时一个字段都不会被赋值，rawDelete 退化成只按 ptype 删，
 	// 整类规则都没了。-1 以外的负数同理。
 	if fieldIndex < 0 || fieldIndex > 5 {
-		return fmt.Errorf("fieldIndex %d out of range [0, 5]", fieldIndex)
+		return fmt.Errorf("authz/gorm: fieldIndex %d out of range [0, 5]", fieldIndex)
 	}
 
 	err := checkQueryField(fieldValues)
@@ -1072,7 +1099,7 @@ func checkQueryField(fieldValues []string) error {
 			return nil
 		}
 	}
-	return errors.New("the query field cannot all be empty string (\"\"), please check")
+	return errors.New("authz/gorm: the query field cannot all be empty string (\"\"), please check")
 }
 
 // exactDelete deletes exactly one rule: v0..v5 all take part in the match and
@@ -1163,8 +1190,11 @@ func (a *Adapter) UpdatePolicy(sec string, ptype string, oldRule, newPolicy []st
 // UpdatePolicies updates multiple policy rules in one transaction
 // | UpdatePolicies 在单个事务内更新多条策略规则.
 func (a *Adapter) UpdatePolicies(sec string, ptype string, oldRules, newRules [][]string) error {
+	if len(oldRules) != len(newRules) {
+		return fmt.Errorf("authz/gorm: oldRules length (%d) does not match newRules length (%d)", len(oldRules), len(newRules))
+	}
 	oldPolicies := make([]CasbinRule, 0, len(oldRules))
-	newPolicies := make([]CasbinRule, 0, len(oldRules))
+	newPolicies := make([]CasbinRule, 0, len(newRules))
 	for _, oldRule := range oldRules {
 		oldPolicies = append(oldPolicies, a.savePolicyLine(ptype, oldRule))
 	}
@@ -1172,6 +1202,9 @@ func (a *Adapter) UpdatePolicies(sec string, ptype string, oldRules, newRules []
 		newPolicies = append(newPolicies, a.savePolicyLine(ptype, newRule))
 	}
 	tx := a.db.Begin()
+	if tx.Error != nil {
+		return tx.Error
+	}
 	for i := range oldPolicies {
 		if err := tx.Model(&oldPolicies[i]).Where(&oldPolicies[i]).Updates(newPolicies[i]).Error; err != nil {
 			tx.Rollback()

@@ -12,6 +12,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/apus-run/gala/components/fileserver"
+	"github.com/apus-run/gala/components/fileserver/examples/filehttp/internal/model"
 	"github.com/apus-run/gala/components/fileserver/examples/filehttp/internal/service"
 	"github.com/apus-run/gala/components/fileserver/examples/filehttp/internal/ui/templates"
 	"github.com/apus-run/gala/pkg/errorsx"
@@ -128,7 +129,7 @@ func (h *Handler) remove(c *gin.Context) {
 // render only.
 // view 读取当前用户的文件列表。flash/error 只用于本次渲染。
 func (h *Handler) view(c *gin.Context, flash, errMsg string) templates.View {
-	files, total, err := h.files.List(c.Request.Context(), demoUserID, "", 1, pageSize)
+	files, total, err := h.files.List(c.Request.Context(), demoUserID, "", model.NewFilePage(1, pageSize))
 	if err != nil {
 		log.Printf("ui list: %v", err)
 		return templates.View{UserID: demoUserID, Flash: flash, Error: "读取文件列表失败"}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"reflect"
 )
 
 // Mapper 根据完整的输入错误选择业务分类，无法识别时返回 nil。
@@ -27,7 +28,7 @@ func Fallback(e *AppError) Mapper {
 // 分类按以下优先级进行：
 //  1. 用 [errors.AsType] 查找第一个 *AppError。如果匹配的是 nil 指针，使用 [ErrInternal]。
 //  2. 按传入顺序调用非 nil 的 Mapper，采用第一个非 nil 结果。
-//  3. [context.DeadlineExceeded]、[os.ErrDeadlineExceeded]，或首个 Timeout() bool 实现返回 true，使用 [ErrTimeout]。
+//  3. [context.DeadlineExceeded]、[os.ErrDeadlineExceeded]，或错误链中任一非 nil 的 Timeout() bool 实现返回 true，使用 [ErrTimeout]。
 //  4. [context.Canceled] 使用 [ErrCanceled]，其余错误使用 [ErrInternal]。
 //
 // 直接传入有效的 *AppError 会得到同一指针。对于包装或 [errors.Join] 的输入，
@@ -58,15 +59,9 @@ func Normalize(err error, mappers ...Mapper) *AppError {
 		}
 	}
 
-	// 先识别标准库超时原因，避免外层 Timeout() == false 将其遮蔽。
-	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, os.ErrDeadlineExceeded) {
-		return ErrTimeout.Wrap(err)
-	}
-	// AsType 的类型参数必须实现 error，所以接口里要内嵌 error。
-	if t, ok := errors.AsType[interface {
-		error
-		Timeout() bool
-	}](err); ok && t.Timeout() {
+	// 先识别标准库超时原因，再遍历整棵错误树检查 Timeout() bool，
+	// 避免外层或前序分支的 Timeout() == false 遮蔽内层超时，同时跳过 typed-nil 指针防止解引用 panic。
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, os.ErrDeadlineExceeded) || hasTimeout(err) {
 		return ErrTimeout.Wrap(err)
 	}
 	if errors.Is(err, context.Canceled) {
@@ -75,9 +70,32 @@ func Normalize(err error, mappers ...Mapper) *AppError {
 	return ErrInternal.Wrap(err)
 }
 
+func hasTimeout(err error) bool {
+	if err == nil {
+		return false
+	}
+	if rv := reflect.ValueOf(err); rv.Kind() == reflect.Pointer && rv.IsNil() {
+		return false
+	}
+	if t, ok := err.(interface{ Timeout() bool }); ok && t.Timeout() {
+		return true
+	}
+	switch x := err.(type) {
+	case interface{ Unwrap() error }:
+		return hasTimeout(x.Unwrap())
+	case interface{ Unwrap() []error }:
+		for _, e := range x.Unwrap() {
+			if hasTimeout(e) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // HTTPStatus 返回 err 最终会使用的 HTTP 状态码。
-// nil 返回 200，其余错误按 [Normalize] 分类后再取 [AppError.HTTPStatus]。
+// nil 返回 200，其余错误按 [Normalize]（含可选的 mappers）分类后再取 [AppError.HTTPStatus]。
 // 需要在日志或指标里按 4xx/5xx 分级时可以直接使用，不必先构造完整响应体。
-func HTTPStatus(err error) int {
-	return Normalize(err).HTTPStatus()
+func HTTPStatus(err error, mappers ...Mapper) int {
+	return Normalize(err, mappers...).HTTPStatus()
 }

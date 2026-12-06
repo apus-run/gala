@@ -48,13 +48,13 @@ func run(ctx context.Context, address string) (err error) {
 	// This endpoint is sample metadata; the example does not start an HTTP server.
 	// 这个 endpoint 只是示例元数据；示例并不会启动 HTTP 服务。
 	if err := r.Register(ctx, instance); err != nil {
-		return fmt.Errorf("register: %w", err)
+		return fmt.Errorf("registry/consul-demo: register: %w", err)
 	}
 	fmt.Printf("registered name=%s id=%s\n", instance.Name, instance.ID)
 
 	events, err := d.Subscribe(ctx, instance.Name)
 	if err != nil {
-		return fmt.Errorf("subscribe: %w", err)
+		return fmt.Errorf("registry/consul-demo: subscribe: %w", err)
 	}
 	if err := expect(ctx, events, registry.EventTypeAdd, "v1"); err != nil {
 		return err
@@ -62,23 +62,23 @@ func run(ctx context.Context, address string) (err error) {
 
 	instances, err := d.GetService(ctx, instance.Name)
 	if err != nil {
-		return fmt.Errorf("query: %w", err)
+		return fmt.Errorf("registry/consul-demo: query: %w", err)
 	}
 	if len(instances) != 1 || !instances[0].Equal(instance) {
-		return fmt.Errorf("unexpected snapshot: %v", instances)
+		return fmt.Errorf("registry/consul-demo: unexpected snapshot: %v", instances)
 	}
 	fmt.Println("query: 1 matching instance")
 
 	instance.Version = "v2"
 	if err := r.Register(ctx, instance); err != nil {
-		return fmt.Errorf("update: %w", err)
+		return fmt.Errorf("registry/consul-demo: update: %w", err)
 	}
 	if err := expect(ctx, events, registry.EventTypeAdd, "v2"); err != nil {
 		return err
 	}
 
 	if err := r.Deregister(ctx, instance); err != nil {
-		return fmt.Errorf("deregister: %w", err)
+		return fmt.Errorf("registry/consul-demo: deregister: %w", err)
 	}
 	if err := expect(ctx, events, registry.EventTypeDelete, "v2"); err != nil {
 		return err
@@ -90,13 +90,13 @@ func run(ctx context.Context, address string) (err error) {
 func expect(ctx context.Context, events <-chan registry.Event, kind registry.EventType, version string) error {
 	select {
 	case <-ctx.Done():
-		return fmt.Errorf("waiting for %s: %w", kind, ctx.Err())
+		return fmt.Errorf("registry/consul-demo: waiting for %s: %w", kind, ctx.Err())
 	case event, ok := <-events:
 		if !ok {
-			return fmt.Errorf("subscription closed before %s", kind)
+			return fmt.Errorf("registry/consul-demo: subscription closed before %s", kind)
 		}
 		if event.Type != kind || event.Instance == nil || event.Instance.Version != version {
-			return fmt.Errorf("unexpected event: %+v", event)
+			return fmt.Errorf("registry/consul-demo: unexpected event: %+v", event)
 		}
 		fmt.Printf("event: %s version=%s\n", event.Type, event.Instance.Version)
 		return nil

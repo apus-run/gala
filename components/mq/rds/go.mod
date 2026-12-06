@@ -9,9 +9,12 @@ require (
 )
 
 require (
+	github.com/apus-run/gala/pkg/scope v0.18.0 // indirect
 	github.com/cespare/xxhash/v2 v2.3.0 // indirect
 	github.com/yuin/gopher-lua v1.1.1 // indirect
 	go.uber.org/atomic v1.11.0 // indirect
 )
 
 replace github.com/apus-run/gala/components/mq => ../
+
+replace github.com/apus-run/gala/pkg/scope => ../../../pkg/scope

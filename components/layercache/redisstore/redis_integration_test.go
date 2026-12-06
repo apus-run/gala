@@ -33,6 +33,8 @@ func TestRedisIntegration(t *testing.T) {
 			client := redis.NewClient(&redis.Options{Addr: addr, Protocol: protocol, ContextTimeoutEnabled: true, DialTimeout: 2 * time.Second, ReadTimeout: 2 * time.Second, WriteTimeout: 2 * time.Second, MaxRetries: 1})
 			t.Cleanup(func() { require.NoError(t, client.Close()) })
 			runRedisIntegration(t, client)
+			t.Run("lost_cas_reply", func(t *testing.T) { testLostCASReply(t, addr, protocol) })
+			t.Run("increment_or_add_lost_reply", func(t *testing.T) { testIncrementOrAddLostReplies(t, addr, protocol) })
 		})
 	}
 }
@@ -57,6 +59,15 @@ func runRedisIntegration(t *testing.T, client redis.UniversalClient) {
 		return newRedisIntegrationCache(t, store, namespace+suffix, opts...)
 	}
 
+	t.Run("namespace_isolation", func(t *testing.T) {
+		testNamespaceIsolation(t, client, namespace+":ops")
+	})
+	t.Run("increment_or_add_first_write_race", func(t *testing.T) {
+		testIncrementOrAddFirstWriteRace(t, client, namespace+":counters")
+	})
+	t.Run("flexible_slow_refresh", func(t *testing.T) {
+		testFlexibleWinner(t, client, namespace+":cas")
+	})
 	t.Run("read_write_batch_ttl_events", func(t *testing.T) {
 		seen := make(chan layercache.Event, 32)
 		base := newCache(t, ":core", layercache.WithEventHandler(func(_ context.Context, e layercache.Event) error { seen <- e; return nil }))
@@ -303,9 +314,9 @@ func cleanupRedisNamespace(t *testing.T, client redis.UniversalClient, namespace
 	})
 }
 
-func newRedisIntegrationCache(t *testing.T, remote layercache.Remote, namespace string, opts ...layercache.Option) *layercache.Cache {
+func newRedisIntegrationCache(t *testing.T, remote layercache.Store, namespace string, opts ...layercache.Option) *layercache.Cache {
 	t.Helper()
-	defaults := []layercache.Option{layercache.WithNamespace(namespace), layercache.WithLocal(ecache.New[string, layercache.Entry](ecache.WithMaxKeys(100))), layercache.WithRemote(remote), layercache.WithLocalTTL(2 * time.Second), layercache.WithRemoteTTL(5 * time.Second), layercache.WithRemoteTimeout(time.Second), layercache.WithNotFoundTTL(time.Second)}
+	defaults := []layercache.Option{layercache.WithNamespace(namespace), layercache.WithLocal(ecache.New[string, layercache.Entry](ecache.WithMaxKeys(100))), layercache.WithStore(remote), layercache.WithLocalTTL(2 * time.Second), layercache.WithRemoteTTL(5 * time.Second), layercache.WithRemoteTimeout(time.Second), layercache.WithNotFoundTTL(time.Second)}
 	base, err := layercache.New(append(defaults, opts...)...)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, base.Close()) })

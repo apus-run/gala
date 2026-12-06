@@ -142,7 +142,7 @@ type job struct {
 	schedule      *Schedule
 	run           func()
 	skipIfRunning bool
-	running       *atomic.Bool // shared between the versions of the same job id | 同一任务 id 的各版本共享。
+	running       *atomic.Int32 // active runs shared across versions of the same job id | 同一任务 id 各版本共享的活跃运行计数。
 
 	// last wall-clock minute (see wallKey) the job was fired for;
 	// guarded by Cron.mu.
@@ -347,11 +347,11 @@ func (c *Cron) MustAdd(jobId string, cronExpr string, run func(), opts ...JobOpt
 // 支持的语法见 cron.NewSchedule()。
 func (c *Cron) Add(jobId string, cronExpr string, run func(), opts ...JobOption) error {
 	if jobId == "" {
-		return errors.New("failed to add new cron job: job id must not be empty")
+		return errors.New("cron: failed to add new cron job: job id must not be empty")
 	}
 
 	if run == nil {
-		return errors.New("failed to add new cron job: run must be non-nil function")
+		return errors.New("cron: failed to add new cron job: run must be non-nil function")
 	}
 
 	schedule, err := NewSchedule(cronExpr)
@@ -363,7 +363,7 @@ func (c *Cron) Add(jobId string, cronExpr string, run func(), opts ...JobOption)
 		id:       jobId,
 		schedule: schedule,
 		run:      run,
-		running:  new(atomic.Bool),
+		running:  new(atomic.Int32),
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -574,6 +574,10 @@ func (c *Cron) Stop() {
 // 不要在任务（job）里调用 Shutdown：它要等所有运行中的任务返回，包括调用它的这一个，
 // 传 context.Background() 会永久阻塞，传带超时的 ctx 会白等到超时。任务想让调度器停下来时调用 Stop。
 func (c *Cron) Shutdown(ctx context.Context) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
 	c.mu.Lock()
 	c.stopLocked()
 
@@ -777,8 +781,17 @@ type fire struct {
 
 func (c *Cron) dispatch(f fire) {
 	j := f.job
-	if j.skipIfRunning && !j.running.CompareAndSwap(false, true) {
-		return // the previous run is still in progress | 上一次运行尚未结束。
+	if j.skipIfRunning {
+		for {
+			if j.running.Load() > 0 {
+				return // the previous run is still in progress | 上一次运行尚未结束。
+			}
+			if j.running.CompareAndSwap(0, 1) {
+				break
+			}
+		}
+	} else {
+		j.running.Add(1)
 	}
 
 	c.inflight.Add(1)
@@ -788,10 +801,7 @@ func (c *Cron) dispatch(f fire) {
 func (c *Cron) execute(f fire) {
 	j := f.job
 	defer c.inflight.Done()
-
-	if j.skipIfRunning {
-		defer j.running.Store(false)
-	}
+	defer j.running.Add(-1)
 
 	defer func() {
 		if r := recover(); r != nil {

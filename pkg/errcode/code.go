@@ -3,7 +3,7 @@ package errcode
 import "net/http"
 
 // 通用错误定义公开语义。业务专用错误在各自的包中用 New 定义。
-// 派生时使用 WithMessage、KV、Wrap，不要重新赋值这些共享变量。
+// 派生时使用 WithMessage、KV、WithMetadata、Wrap，不要重新赋值这些共享变量。
 var (
 	// ErrInvalidArgument 表示请求格式或参数值不满足约束。
 	ErrInvalidArgument = New(http.StatusBadRequest, "InvalidArgument", "Invalid argument.")

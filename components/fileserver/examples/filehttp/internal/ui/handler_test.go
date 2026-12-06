@@ -88,7 +88,7 @@ func TestUIPageUploadRenameDelete(t *testing.T) {
 		t.Fatalf("upload status=%d body=%s", resp.StatusCode, uploaded)
 	}
 
-	files, total, err := svc.List(ctx, demoUserID, "", 1, 100)
+	files, total, err := svc.List(ctx, demoUserID, "", model.NewFilePage(1, 100))
 	if err != nil || total != 1 {
 		t.Fatalf("List total=%d err=%v", total, err)
 	}

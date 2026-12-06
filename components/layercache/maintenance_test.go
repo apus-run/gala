@@ -160,6 +160,7 @@ func TestCloseCancelsRefreshAndNoMoreWorkRuns(t *testing.T) {
 		require.NoError(t, c.Close())
 		require.NoError(t, c.Close())
 		require.Zero(t, c.TaskSize())
+		require.Zero(t, c.Stats().RefreshErrors)
 		assertIdle(t, c)
 		count := calls.Load()
 		time.Sleep(3 * time.Second)
@@ -252,20 +253,20 @@ func TestSetNotifiesAfterCommitEvenWhenRefreshRegistrationFails(t *testing.T) {
 
 type stalledNegativeRemote struct{ *featureRemote }
 
-func (r *stalledNegativeRemote) MSet(ctx context.Context, values map[string][]byte, ttl time.Duration) (map[string]time.Time, error) {
+func (r *stalledNegativeRemote) SetMany(ctx context.Context, values map[string][]byte, ttl time.Duration) (map[string]time.Time, error) {
 	for _, data := range values {
 		if isNegative(data) {
 			<-ctx.Done()
 			return nil, ctx.Err()
 		}
 	}
-	return r.featureRemote.MSet(ctx, values, ttl)
+	return r.featureRemote.SetMany(ctx, values, ttl)
 }
 
 type delayedBatchReceiptRemote struct{ *featureRemote }
 
-func (r *delayedBatchReceiptRemote) MSet(ctx context.Context, values map[string][]byte, ttl time.Duration) (map[string]time.Time, error) {
-	receipts, err := r.featureRemote.MSet(ctx, values, ttl)
+func (r *delayedBatchReceiptRemote) SetMany(ctx context.Context, values map[string][]byte, ttl time.Duration) (map[string]time.Time, error) {
+	receipts, err := r.featureRemote.SetMany(ctx, values, ttl)
 	<-ctx.Done()
 	return receipts, errors.Join(err, ctx.Err())
 }

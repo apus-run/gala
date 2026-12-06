@@ -50,17 +50,17 @@ func New[T any](prefix string, cache *redis.Client) *JsonCache[T] {
 // | Save 把 v 序列化为 JSON 并写入 Redis，永不过期。
 func (g *JsonCache[T]) Save(ctx context.Context, k string, v *T) error {
 	if v == nil {
-		return fmt.Errorf("cannot save nil value for key: %s", k)
+		return fmt.Errorf("jsoncache: cannot save nil value for key: %s", k)
 	}
 
 	data, err := json.Marshal(v)
 	if err != nil {
-		return fmt.Errorf("marshal failed for type %T: %w", *v, err)
+		return fmt.Errorf("jsoncache: marshal failed for type %T: %w", *v, err)
 	}
 
 	key := g.prefix + k
 	if err := g.cache.Set(ctx, key, data, 0).Err(); err != nil {
-		return fmt.Errorf("redis set failed for key %s: %w", k, err)
+		return fmt.Errorf("jsoncache: redis set failed for key %s: %w", k, err)
 	}
 	return nil
 }
@@ -77,11 +77,11 @@ func (g *JsonCache[T]) Get(ctx context.Context, k string) (*T, error) {
 	}
 
 	if err != nil {
-		return nil, fmt.Errorf("failed to get key %s: %w", k, err)
+		return nil, fmt.Errorf("jsoncache: failed to get key %s: %w", k, err)
 	}
 
 	if err := json.Unmarshal([]byte(data), &obj); err != nil {
-		return nil, fmt.Errorf("failed to unmarshal json for key %s: %w", k, err)
+		return nil, fmt.Errorf("jsoncache: failed to unmarshal json for key %s: %w", k, err)
 	}
 	return &obj, nil
 }
@@ -92,7 +92,7 @@ func (g *JsonCache[T]) Delete(ctx context.Context, k string) error {
 	// key is deleted and the original can never be removed.
 	// Save/Get 都带 prefix，Delete 也必须带：不带的话删的是别的 key，原 key 永远删不掉
 	if err := g.cache.Del(ctx, g.prefix+k).Err(); err != nil {
-		return fmt.Errorf("failed to delete key %s: %w", k, err)
+		return fmt.Errorf("jsoncache: failed to delete key %s: %w", k, err)
 	}
 	return nil
 }

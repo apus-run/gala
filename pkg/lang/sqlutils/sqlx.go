@@ -75,7 +75,7 @@ func (j *JSONColumn[T]) Scan(source any) error {
 	case string:
 		bs = []byte(val)
 	default:
-		return fmt.Errorf("JSONColumn.Scan 不支持 src 类型 %v", source)
+		return fmt.Errorf("sqlutil: JSONColumn.Scan 不支持 src 类型 %v", source)
 	}
 
 	if err := json.Unmarshal(bs, &j.Val); err != nil {

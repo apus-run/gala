@@ -297,7 +297,7 @@ func ListOrders(list func(context.Context, string, int, int) ([]Order, int64, er
 | `WithMetadata(map[string]string)` | 用给定 map 的副本替换全部元数据，适合一次写入多对公开信息 |
 | `Wrap(cause)` / `Unwrap()` | 替换或读取底层原因。`Wrap(nil)` 清除副本上的原因 |
 
-`WithMessage`、`KV` 和 `Wrap` 都返回副本。请求可以从同一个预定义错误派生出各自的实例，并发复用时应避免重新赋值共享变量。
+`WithMessage`、`KV`、`WithMetadata` 和 `Wrap` 都返回副本。请求可以从同一个预定义错误派生出各自的实例，并发复用时应避免重新赋值共享变量。
 
 ### Reason 是对外契约
 
@@ -359,14 +359,14 @@ e := errcode.Normalize(err, mapUserLookup, errcode.Fallback(ErrPermissionDenied)
 
 1. 用 `errors.AsType` 查找错误链中的第一个 `*AppError`。输入本身是有效的 `*AppError` 时原样返回。匹配到带类型的 nil 指针时归为 `ErrInternal`。
 2. 按传入顺序调用非 nil 的 Mapper，采用第一个非 nil 结果。
-3. 匹配到 `context.DeadlineExceeded`、`os.ErrDeadlineExceeded`，或链中首个实现 `Timeout() bool` 的错误返回 true 时，归为 `ErrTimeout`。
+3. 匹配到 `context.DeadlineExceeded`、`os.ErrDeadlineExceeded`，或错误链中任一非 nil 的 `Timeout() bool` 实现返回 true 时，归为 `ErrTimeout`。
 4. 匹配到 `context.Canceled` 时归为 `ErrCanceled`，其余错误归为 `ErrInternal`。
 
 对于包装错误和 `errors.Join`，归一化结果保留完整输入作为底层原因，其他分支仍可通过 `errors.Is` 或 `errors.As` 访问。返回类型为 `error` 的业务函数在成功时应直接返回 `nil`。把 `Normalize(nil)` 赋给 `error` 会得到包含 nil 指针的非 nil 接口。
 
 ## HTTP 响应与服务端日志
 
-`AppHandler` 通过 `slog` 记录请求错误，再用 `Respond` 生成响应。HEAD 请求只发送响应头。使用其他 HTTP 适配器时，先调用 `Normalize`，在结果非 nil 时记录日志，再用 `status, body := errcode.Respond(e)` 获取状态与正文，并在写入前将 `Content-Type` 设置为 `errcode.ContentType`。只需要按状态分级日志或指标时，`errcode.HTTPStatus(err)` 直接返回归一化后的状态码，nil 返回 200。
+`AppHandler` 通过 `slog` 记录请求错误，再用 `Respond` 生成响应。HEAD 请求只发送响应头。使用其他 HTTP 适配器时，先调用 `Normalize`，在结果非 nil 时记录日志，再用 `status, body := errcode.Respond(e)` 获取状态与正文，并在写入前将 `Content-Type` 设置为 `errcode.ContentType`。只需要按状态分级日志或指标时，`errcode.HTTPStatus(err, mappers...)` 直接返回归一化后的状态码，nil 返回 200。
 
 **日志级别。** 响应状态为 5xx 时记为 `Error`，其余记为 `Warn`。5xx 是服务端故障，4xx 是客户端可预期的失败，不应与故障混在同一级别触发告警；OpenTelemetry 的 [HTTP 语义约定](https://opentelemetry.io/docs/specs/semconv/http/http-spans/)同样规定服务端 span 遇到 4xx 不置为错误。`AppHandler` 的日志包含请求方法和路径，不含查询串，其中可能带有凭证。响应写入失败只可能是连接已断开，`AppHandler` 与 `http.Error` 一样忽略。
 

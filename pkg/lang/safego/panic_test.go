@@ -16,5 +16,5 @@ func TestPanicErr(t *testing.T) {
 	// }()
 
 	err := NewPanicErr("info", []byte("stack"))
-	assert.Equal(t, "panic error: info, \nstack: stack", err.Error())
+	assert.Equal(t, "safego: panic error: info, \nstack: stack", err.Error())
 }

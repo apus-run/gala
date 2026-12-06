@@ -102,6 +102,8 @@ func (s *Service) Metadata() map[string]string { return s.opts.metadata }
 
 // Endpoint returns endpoints | Endpoint 返回端点列表.
 func (s *Service) Endpoint() []string {
+	s.mux.Lock()
+	defer s.mux.Unlock()
 	if s.instance != nil {
 		return s.instance.Endpoints
 	}
@@ -207,16 +209,35 @@ func (s *Service) Run() error {
 		})
 	}
 	wg.Wait()
+	shutdownStartedServers := func(registered bool, cause error) error {
+		closeTasksStopped()
+		var cleanupErr error
+		if registered && s.opts.registry != nil && instance != nil {
+			dctx, dcancel := context.WithTimeout(cleanupBase, s.opts.registryTimeout)
+			cleanupErr = s.opts.registry.Deregister(dctx, instance)
+			dcancel()
+		}
+		if s.cancel != nil {
+			s.cancel()
+		}
+		if waitErr := eg.Wait(); waitErr != nil && !errors.Is(waitErr, context.Canceled) {
+			cleanupErr = errors.Join(cleanupErr, waitErr)
+		}
+		return errors.Join(cause, cleanupErr)
+	}
+	registered := false
 	if s.opts.registry != nil {
 		rctx, rcancel := context.WithTimeout(ctx, s.opts.registryTimeout)
-		defer rcancel()
-		if err = s.opts.registry.Register(rctx, instance); err != nil {
-			return err
+		err = s.opts.registry.Register(rctx, instance)
+		rcancel()
+		if err != nil {
+			return shutdownStartedServers(false, err)
 		}
+		registered = true
 	}
 	for _, fn := range s.opts.afterStart {
 		if err = fn(c); err != nil {
-			return err
+			return shutdownStartedServers(registered, err)
 		}
 	}
 
@@ -282,6 +303,7 @@ func (s *Service) Run() error {
 
 	ch := make(chan os.Signal, 1)
 	signal.Notify(ch, s.opts.signals...)
+	defer signal.Stop(ch)
 	eg.Go(func() error {
 		select {
 		case <-ctx.Done():
@@ -311,11 +333,15 @@ func (s *Service) Run() error {
 
 // Stop gracefully stops the application | Stop 优雅地停止应用.
 func (s *Service) Stop() error {
-	var err error
+	if s.cancel != nil {
+		defer s.cancel()
+	}
+	var errs []error
 	sctx := ServiceContextKey.NewContext(s.ctx, s)
 	for _, fn := range s.opts.beforeStop {
-		if err = fn(sctx); err != nil {
-			return err
+		if err := fn(sctx); err != nil {
+			errs = append(errs, err)
+			break
 		}
 	}
 
@@ -323,16 +349,14 @@ func (s *Service) Stop() error {
 	instance := s.instance
 	s.mux.Unlock()
 	if s.opts.registry != nil && instance != nil {
-		ctx, cancel := context.WithTimeout(ServiceContextKey.NewContext(s.ctx, s), s.opts.registryTimeout)
+		detached := ServiceContextKey.NewContext(context.WithoutCancel(s.ctx), s)
+		ctx, cancel := context.WithTimeout(detached, s.opts.registryTimeout)
 		defer cancel()
-		if err = s.opts.registry.Deregister(ctx, instance); err != nil {
-			return err
+		if err := s.opts.registry.Deregister(ctx, instance); err != nil {
+			errs = append(errs, err)
 		}
 	}
-	if s.cancel != nil {
-		s.cancel()
-	}
-	return err
+	return errors.Join(errs...)
 }
 
 func (s *Service) registryService() (*registry.ServiceInstance, error) {

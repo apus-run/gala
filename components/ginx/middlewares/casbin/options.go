@@ -82,10 +82,10 @@ func (o *Options) Apply(opts ...Option) {
 // Validate 校验最终配置且不修改它。
 func (o *Options) Validate() error {
 	if o.validationRule != MatchAllRule && o.validationRule != AtLeastOneRule {
-		return fmt.Errorf("casbin middleware: invalid ValidationRule %d", o.validationRule)
+		return fmt.Errorf("ginx/casbin: invalid ValidationRule %d", o.validationRule)
 	}
 	if o.permissionParser == nil {
-		return errors.New("casbin middleware: nil PermissionParser")
+		return errors.New("ginx/casbin: nil PermissionParser")
 	}
 	return nil
 }

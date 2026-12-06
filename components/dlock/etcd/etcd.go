@@ -80,7 +80,7 @@ var _ io.Closer = (*Lock)(nil)
 // NewLock initializes a new Lock instance | NewLock 初始化一个新的 Lock 实例。
 func NewLock(_ context.Context, cli *clientv3.Client, opts ...dlock.Option) (*Lock, error) {
 	if cli == nil {
-		return nil, fmt.Errorf("dlock/etcd: nil etcd client")
+		return nil, errors.New("dlock/etcd: nil etcd client")
 	}
 
 	o := dlock.ApplyOptions(opts...)

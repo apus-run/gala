@@ -156,7 +156,7 @@ func newStorage(ctx context.Context, cfg config.Config) (fileserver.Storage, *fi
 			if _, err := client.CreateBucket(ctx, &awss3.CreateBucketInput{Bucket: aws.String(bucket)}); err != nil {
 				var apiErr interface{ ErrorCode() string }
 				if !errors.As(err, &apiErr) || (apiErr.ErrorCode() != "BucketAlreadyOwnedByYou" && apiErr.ErrorCode() != "BucketAlreadyExists") {
-					return nil, nil, nil, fmt.Errorf("create s3 bucket %q: %w", bucket, err)
+					return nil, nil, nil, fmt.Errorf("filehttp: create s3 bucket %q: %w", bucket, err)
 				}
 			}
 		}

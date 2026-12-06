@@ -32,7 +32,7 @@ func (b *Builder) RoutePermission() (gin.HandlerFunc, error) {
 			return false, err
 		}
 		if len(values) == 0 {
-			return false, errors.New("casbin middleware: empty request values")
+			return false, errors.New("ginx/casbin: empty request values")
 		}
 		return cfg.enforcer.Enforce(values...)
 	}), nil
@@ -94,7 +94,7 @@ func (b *Builder) RequiresRoles(roles []string, opts ...Option) (gin.HandlerFunc
 	}
 	getter, ok := cfg.enforcer.(RoleGetter)
 	if len(roles) != 0 && (!ok || isNil(getter)) {
-		return nil, errors.New("casbin middleware: Enforcer must implement GetRolesForUser for role authorization")
+		return nil, errors.New("ginx/casbin: Enforcer must implement GetRolesForUser for role authorization")
 	}
 	roles = slices.Clone(roles)
 	return cfg.handler(len(roles) == 0, func(_ *gin.Context, subject string) (bool, error) {

@@ -53,7 +53,7 @@ func (s *Source) Load(ctx context.Context) (map[string]any, error) {
 		return nil, err
 	}
 	if s == nil || s.file == nil {
-		return nil, errors.New("invalid file source")
+		return nil, errors.New("conf/filewatch: invalid file source")
 	}
 	return s.file.Load(ctx)
 }
@@ -70,7 +70,7 @@ func (s *Source) Watch(ctx context.Context) (<-chan struct{}, error) {
 		return nil, err
 	}
 	if s == nil || s.file == nil {
-		return nil, errors.New("invalid file source")
+		return nil, errors.New("conf/filewatch: invalid file source")
 	}
 	dir := filepath.Dir(s.path)
 	w, err := watchDir(dir)
@@ -113,7 +113,7 @@ func (s *Source) Watch(ctx context.Context) (<-chan struct{}, error) {
 func watchDir(dir string) (*fsnotify.Watcher, error) {
 	w, err := fsnotify.NewWatcher()
 	if err != nil {
-		return nil, errors.New("watch setup failed")
+		return nil, errors.New("conf/filewatch: watch setup failed")
 	}
 	if err = w.Add(dir); err == nil {
 		var info fs.FileInfo
@@ -129,7 +129,7 @@ func watchDir(dir string) (*fsnotify.Watcher, error) {
 	case errors.Is(err, fs.ErrPermission):
 		return nil, fs.ErrPermission
 	default:
-		return nil, errors.New("watch directory unavailable")
+		return nil, errors.New("conf/filewatch: watch directory unavailable")
 	}
 }
 

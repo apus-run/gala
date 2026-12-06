@@ -44,7 +44,11 @@ type (
 	//	// 宿主在合适的时刻执行；AfterStop 无条件执行，包括安装或启动中途失败，
 	//	// 这样日志、链路的收尾和资源清理不会丢，所以 AfterStop 的钩子要容忍"启动并没有完成"
 	//	func run(ctx context.Context, a *App) (err error) {
-	//	    defer func() { err = errors.Join(err, a.Life.RunAfterStop(ctx)) }()
+	//	    defer func() {
+	//	        cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	//	        defer cancel()
+	//	        err = errors.Join(err, a.Life.RunAfterStop(cleanup))
+	//	    }()
 	//	    if err := plugin.Install(a, Plugins.All()...); err != nil { return err }
 	//	    if err := a.Life.RunBeforeStart(ctx); err != nil { return err }
 	//	    /* 启动你自己的服务 */

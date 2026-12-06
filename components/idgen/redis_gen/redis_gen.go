@@ -26,7 +26,7 @@ const maxMillis int64 = (1<<31)*1000 - 1
 
 // ErrStateMissing prevents silently recreating a lost allocation history.
 // ErrStateMissing 防止静默重建丢失的分配历史。
-var ErrStateMissing = errors.New("idgen: allocation state missing; explicit initialization required")
+var ErrStateMissing = errors.New("idgen/redis: allocation state missing; explicit initialization required")
 
 // Allocate an interval in a persistent (millisecond, sequence) space. Redis
 // TIME supplies wall time; retained progress handles rollback and restarts.
@@ -48,20 +48,20 @@ if state[1] or state[2] then
  local lastms, lastseq = tonumber(state[1]), tonumber(state[2])
  if not lastms or not lastseq or lastms < 0 or lastms > limit or lastms ~= math.floor(lastms)
     or lastseq < 0 or lastseq > 255 or lastseq ~= math.floor(lastseq) then
-  return redis.error_reply('idgen: invalid allocation state')
+  return redis.error_reply('invalid allocation state')
  end
  if ms <= lastms then ms = lastms; seq = lastseq + 1 end
 elseif redis.call('EXISTS', KEYS[1]) == 1 then
- return redis.error_reply('idgen: invalid allocation state')
+ return redis.error_reply('invalid allocation state')
 end
 if redis.call('PTTL', KEYS[1]) >= 0 then
- return redis.error_reply('idgen: allocation state must not expire')
+ return redis.error_reply('allocation state must not expire')
 end
 ms = ms + math.floor(seq / 256)
 seq = seq % 256
 local last = seq + count - 1
 local endms = ms + math.floor(last / 256)
-if ms < 0 or endms > limit then return redis.error_reply('idgen: timestamp exhausted') end
+if ms < 0 or endms > limit then return redis.error_reply('timestamp exhausted') end
 redis.call('HSET', KEYS[1], 'ms', endms, 'seq', last % 256)
 return {ms, seq}
 `
@@ -75,14 +75,14 @@ return {ms, seq}
 // 生成前请显式初始化分区，并保留其历史。
 func NewIDGenerator(client *redis.Client, srvIDs []int64) (idgen.IDGenerator, error) {
 	if client == nil {
-		return nil, errors.New("idgen: Redis client is required")
+		return nil, errors.New("idgen/redis: Redis client is required")
 	}
 	if len(srvIDs) == 0 {
-		return nil, errors.New("idgen: at least one server ID is required")
+		return nil, errors.New("idgen/redis: at least one server ID is required")
 	}
 	for _, n := range srvIDs {
 		if n < 0 || n > 0x3fff {
-			return nil, fmt.Errorf("idgen: invalid server ID %d", n)
+			return nil, fmt.Errorf("idgen/redis: invalid server ID %d", n)
 		}
 	}
 	return &generator{cli: client, srvIDs: append([]int64(nil), srvIDs...)}, nil
@@ -97,7 +97,7 @@ type generator struct {
 func (g *generator) GenID(ctx context.Context) (int64, error) {
 	ids, err := g.GenMultiIDs(ctx, 1)
 	if err != nil {
-		return 0, fmt.Errorf("idgen: generate: %w", err)
+		return 0, err
 	}
 	return ids[0], nil
 }
@@ -105,7 +105,7 @@ func (g *generator) GenID(ctx context.Context) (int64, error) {
 // GenMultiIDs allocates count consecutive numeric IDs | GenMultiIDs 批量分配 count 个连续数字 ID.
 func (g *generator) GenMultiIDs(ctx context.Context, count int) ([]int64, error) {
 	if count < 0 || count > MaxBatchSize {
-		return nil, fmt.Errorf("idgen: count must be in [0, %d]", MaxBatchSize)
+		return nil, fmt.Errorf("idgen/redis: count must be in [0, %d]", MaxBatchSize)
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -119,13 +119,13 @@ func (g *generator) GenMultiIDs(ctx context.Context, count int) ([]int64, error)
 		if strings.TrimPrefix(err.Error(), "ERR ") == "IDGEN_STATE_MISSING" {
 			return nil, ErrStateMissing
 		}
-		return nil, fmt.Errorf("idgen: allocate: %w", err)
+		return nil, fmt.Errorf("idgen/redis: allocate: %w", err)
 	}
 	if len(start) != 2 || start[0] < 0 || start[0] > maxMillis || start[1] < 0 || start[1] > 255 {
-		return nil, errors.New("idgen: invalid allocation response")
+		return nil, errors.New("idgen/redis: invalid allocation response")
 	}
 	if start[0]+(start[1]+int64(count)-1)/256 > maxMillis {
-		return nil, errors.New("idgen: allocation exceeds timestamp space")
+		return nil, errors.New("idgen/redis: allocation exceeds timestamp space")
 	}
 	ids := make([]int64, count)
 	for n := range ids {
@@ -144,7 +144,7 @@ func stateKey(server int64) string {
 }
 
 const initialize = `
-if redis.call('EXISTS', KEYS[1]) == 1 then return redis.error_reply('idgen: state already exists') end
+if redis.call('EXISTS', KEYS[1]) == 1 then return redis.error_reply('idgen/redis: state already exists') end
 redis.call('HSET', KEYS[1], 'ms', ARGV[1], 'seq', ARGV[2])
 return 1
 `
@@ -156,7 +156,7 @@ return 1
 // 使用过的数字分区。恢复需要经过核实的最后分配位置；种子偏小可能重复发号。
 func InitializeState(ctx context.Context, client *redis.Client, serverID, lastMillis, lastSequence int64) error {
 	if client == nil || serverID < 0 || serverID > 16383 || lastMillis < 0 || lastMillis > maxMillis || lastSequence < 0 || lastSequence > 255 {
-		return fmt.Errorf("idgen: invalid Redis state initialization")
+		return errors.New("idgen/redis: invalid Redis state initialization")
 	}
 	_, err := client.Eval(ctx, initialize, []string{stateKey(serverID)}, lastMillis, lastSequence).Result()
 	return err

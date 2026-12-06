@@ -40,7 +40,7 @@ func (j JsonRaw) MarshalJSON() ([]byte, error) {
 // UnmarshalJSON 实现 [json.Unmarshaler] 接口。
 func (j *JsonRaw) UnmarshalJSON(b []byte) error {
 	if j == nil {
-		return errors.New("JsonRaw: UnmarshalJSON on nil pointer")
+		return errors.New("types: JsonRaw.UnmarshalJSON on nil pointer")
 	}
 
 	*j = append((*j)[0:0], b...)

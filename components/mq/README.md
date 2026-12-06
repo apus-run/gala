@@ -39,6 +39,78 @@ return r.Close()
 兼容性变化：`mq.ConsumerRegistry` 新增 `Close() error`，自定义实现需要补充该方法；仓库内 mock 已重新生成。
 NSQ 包名从误写的 `kafka` 修正为 `nsq`。
 
+## 重试、重放与业务幂等
+
+需要在一次投递内共享临时值或查询结果时，用 `mq.WithScope` 包装业务 handler，再注册到消费者。每次调用 handler 都会创建新的工作单元，包括同一条消息的重投。
+
+```go
+consumer.RegisterHandler(mq.WithScope(handler))
+```
+
+将 handler 收到的 `ctx` 传给下游即可共享本次投递的临时值。若还需要复用 layercache 的读取结果，在 handler 入口调用 `ctx = layercache.WithMemoScope(ctx)`。[工作单元缓存](../layercache/README.md#工作单元内复用读取)
+
+首次提交业务时确定操作 ID、创建时间和各步骤最晚可以发起调用的时刻。一个操作有多个事件时，每条 outbox 记录还要保存稳定的事件 ID。业务同时保存首次调用下游使用的幂等键，消费重试和死信重放都沿用它。
+
+```go
+policy := mq.ReplayPolicy{Retention: 24 * time.Hour, Margin: 2 * time.Minute}
+op := mq.Operation{ID: paymentID, EventID: eventID, CreatedAt: createdAt}
+charge, err := op.StepKey("billing", "charge", mq.PerOperation)
+if err != nil {
+    return err
+}
+op.Deadlines = map[string]time.Time{charge: policy.Deadline(createdAt, businessDeadline)}
+msg := mq.NewMessage("payment.requested", body)
+if err := op.WriteTo(msg); err != nil {
+    return err
+}
+// 在业务事务中保存付款记录、首次下游幂等键和完整消息。
+```
+
+示例中的 24 小时来自下游的最短保留承诺，2 分钟覆盖时钟偏差和传输延迟。业务期限可以进一步缩短窗口。期限按完整的 `StepKey` 保存，包含命名空间、操作 ID、步骤名和范围。每个事件执行一次的步骤使用 `PerEvent`，键中还包含事件 ID。首次写入后，`WriteTo` 只接受与原消息完全相同的操作元数据。重发沿用已保存的属性，包括缺少某一步骤期限的情况。
+
+Kafka、Redis Streams 和 RocketMQ 用消息属性传递身份。操作 ID 和事件 ID 使用有效 UTF-8，排除 RocketMQ 属性分隔符 U+0001 和 U+0002。转发带事件 ID 的属性消息时须一并带上操作 ID。RocketMQ 还检查最终写入的标签、分区键及其他属性能否无损编码。NSQ 业务在编码自有消息体前调用 `op.ValidateIDs()`，消费时通过 `OperationHandler.Extract` 读取。默认读取路径和自定义提取路径都会校验身份。缺少操作 ID 时返回 `mq.ErrMissingOperationID`。
+
+```go
+consumer.RegisterHandler(mq.OperationHandler{
+    Handle: func(ctx context.Context, msg *mq.MessageExt, op mq.Operation) error {
+        payment, err := loadPayment(ctx, op.ID)
+        if err != nil {
+            return err
+        }
+        step, err := op.StepKey("billing", "charge", mq.PerOperation)
+        if err != nil {
+            return err
+        }
+        if payment.DownstreamKey == "" || !policy.CanStart(op, step) {
+            return reconcilePayment(ctx, payment)
+        }
+        receipt, err := chargeOnce(ctx, payment, payment.DownstreamKey)
+        if err != nil {
+            return err
+        }
+        return saveReceipt(ctx, op.ID, receipt)
+    },
+})
+```
+
+新业务可用 `StepKey` 作为首次下游幂等键。旧系统若已用 `pay-42` 扣款，迁移后的 handler 仍用 `pay-42` 调用和查账。先部署能读取旧记录的消费者，再启用新的生产端。仅含旧步骤名的期限无法区分同名消费者。业务可从原始记录恢复创建时间、该步骤的原期限和下游键，恢复失败就走对账。
+
+在每次实际发送前调用 `CanStart`。该判断取原保存期限与当前保留承诺算出的期限中较早者，恰好到期、创建时间或原期限缺失时返回 false。一次已经发起的请求继续使用业务 context 和客户端响应超时。示例的 `chargeOnce` 每次只发送一次。自动重试也要在实际发送处重新检查期限。
+
+`reconcilePayment` 查询权威记录。已完成则复用结果，未知则持久登记待对账，登记失败返回错误供重投。本地数据库副作用可将唯一幂等键和业务更新写入同一事务。
+
+下游明确未受理且给出可靠的 `RetryAfter` 时，业务以收到响应的时刻加上 `max(本地退避, RetryAfter)` 得到最早可重试时刻。按原步骤键持久保存该时刻，同一记录取较晚值。若最早重试已触及有效期限，立即查账。可以等待时使用可取消的等待，重投先读取已存时刻，实际调用前再用最新保留承诺检查 `CanStart`。结果不明时先用原下游键查账。[使用 SQLite 的业务等待契约](retry_after_contract_test.go)
+
+### 事务提交后发送
+
+允许漏发的通知由最外层事务的持有者在提交成功后发送。保存点回滚时同时撤销该层登记的通知。发送失败单独报告，已提交的业务事务保持成功。
+
+要求最终投递时，在业务事务内按事件 ID 写 outbox。投递器扫描已提交记录，调用现有 `Producer.Send`，收到成功响应后按事件 ID 标记。响应不明或标记前进程退出，保留记录并原样重投。安装 `sqlite3` 命令后，契约用例会实际终止写入进程，重开数据库验证这两个崩溃窗口、保存点和多事件幂等。[事务与重放契约测试](outbox_contract_test.go)
+
+应用若重试整笔业务事务，每次开启新事务并复用原操作 ID 和事件 ID。只有回滚已确认且原因可重试时才重做写入。回滚或提交回执丢失时，用独立连接按原 ID 核对业务行和 outbox 行。未能确定结果就返回带原操作 ID 的待核对状态。[事务结局的可执行用例](../sqlx/outbox_retry_test.go)
+
+待发集合较大时，每轮先取待发记录的最大事件键，再按键升序分页。后续页使用 `event_id > 上页末键 AND event_id <= 本轮最大键`。下一轮从当前待发集合的开头扫描，能发现迟到的小键及发送结果不明的旧记录。[分页与重投用例](outbox_contract_test.go)
+
 ## Kafka
 
 生产者支持同步、批量、异步发送，复用 franz-go 默认幂等生产能力。配置映射：

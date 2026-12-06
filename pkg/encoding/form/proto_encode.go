@@ -181,7 +181,7 @@ func encodeMessage(msgDescriptor protoreflect.MessageDescriptor, value protorefl
 		}
 		return strings.Join(m.Paths, ","), nil
 	default:
-		return "", fmt.Errorf("unsupported message type: %q", string(msgDescriptor.FullName()))
+		return "", fmt.Errorf("encoding/form: unsupported message type: %q", string(msgDescriptor.FullName()))
 	}
 }
 

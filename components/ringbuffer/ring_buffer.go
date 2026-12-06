@@ -49,35 +49,35 @@ import (
 var (
 	// ErrTooMuchDataToWrite is returned when the data to write is more than the buffer size.
 	// 待写入数据超过缓冲区大小时返回 ErrTooMuchDataToWrite.
-	ErrTooMuchDataToWrite = errors.New("too much data to write")
+	ErrTooMuchDataToWrite = errors.New("ringbuffer: too much data to write")
 
 	// ErrIsFull is returned when the buffer is full and not blocking.
 	// 缓冲已满且非阻塞模式时返回 ErrIsFull.
-	ErrIsFull = errors.New("ringbuffer is full")
+	ErrIsFull = errors.New("ringbuffer: full")
 
 	// ErrIsEmpty is returned when the buffer is empty and not blocking.
 	// 缓冲为空且非阻塞模式时返回 ErrIsEmpty.
-	ErrIsEmpty = errors.New("ringbuffer is empty")
+	ErrIsEmpty = errors.New("ringbuffer: empty")
 
 	// ErrIsNotEmpty is returned when the buffer is not empty and not blocking.
 	// 缓冲非空且非阻塞模式时返回 ErrIsNotEmpty.
-	ErrIsNotEmpty = errors.New("ringbuffer is not empty")
+	ErrIsNotEmpty = errors.New("ringbuffer: not empty")
 
 	// ErrAcquireLock is returned when the lock is not acquired on Try operations.
 	// Try 系列操作未获取到锁时返回 ErrAcquireLock.
-	ErrAcquireLock = errors.New("unable to acquire lock")
+	ErrAcquireLock = errors.New("ringbuffer: unable to acquire lock")
 
 	// ErrWriteOnClosed is returned when write on a closed ringbuffer.
 	// 向已关闭的 ringbuffer 写入时返回 ErrWriteOnClosed.
-	ErrWriteOnClosed = errors.New("write on closed ringbuffer")
+	ErrWriteOnClosed = errors.New("ringbuffer: write on closed ringbuffer")
 
 	// ErrReaderClosed is returned when a ReadClosed closed the ringbuffer.
 	// 读端关闭 ringbuffer 时返回 ErrReaderClosed.
-	ErrReaderClosed = errors.New("reader closed")
+	ErrReaderClosed = errors.New("ringbuffer: reader closed")
 
 	// ErrReset is returned when Reset() is called, causing pending operations to abort.
 	// 调用 Reset() 使未完成操作中止时返回 ErrReset.
-	ErrReset = errors.New("reset called")
+	ErrReset = errors.New("ringbuffer: reset called")
 )
 
 // RingBuffer is a circular buffer that implements io.ReaderWriter interface.
@@ -538,7 +538,7 @@ func (r *RingBuffer) waitWrite() (ok bool) {
 // ReadFrom 仅在阻塞模式可用.
 func (r *RingBuffer) ReadFrom(rd io.Reader) (n int64, err error) {
 	if !r.block {
-		return 0, errors.New("RingBuffer: ReadFrom only available in blocking mode")
+		return 0, errors.New("ringbuffer: ReadFrom only available in blocking mode")
 	}
 	zeroReads := 0
 	r.mu.Lock()
@@ -569,7 +569,7 @@ func (r *RingBuffer) ReadFrom(rd io.Reader) (n int64, err error) {
 			if r.w >= r.size || r.r > r.size {
 				// Pointers are corrupted, return error to prevent panic
 				// 指针已损坏，返回错误以防 panic
-				return n, errors.New("RingBuffer: internal state corrupted")
+				return n, errors.New("ringbuffer: internal state corrupted")
 			}
 			toRead = r.buf[r.w:r.r]
 		}
@@ -612,7 +612,7 @@ func (r *RingBuffer) ReadFrom(rd io.Reader) (n int64, err error) {
 // 错误也会返回。返回非 nil 错误时写侧同样能看到该错误.
 func (r *RingBuffer) WriteTo(w io.Writer) (n int64, err error) {
 	if !r.block {
-		return 0, errors.New("RingBuffer: WriteTo only available in blocking mode")
+		return 0, errors.New("ringbuffer: WriteTo only available in blocking mode")
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()

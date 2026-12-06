@@ -18,7 +18,8 @@ package recovery
 
 import (
 	"context"
-	"log"
+	"errors"
+	"log/slog"
 	"net"
 	"net/http"
 	"os"
@@ -42,20 +43,22 @@ func (b *Builder) Build() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		defer func() {
 			if err := recover(); err != nil {
-				// log.Println("error: ", err)
-				// log.Println("exec panic error", safemap[string]any{
-				// 	"trace_error": string(debug.Stack()),
-				// })
-
 				ctx := c.Request.Context()
-				log.Println("exec panic error", map[string]any{
-					"module":      "web",
-					"trace_error": string(debug.Stack()),
-				})
 
-				// broker pipe | 断开的管道
+				// broken pipe | 断开的管道：无需打印完整 panic 堆栈
 				if isBrokenPipe(ctx, err) {
 					c.AbortWithStatus(http.StatusInternalServerError)
+					return
+				}
+
+				slog.ErrorContext(ctx, "exec panic error",
+					slog.String("module", "web"),
+					slog.Any("error", err),
+					slog.String("trace_error", string(debug.Stack())),
+				)
+
+				if c.Writer.Written() {
+					c.Abort()
 					return
 				}
 
@@ -78,24 +81,25 @@ func isBrokenPipe(ctx context.Context, err any) bool {
 	// Check for a broken connection, as it is not really a
 	// condition that warrants a panic stack trace.
 	// 检查断开的连接：这种情况并不真正需要 panic 堆栈。
-	var brokenPipe bool
-	if ne, ok := err.(*net.OpError); ok {
-		if se, exist := ne.Err.(*os.SyscallError); exist {
+	e, ok := err.(error)
+	if !ok {
+		return false
+	}
+	var ne *net.OpError
+	if errors.As(e, &ne) {
+		var se *os.SyscallError
+		if errors.As(ne, &se) {
 			errMsg := strings.ToLower(se.Error())
-			// logger error | 记录系统调用错误日志
-			log.Println(ctx, "os syscall error", map[string]any{
-				"trace_error": errMsg,
-			})
-
 			if strings.Contains(errMsg, "broken pipe") ||
 				strings.Contains(errMsg, "reset by peer") ||
 				strings.Contains(errMsg, "request headers: small read buffer") ||
-				strings.Contains(errMsg, "unexpected EOF") ||
+				strings.Contains(errMsg, "unexpected eof") ||
 				strings.Contains(errMsg, "i/o timeout") {
-				brokenPipe = true
+				slog.WarnContext(ctx, "os syscall error", slog.String("trace_error", errMsg))
+				return true
 			}
 		}
 	}
 
-	return brokenPipe
+	return false
 }

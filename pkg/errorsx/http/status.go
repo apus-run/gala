@@ -44,8 +44,17 @@ type Converter interface {
 
 type statusConverter struct{}
 
-// DefaultConverter is the default converter | DefaultConverter 默认转换器.
+// DefaultConverter is the default converter. Set it during package init before
+// concurrent calls to ToGRPCCode / FromGRPCCode.
+// DefaultConverter 默认转换器；如需替换，请在并发调用之前（如初始化阶段）完成。
 var DefaultConverter Converter = statusConverter{}
+
+func currentConverter() Converter {
+	if DefaultConverter == nil {
+		return statusConverter{}
+	}
+	return DefaultConverter
+}
 
 // ToGRPCCode converts a HTTP error code into the corresponding gRPC response status.
 // See: https://github.com/googleapis/googleapis/blob/master/google/rpc/code.proto
@@ -55,7 +64,7 @@ func (c statusConverter) ToGRPCCode(code int) codes.Code {
 	switch code {
 	case http.StatusOK:
 		return codes.OK
-	case http.StatusBadRequest:
+	case http.StatusBadRequest, http.StatusUnprocessableEntity:
 		return codes.InvalidArgument
 	case http.StatusUnauthorized:
 		return codes.Unauthenticated
@@ -63,18 +72,20 @@ func (c statusConverter) ToGRPCCode(code int) codes.Code {
 		return codes.PermissionDenied
 	case http.StatusNotFound:
 		return codes.NotFound
+	case http.StatusRequestTimeout, http.StatusGatewayTimeout:
+		return codes.DeadlineExceeded
 	case http.StatusConflict:
 		return codes.Aborted
+	case http.StatusPreconditionFailed:
+		return codes.FailedPrecondition
 	case http.StatusTooManyRequests:
 		return codes.ResourceExhausted
 	case http.StatusInternalServerError:
 		return codes.Internal
 	case http.StatusNotImplemented:
 		return codes.Unimplemented
-	case http.StatusServiceUnavailable:
+	case http.StatusBadGateway, http.StatusServiceUnavailable:
 		return codes.Unavailable
-	case http.StatusGatewayTimeout:
-		return codes.DeadlineExceeded
 	case ClientClosed:
 		return codes.Canceled
 	}
@@ -128,11 +139,11 @@ func (c statusConverter) FromGRPCCode(code codes.Code) int {
 // ToGRPCCode converts an HTTP error code into the corresponding gRPC response status
 // ToGRPCCode 把 HTTP 错误码转换为对应的 gRPC 响应状态.
 func ToGRPCCode(code int) codes.Code {
-	return DefaultConverter.ToGRPCCode(code)
+	return currentConverter().ToGRPCCode(code)
 }
 
 // FromGRPCCode converts a gRPC error code into the corresponding HTTP response status
 // FromGRPCCode 把 gRPC 错误码转换为对应的 HTTP 响应状态.
 func FromGRPCCode(code codes.Code) int {
-	return DefaultConverter.FromGRPCCode(code)
+	return currentConverter().FromGRPCCode(code)
 }

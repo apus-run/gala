@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/apache/rocketmq-client-go/v2"
 	"github.com/apache/rocketmq-client-go/v2/primitive"
@@ -34,10 +36,11 @@ func (p *Producer) Send(ctx context.Context, message *mq.Message) (mq.SendRespon
 	if err := ctx.Err(); err != nil {
 		return mq.SendResponse{}, err
 	}
-	if err := validateMessage(message); err != nil {
-		return mq.SendResponse{}, err
+	msg, err := p.prepareMessage(message)
+	if err != nil {
+		return mq.SendResponse{}, fmt.Errorf("mq/rmq: %w", err)
 	}
-	return sendResponse(p.producer.SendSync(ctx, p.convertMessage(message)))
+	return sendResponse(p.producer.SendSync(ctx, msg))
 }
 
 // SendBatch publishes a single-topic batch synchronously | SendBatch 同步发送同一主题的一批消息。
@@ -46,24 +49,25 @@ func (p *Producer) SendBatch(ctx context.Context, messages []*mq.Message) (mq.Se
 		return mq.SendResponse{}, err
 	}
 	if len(messages) == 0 {
-		return mq.SendResponse{}, errors.New("rmq: empty batch")
+		return mq.SendResponse{}, errors.New("mq/rmq: empty batch")
 	}
 	msgs := make([]*primitive.Message, 0, len(messages))
 	for i, message := range messages {
-		if err := validateMessage(message); err != nil {
-			return mq.SendResponse{}, fmt.Errorf("rmq: message %d: %w", i, err)
+		msg, err := p.prepareMessage(message)
+		if err != nil {
+			return mq.SendResponse{}, fmt.Errorf("mq/rmq: message %d: %w", i, err)
 		}
 		if message.Topic != messages[0].Topic {
-			return mq.SendResponse{}, errors.New("rmq: batch messages must share a topic")
+			return mq.SendResponse{}, errors.New("mq/rmq: batch messages must share a topic")
 		}
 		// The SDK drops the outer batch's delay and sharding properties.
 		// SDK 会丢弃外层批量消息上的延迟与分片属性。
 		if len(messages) > 1 && (message.DeferDuration > 0 || message.PartitionKey != "" ||
 			message.Properties[primitive.PropertyDelayTimeLevel] != "" ||
 			message.Properties[primitive.PropertyShardingKey] != "") {
-			return mq.SendResponse{}, fmt.Errorf("rmq: delayed or orderly batch: %w", mq.ErrUnsupported)
+			return mq.SendResponse{}, fmt.Errorf("mq/rmq: delayed or orderly batch: %w", mq.ErrUnsupported)
 		}
-		msgs = append(msgs, p.convertMessage(message))
+		msgs = append(msgs, msg)
 	}
 	return sendResponse(p.producer.SendSync(ctx, msgs...))
 }
@@ -75,28 +79,46 @@ func (p *Producer) SendAsync(ctx context.Context, callback mq.AsyncSendCallback,
 		return err
 	}
 	if callback == nil {
-		return errors.New("rmq: callback is nil")
+		return errors.New("mq/rmq: callback is nil")
 	}
-	if err := validateMessage(message); err != nil {
-		return err
+	msg, err := p.prepareMessage(message)
+	if err != nil {
+		return fmt.Errorf("mq/rmq: %w", err)
 	}
 	return p.producer.SendAsync(ctx, func(ctx context.Context, result *primitive.SendResult, err error) {
 		resp, err := sendResponse(result, err)
 		callback(ctx, resp, err)
-	}, p.convertMessage(message))
+	}, msg)
 }
 
-func validateMessage(message *mq.Message) error {
+func (p *Producer) prepareMessage(message *mq.Message) (*primitive.Message, error) {
 	if message == nil {
-		return errors.New("rmq: message is nil")
+		return nil, errors.New("message is nil")
 	}
 	if message.Topic == "" {
-		return errors.New("rmq: topic is empty")
+		return nil, errors.New("topic is empty")
 	}
 	if message.DeferDuration < 0 {
-		return errors.New("rmq: negative delay")
+		return nil, errors.New("negative delay")
 	}
-	return nil
+	msg := p.convertMessage(message)
+	id, hasID := message.Properties["gala.mq.operation_id"]
+	_, hasEvent := message.Properties["gala.mq.event_id"]
+	if !hasID && !hasEvent {
+		return msg, nil
+	}
+	if id == "" {
+		return nil, errors.New("missing operation ID")
+	}
+	// The SDK puts the delimiter-separated properties in a JSON header.
+	// Check the bytes that will be sent after tag and sharding-key overrides.
+	for key, value := range msg.GetProperties() {
+		if !utf8.ValidString(key) || !utf8.ValidString(value) ||
+			strings.ContainsAny(key, "\x01\x02") || strings.ContainsAny(value, "\x01\x02") {
+			return nil, fmt.Errorf("unencodable operation message property %q", key)
+		}
+	}
+	return msg, nil
 }
 
 // A non-OK result can still have a message ID; preserve it for reconciliation.
@@ -111,10 +133,10 @@ func sendResponse(result *primitive.SendResult, err error) (mq.SendResponse, err
 		return resp, err
 	}
 	if result == nil {
-		return resp, errors.New("rmq: missing send result")
+		return resp, errors.New("mq/rmq: missing send result")
 	}
 	if result.Status != primitive.SendOK {
-		return resp, fmt.Errorf("rmq: send status %d", result.Status)
+		return resp, fmt.Errorf("mq/rmq: send status %d", result.Status)
 	}
 	return resp, nil
 }

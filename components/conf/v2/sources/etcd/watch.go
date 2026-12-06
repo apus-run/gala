@@ -17,13 +17,13 @@ func (s *Source) Watch(ctx context.Context) (<-chan struct{}, error) {
 		return nil, err
 	}
 	if !s.valid() {
-		return nil, errors.New("invalid etcd source")
+		return nil, errors.New("conf/etcd: invalid etcd source")
 	}
 	client, ok := s.client.(interface {
 		Watch(context.Context, string, ...clientv3.OpOption) clientv3.WatchChan
 	})
 	if !ok {
-		return nil, errors.New("watch unsupported")
+		return nil, errors.New("conf/etcd: watch unsupported")
 	}
 	opts := []clientv3.OpOption{clientv3.WithCreatedNotify()}
 	if s.prefix {

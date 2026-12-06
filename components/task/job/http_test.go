@@ -396,3 +396,28 @@ func TestHandlerRecoversPanic(t *testing.T) {
 		t.Fatal("500 body leaks the panic value")
 	}
 }
+
+func TestHandlerNilBody(t *testing.T) {
+	r := NewRegistry()
+	var got Invocation
+	if err := r.Register("ping", func(ctx context.Context) error {
+		got, _ = FromContext(ctx)
+		return nil
+	}); err != nil {
+		t.Fatalf("register: %v", err)
+	}
+
+	req := &http.Request{
+		Method: http.MethodPost,
+		Header: http.Header{defaultJobHeader: {"ping"}},
+	}
+	rec := httptest.NewRecorder()
+	r.Handler().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("status %d, want %d", rec.Code, http.StatusNoContent)
+	}
+	if got.Name != "ping" || len(got.Payload) != 0 {
+		t.Fatalf("unexpected invocation: %+v", got)
+	}
+}

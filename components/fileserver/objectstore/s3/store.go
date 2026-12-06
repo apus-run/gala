@@ -180,7 +180,7 @@ func (s *Store) open(ctx context.Context, op, key string, opts ...fileserver.Rea
 	}
 	if out.Body == nil {
 		cancel()
-		return nil, opErr(op, key, errors.New("s3: GetObject returned no body"))
+		return nil, opErr(op, key, errors.New("fileserver/s3: GetObject returned no body"))
 	}
 	if size < 0 && out.ContentLength != nil {
 		size = aws.ToInt64(out.ContentLength)
@@ -349,7 +349,7 @@ func (s *Store) downloadWhole(ctx context.Context, objKey, key string, w io.Writ
 		return classify(err)
 	}
 	if out.Body == nil {
-		return errors.New("s3: GetObject returned no body")
+		return errors.New("fileserver/s3: GetObject returned no body")
 	}
 	defer func() { _ = out.Body.Close() }()
 
@@ -476,7 +476,7 @@ func (s *Store) fetchSpan(ctx context.Context, objKey string, w io.WriterAt, eta
 		return 0, classify(err)
 	}
 	if out.Body == nil {
-		return 0, errors.New("s3: GetObject returned no body")
+		return 0, errors.New("fileserver/s3: GetObject returned no body")
 	}
 	defer func() { _ = out.Body.Close() }()
 
@@ -505,7 +505,7 @@ func (s *Store) head(ctx context.Context, objKey string) (int64, string, error) 
 	return aws.ToInt64(out.ContentLength), aws.ToString(out.ETag), nil
 }
 
-var errMissingLength = errors.New("s3: HeadObject returned no content length")
+var errMissingLength = errors.New("fileserver/s3: HeadObject returned no content length")
 
 func rangeHeader(start, n int64) string {
 	return fmt.Sprintf("bytes=%d-%d", start, start+n-1)

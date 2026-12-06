@@ -59,10 +59,10 @@ type Repository interface {
 	// ListUserFiles returns the files of userID under folder ("" is the root),
 	// newest first, paginated.
 	// ListUserFiles 返回 userID 在 folder 目录下的文件（"" 为根），按时间倒序分页。
-	ListUserFiles(ctx context.Context, userID uint64, folder string, offset, limit int) ([]model.FileListItem, int64, error)
+	ListUserFiles(ctx context.Context, userID uint64, folder string, page model.FilePage) ([]model.FileListItem, int64, error)
 	// ListAllFiles returns every registered file, paginated (public listing).
 	// ListAllFiles 分页返回全部登记文件（公开列表）。
-	ListAllFiles(ctx context.Context, offset, limit int) ([]model.PublicFileItem, int64, error)
+	ListAllFiles(ctx context.Context, page model.FilePage) ([]model.PublicFileItem, int64, error)
 
 	// UserFolder: folders the user created explicitly; they may stay empty.
 	// UserFolder：用户显式创建的文件夹，允许为空。
@@ -236,25 +236,42 @@ func (r *FileRepo) RenameUserFile(ctx context.Context, userID uint64, hash, name
 }
 
 // ListUserFiles lists a user's files in a folder, paginated | ListUserFiles 分页列出用户在某目录下的文件。
-func (r *FileRepo) ListUserFiles(ctx context.Context, userID uint64, folder string, offset, limit int) ([]model.FileListItem, int64, error) {
+func (r *FileRepo) ListUserFiles(ctx context.Context, userID uint64, folder string, page model.FilePage) ([]model.FileListItem, int64, error) {
 	g := r.db.DB(ctx)
 	var total int64
-	if err := g.Model(&model.UserFile{}).
-		Where("user_id = ? AND folder = ?", userID, folder).Count(&total).Error; err != nil {
-		return nil, 0, err
+	if page.After == nil {
+		if err := g.Model(&model.UserFile{}).Where("user_id = ? AND folder = ?", userID, folder).Count(&total).Error; err != nil {
+			return nil, 0, err
+		}
 	}
-	var items []model.FileListItem
-	err := g.Table("user_files AS uf").
-		Select("uf.file_hash, uf.file_name, fm.file_size, uf.created_at").
+	query := g.Table("user_files AS uf").
+		Select("uf.id AS sort_id, CAST(uf.created_at AS TEXT) AS sort_time, uf.file_hash, uf.file_name, fm.file_size, uf.created_at").
 		Joins("JOIN file_meta AS fm ON fm.file_hash = uf.file_hash").
-		Where("uf.user_id = ? AND uf.folder = ?", userID, folder).
-		Order("uf.created_at DESC").
-		Offset(offset).Limit(limit).
-		Scan(&items).Error
+		Where("uf.user_id = ? AND uf.folder = ?", userID, folder)
+	var items []model.FileListItem
+	err := fileWindow(query, "uf", page).Scan(&items).Error
 	if err != nil {
-		return nil, 0, fmt.Errorf("list user files: %w", err)
+		return nil, 0, fmt.Errorf("repo: list user files: %w", err)
 	}
 	return items, total, nil
+}
+
+// alias is the fixed table alias of the listing. NULL timestamps in older rows
+// sort last in SQLite and still paginate by ID.
+func fileWindow(q *gorm.DB, alias string, page model.FilePage) *gorm.DB {
+	stamp, id := alias+".created_at", alias+".id"
+	q = q.Order(stamp + " DESC, " + id + " DESC")
+	if page.After == nil {
+		return q.Offset((page.Number - 1) * page.Size).Limit(page.Size)
+	}
+	if after := page.After; after.ID != 0 {
+		if after.Stamp == nil {
+			q = q.Where(stamp+" IS NULL AND "+id+" < ?", after.ID)
+		} else {
+			q = q.Where("("+stamp+" IS NULL OR ("+stamp+", "+id+") < (?, ?))", *after.Stamp, after.ID)
+		}
+	}
+	return q.Limit(page.Size + 1)
 }
 
 // CreateFolder inserts an explicit folder record | CreateFolder 插入显式文件夹记录。
@@ -306,22 +323,22 @@ func (r *FileRepo) FolderEmpty(ctx context.Context, userID uint64, path string) 
 }
 
 // ListAllFiles lists every registered file, paginated | ListAllFiles 分页列出全部登记文件。
-func (r *FileRepo) ListAllFiles(ctx context.Context, offset, limit int) ([]model.PublicFileItem, int64, error) {
+func (r *FileRepo) ListAllFiles(ctx context.Context, page model.FilePage) ([]model.PublicFileItem, int64, error) {
 	g := r.db.DB(ctx)
 	var total int64
-	if err := g.Model(&model.FileMeta{}).Count(&total).Error; err != nil {
-		return nil, 0, err
+	if page.After == nil {
+		if err := g.Model(&model.FileMeta{}).Count(&total).Error; err != nil {
+			return nil, 0, err
+		}
 	}
-	var items []model.PublicFileItem
-	err := g.Table("file_meta AS fm").
-		Select("fm.file_hash, fm.file_name, fm.file_size, fm.ref_count, fm.created_at, MIN(uf.user_id) AS uploader_id").
+	query := g.Table("file_meta AS fm").
+		Select("fm.id AS sort_id, CAST(fm.created_at AS TEXT) AS sort_time, fm.file_hash, fm.file_name, fm.file_size, fm.ref_count, fm.created_at, MIN(uf.user_id) AS uploader_id").
 		Joins("LEFT JOIN user_files AS uf ON uf.file_hash = fm.file_hash").
-		Group("fm.id").
-		Order("fm.created_at DESC").
-		Offset(offset).Limit(limit).
-		Scan(&items).Error
+		Group("fm.id")
+	var items []model.PublicFileItem
+	err := fileWindow(query, "fm", page).Scan(&items).Error
 	if err != nil {
-		return nil, 0, fmt.Errorf("list all files: %w", err)
+		return nil, 0, fmt.Errorf("repo: list all files: %w", err)
 	}
 	return items, total, nil
 }

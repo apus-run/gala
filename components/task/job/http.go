@@ -202,18 +202,24 @@ func (r *Registry) Handler(opts ...HTTPOption) http.Handler {
 		}
 
 		// MaxBytesReader enforces the cap while reading, so a declared or
-		// chunked length cannot bypass it.
+		// chunked length cannot bypass it. Guard against a nil Body from
+		// synthetic requests constructed without httptest.NewRequest.
 		// MaxBytesReader 在读取过程中强制执行上限，声明长度或分块传输都无法绕过。
-		body := http.MaxBytesReader(w, req.Body, cfg.maxBodyBytes)
-		payload, err := io.ReadAll(body)
-		if err != nil {
-			var maxErr *http.MaxBytesError
-			if errors.As(err, &maxErr) {
-				http.Error(w, "job: request body too large", http.StatusRequestEntityTooLarge)
+		// 同时防御手写 http.Request 时 Body 为 nil 的情况。
+		var payload []byte
+		if req.Body != nil {
+			body := http.MaxBytesReader(w, req.Body, cfg.maxBodyBytes)
+			var err error
+			payload, err = io.ReadAll(body)
+			if err != nil {
+				var maxErr *http.MaxBytesError
+				if errors.As(err, &maxErr) {
+					http.Error(w, "job: request body too large", http.StatusRequestEntityTooLarge)
+					return
+				}
+				http.Error(w, "job: failed to read request body", http.StatusBadRequest)
 				return
 			}
-			http.Error(w, "job: failed to read request body", http.StatusBadRequest)
-			return
 		}
 
 		inv := Invocation{

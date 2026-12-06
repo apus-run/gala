@@ -1,0 +1,305 @@
+# Gala DB
+
+业务服务通常只需创建一个 `db.Provider`，在启动时用 `registry` 迁移模型，再用 `store.Store[T]` 读写数据。这两个包随 `components/db` 发布。需要链式查询的项目可以另外引入 `repo` 模块。
+
+[快速开始](#快速开始) · [租户列表](#按租户列出活跃用户) · [批量写入](#停用账户与批量导入) · [跨表事务](#注册用户并写入事件) · [旧项目升级](#独立模块与旧项目升级) · [写后读主](#写后读主) · [运行测试](#运行测试)
+
+## 快速开始
+
+下面用 SQLite 内存库创建并读回第一个用户。准备 Go 1.27 或更高版本，启用 cgo 并安装 C 编译器。
+
+本分支面向拆分版本 `v0.18.0`。要直接试用当前源码，在 **Gala 仓库的上一级目录** 新建示例项目，让 Go 工作区同时使用业务模块和本地 DB 模块。
+
+```sh
+mkdir db-demo
+cd db-demo
+go mod init example.com/db-demo
+go work init . ../gala/components/db ../gala/components/db/page ../gala/components/db/where
+```
+
+已有工作区的项目可以用 `go work use` 添加上述目录。
+
+将下面的程序保存为业务项目的 `main.go`。它迁移用户表、创建一条记录，再按租户和主键读回。
+
+```go
+package main
+
+import (
+	"context"
+	"fmt"
+	"log"
+
+	"github.com/apus-run/gala/components/db"
+	"github.com/apus-run/gala/components/db/registry"
+	"github.com/apus-run/gala/components/db/store"
+	"github.com/apus-run/gala/components/db/where"
+	"gorm.io/driver/sqlite"
+)
+
+type User struct {
+	ID       uint
+	TenantID string
+	Name     string
+	Active   bool
+}
+
+func main() {
+	if err := run(context.Background()); err != nil {
+		log.Fatal(err)
+	}
+}
+
+func run(ctx context.Context) error {
+	p, err := db.NewDB(sqlite.Open("file:gala-demo?mode=memory&cache=shared"))
+	if err != nil {
+		return err
+	}
+	defer p.Close()
+
+	models := registry.NewRegistry()
+	models.Register(&User{})
+	if err := models.Migrate(p.DB(ctx)); err != nil {
+		return err
+	}
+
+	users := store.NewStore[User](p)
+	user := User{TenantID: "north", Name: "林溪", Active: true}
+	if err := users.Create(ctx, &user); err != nil {
+		return err
+	}
+	saved, err := users.Get(ctx, where.F("tenant_id", user.TenantID, "id", user.ID))
+	if err != nil {
+		return err
+	}
+	fmt.Println(saved.ID, saved.Name, saved.Active)
+	return nil
+}
+```
+
+在业务项目中运行 `go run .`，输出应为 `1 林溪 true`。在服务里，启动时创建 Provider 和 Store，处理 HTTP 请求时把 `r.Context()` 传给 Store，服务退出时关闭 Provider。接 MySQL 或 PostgreSQL 时，把构造函数的参数换成相应驱动的 `mysql.Open(dsn)` 或 `postgres.Open(dsn)`。[两种驱动的接入示例](./integration/integration_test.go)
+
+## 按租户列出活跃用户
+
+假设接口收到 `GET /users?offset=0&limit=10&sort=name&q=林`。下面的函数沿用上例的 `User`，参数 `tenantID` 是认证层已确认的租户标识，`q` 来自 `r.URL.Query()`。需要额外导入 `net/url` 和 `github.com/apus-run/gala/components/db/page`。
+
+```go
+func listActiveUsers(ctx context.Context, users *store.Store[User], tenantID string, q url.Values) (page.Page[*User], error) {
+	var result page.Page[*User]
+	window, err := page.ParsePagination(q)
+	if err != nil {
+		return result, err
+	}
+	order := "id"
+	if sort := q.Get("sort"); sort != "" {
+		order = sort + ",id"
+	}
+	columns, err := (where.Sortable{"id": "id", "name": "name"}).Parse(order)
+	if err != nil {
+		return result, fmt.Errorf("userlist: bad request: %w", err)
+	}
+	opts := where.F("tenant_id", tenantID, "active", true).
+		O(window.Offset).L(window.Limit).S(columns...)
+	if keyword := q.Get("q"); keyword != "" {
+		opts.Q("name LIKE ?", "%"+keyword+"%")
+	}
+	total, rows, err := users.List(ctx, opts)
+	if err != nil {
+		return result, fmt.Errorf("userlist: list users: %w", err)
+	}
+	return page.NewPage(rows, total, window), nil
+}
+```
+
+排序允许 `name`、`-name` 和 `id` 等白名单写法。同名用户之间按主键排序，同一份数据翻页时有确定的顺序。响应中的 `items` 是当前页，`total` 是该租户符合筛选条件的总数。分页默认从偏移 0 取 20 条，显式 `limit` 的范围是 1 到 100。HTTP 层可用 `errors.Is` 匹配 `page.ErrInvalidPagination` 和 `where.ErrInvalidSort`，返回 400。
+
+“加载更多”接口可以用同一份筛选和排序条件调用 `users.ListSimple(ctx, opts)`，直接返回 `page.SimplePage[*User]`。它省去计数查询，每页最多返回 100 条，通过多取一行设置 `has_more`。当 `has_more` 为真时，下一次请求使用响应中的 `offset + limit` 作为偏移。
+
+使用 `ListSimple` 或 `Sole` 的服务，在启动时为每个参与查询的 GORM 实例注册一次 `store.ListSimplePlugin`。沿用快速开始中的 `p` 和 `ctx` 即可完成注册。
+
+```go
+if err := p.DB(ctx).Use(store.ListSimplePlugin{}); err != nil {
+	return err
+}
+```
+
+直接使用 `gorm.Open` 的服务可以在返回的 `*gorm.DB` 上调用同一个 `Use` 方法。缺少插件时，`ListSimple` 会在发送分页 SQL 前返回 `store.ErrListSimplePluginRequired`，`Sole` 会返回 `errors.ErrUnsupported`。普通 `List` 和 CRUD 可以直接使用。注册后，会话、scope 或查询回调生成的 `Raw(...)` 都会在执行前被拦截。
+
+通常一次查询就能判断是否还有下一页。回调把 SQL 的 `LIMIT` 限制在页大小以内时，响应采用实际的 `offset` 和 `limit`。只有结果填满该页，Store 才按主查询最终的筛选、绑定参数和排序补查一行。两次读取复用调用方的事务，事务外使用主查询选中的同一个读库。若回调固定了偏移量，导致补查无法定位下一行，`ListSimple` 会返回错误。
+
+在 `READ COMMITTED` 隔离级别下，同一事务内的两条 `SELECT` 也可能看到不同的已提交数据。例如，第一页按名称升序读到 `b`、`c` 后，另一事务插入 `a` 并提交，补查的 `OFFSET 2` 就可能再次读到 `c`，使 `has_more` 为真。需要两次普通读取共享快照时，可以在 MySQL InnoDB 或 PostgreSQL 的 `REPEATABLE READ` 事务中调用 `ListSimple`。
+
+GORM 也会对额外读取的探测行执行模型的 `AfterFind`。即使该行不在本页的 `items` 中，它的钩子返回错误时，整个 `ListSimple` 调用也会返回该错误。
+
+如果接口约定 `page` 和 `size`，先用 `page.ParsePageParams` 校验参数，再用 `page.FromPage` 计算偏移并检查溢出。响应需要总页数和上下页标记时，用 `page.NewMeta(params, total)` 生成分页元数据。查询单条详情时用 `users.Get(ctx, where.F("tenant_id", tenantID, "id", id))`，未找到时可用 `errors.Is(err, gorm.ErrRecordNotFound)` 映射为 404。[两种分页参数的示例](./page/http_example_test.go) · [实库分页用例](./integration/integration_test.go)
+
+按业务键查找唯一用户时，可以调用 `users.Sole(ctx, where.F("tenant_id", tenantID, "name", name))`。没有匹配行时返回 `nil, gorm.ErrRecordNotFound`，恰好一行时返回该用户，同一租户内出现重名时返回 `nil, store.ErrMultipleRows`。两种错误都可以用 `errors.Is` 判断。`Sole` 忽略列表的 `Limit` 和 `Offset`，用一条模型查询最多取两行。回调用 `Raw` 替换这条查询时，`Sole` 会在驱动执行前返回 `nil, errors.ErrUnsupported`。使用 `Sole` 前需在启动阶段注册 `store.ListSimplePlugin`。
+
+<details>
+<summary>已有 GORM 会话上的分页与排序规则</summary>
+
+`where.F(...)` 只添加过滤条件，沿用会话已有的条数和偏移。要从头取数用 `where.O(0)`，要清除条数限制用 `where.L(0)`。`Store.List` 始终返回全部匹配行的总数，未指定正数条数时最多取 `page.DefaultSize` 行。显式排序和 GORM scope 提供的排序优先，普通模型默认按主键各列依次降序。分组或聚合结果需要稳定分页时，通过 `Orders` 指定结果列的顺序。
+
+</details>
+
+## 停用账户与批量导入
+
+停用账户只需改一列。把租户和用户 ID 放在同一条更新的条件里，再用 `UpdateFields` 把 `active` 设为 `false`。没有匹配行时这个方法也返回成功，适合只关心最终状态的接口。
+
+```go
+func disableUser(ctx context.Context, users *store.Store[User], tenantID string, id uint) error {
+	filter := where.F("tenant_id", tenantID, "id", id)
+	return users.UpdateFields(ctx, filter, map[string]any{"active": false})
+}
+```
+
+| 业务操作 | Store 方法 | 写入行为 |
+| --- | --- | --- |
+| 导入一批新用户 | `users.CreateBatch(ctx, rows)`，其中 `rows` 是 `[]User` | 每 100 行插入一批，生成的主键写回切片。默认事务下，后续批次失败会回滚此前批次。 |
+| 保存一个完整用户 | `users.Update(ctx, &user)` | 按完整主键更新，普通字段的零值也会写入。值相同也算成功。模型无主键或任一主键分量为零时返回 `gorm.ErrPrimaryKeyRequired`，记录不存在时返回 `gorm.ErrRecordNotFound`。 |
+| 只改指定字段 | `users.UpdateFields(ctx, filter, fields)` | map 中的 `false`、`0`、`""` 都会写入，省略的字段保留原值。业务主键允许零值时也可以传显式条件。 |
+| 给多条已有记录分别改名 | `users.PatchBatchByID(ctx, patches)` | 每个补丁含单列主键和结构体。默认跳过零值字段，任一主键未命中会返回 `gorm.ErrRecordNotFound` 并撤销整批。 |
+
+后台任务可以对已确认归属的主键构造不同的补丁。假设第二条记录已删除，第一条的姓名也会恢复原值。
+
+```go
+func renameUsers(ctx context.Context, users *store.Store[User], firstID, secondID uint) error {
+	return users.PatchBatchByID(ctx, []store.Patch[User]{
+		{ID: firstID, Values: User{Name: "林溪"}},
+		{ID: secondID, Values: User{Name: "周宁"}},
+	})
+}
+```
+
+若显式开启 GORM 的 `SkipDefaultTransaction`，需要整批回滚的导入应放进 `p.TX`，并把 `CreateBatch` 的错误返回给事务回调。`PatchBatchByID` 在已有事务内会建立保存点，调用方可以接住批次错误，继续提交外层事务中的其他写入。[零值更新和回滚用例](./store/store_test.go)
+
+## 注册用户并写入事件
+
+注册成功时，用户表和注册事件表各写一条记录。启动时把 `User` 和 `SignupEvent` 都注册到同一个 Registry，再调用 `Migrate`。两次写入使用同一个 Provider，并传入回调的 `txCtx`。事件创建失败时，返回的错误也会撤销刚插入的用户。
+
+```go
+type SignupEvent struct {
+	ID     uint
+	UserID uint `gorm:"uniqueIndex"`
+}
+
+func registerUser(ctx context.Context, p db.Provider, user User) error {
+	users := store.NewStore[User](p)
+	events := store.NewStore[SignupEvent](p)
+
+	return p.TX(ctx, func(txCtx context.Context) error {
+		if err := users.Create(txCtx, &user); err != nil {
+			return err
+		}
+		return events.Create(txCtx, &SignupEvent{UserID: user.ID})
+	}, db.WithMaster())
+}
+```
+
+`db.WithMaster()` 让这次事务从写库开启。服务层也可以事先构建两个 Store，再把它们传给业务函数。`db.NewDB` 开启 GORM 的错误翻译，遇到唯一键冲突时可用 `errors.Is(err, gorm.ErrDuplicatedKey)` 识别。
+
+## 独立模块与旧项目升级
+
+`store` 和 `registry` 的导入路径分别是 `github.com/apus-run/gala/components/db/store` 和 `github.com/apus-run/gala/components/db/registry`。下列三个包各有自己的 `go.mod`。
+
+| 模块（省略前缀 `github.com/apus-run/gala/`） | 职责 | 运行时依赖 |
+| --- | --- | --- |
+| `components/db/page` | 解析 HTTP 分页参数，生成分页结果 | Go 标准库 |
+| `components/db/where` | 为 Store 或 GORM 查询组合筛选、排序和分页条件 | `page`、GORM |
+| `components/db/repo` | 兼容原有链式查询、分页和批量操作 | `db`、`page`、GORM |
+
+`v0.18.0` 发布后，可以在业务项目自己的 Go 模块中安装本指南所用依赖。
+
+```sh
+go get github.com/apus-run/gala/components/db@v0.18.0 gorm.io/driver/sqlite@v1.6.0
+```
+
+旧项目沿用原导入路径。升级到拆分版本时，把父模块与用到的子模块一起升级，避免 Go 从旧父模块和新子模块同时找到同一个包。继续使用链式仓储的项目在 `v0.18.0` 发布后可执行下面的命令。使用前面的本地工作区时，执行 `go work use ../gala/components/db/repo` 即可。
+
+```sh
+go get github.com/apus-run/gala/components/db@v0.18.0 github.com/apus-run/gala/components/db/repo@v0.18.0
+```
+
+例如，已有的列表服务可以继续按租户筛选，按主键倒序返回第一页。启动时用 `repo.NewGormRepository[User](p)` 构造仓储，处理构造错误后把它传给列表服务。查询在 `Execute(ctx)` 时取得当前请求的会话。
+
+```go
+func firstPage(ctx context.Context, users repo.Repository[User], tenantID string) (*page.Meta, []User, error) {
+	return users.Where("tenant_id", tenantID).
+		OrderBy("id", "desc").
+		Paginate(1, 20).
+		Execute(ctx)
+}
+```
+
+<details>
+<summary>链式查询、计数和受限写入的规则</summary>
+
+用 `orders, err := repo.NewGormRepository[Order](ordersDB)` 构造仓储，在初始化时处理错误。模型由泛型 `T` 指定，可以是结构体或指向结构体的一层指针。通常使用 `Order`，这样单条查询返回 `*Order`。记录条件用主键参数或 `Where` 表达。
+
+普通方法、链式查询的终结方法和分页的 `Execute(ctx)` 都按传入的 ctx 获取句柄。在 `ordersDB.TX` 回调中，把 `txCtx` 传给同一个仓储，单条和批量操作都会加入该事务。`DeleteBatch` 收到空 ID 列表时直接成功返回。
+
+仓储的按 ID 方法要求模型恰有一个主键列，其他模型调用时返回 `repo.ErrInvalidID`。复合主键可通过完整条件定位，例如 `r.Where("tenant_id", tenant).Where("number", number)`。
+
+事务句柄自带的条件会和指定主键取交集。链式写入、按主键写入和 `Store.Delete` 都在嵌套 GORM scope 生效后确定目标。仓储链上显式指定的 `Limit` 和 `Offset` 各自优先，省略的部分沿用 scope。`Limit(2).Limit(0)` 读取和写入都是零行。
+
+含 JOIN、`Limit` 或正数 `Offset` 的写入按完整主键定位，支持复合主键。投影支持列、通配符、简单算术和 `AS` 别名。可以按列或别名排序，需要稳定顺序时加上主键作为最后的排序列。SQL 函数、去重、分组或其他无法确认目标行的投影会在写入前返回错误。需要按聚合结果修改数据时，先确定目标主键，再显式按键写入。GORM 默认仍要求显式写入条件。
+
+`Count` 统计查询结果的行数，包含投影值为 `NULL` 的行。`Select(...).Distinct()` 的总数按去重后的行数计算。`Exists` 按相同的投影和偏移判断是否还有记录。两者都沿用 GORM 查询回调追加的筛选条件。按字段分组可用 `GroupBy("region", "status")`。原生 `GROUP BY` 表达式沿用查询的投影，按列位置分组时请保持原来的列顺序，在严格分组模式下应显式选取分组列或聚合值。
+
+MySQL 联表可以选取同名列。遇到通配符等列数无法直接确定的投影时，组件先用 `LIMIT 0` 读取列信息，再由数据库完成统计。分页保留筛选条件和排序，由 `Paginate(page, perPage)` 决定取数范围，总数覆盖所有页。即使查询链或 GORM scope 已设置偏移，第一页也从第一条匹配记录开始。
+
+</details>
+
+## 写后读主
+
+配置了 GORM DBResolver 后，需要读到最新提交的数据时，用 `p.DB(ctx, db.WithMaster())` 执行这次查询。其他查询继续使用 `p.DB(ctx)`。如果已经在事务里，把 `txCtx` 传给 Provider、Store 或仓储，即可沿用同一条连接。
+
+例如，注册成功后会跳转到用户详情页。注册处理器拥有前面 `registerUser` 的最外层事务，可以在成功返回后，把提交时间写入当前用户的服务端 session。两个请求共用逻辑库键 `const usersDBKey = "accounts:users"`。
+
+```go
+if err := registerUser(r.Context(), p, user); err != nil {
+	return err
+}
+session.SaveWriteIfNewer(usersDBKey, time.Now())
+```
+
+详情处理器将 `session.LastWrite(usersDBKey)` 传给业务查询。下面的例子在提交后的两秒内读主。首次访问时，session 返回零时间，查询沿用默认路由。
+
+```go
+func findUser(ctx context.Context, p db.Provider, tenantID string, id uint, lastWrite time.Time) (*User, error) {
+	var opts []db.Option
+	if !lastWrite.IsZero() && time.Now().Before(lastWrite.Add(2*time.Second)) {
+		opts = append(opts, db.WithMaster())
+	}
+
+	var user User
+	err := p.DB(ctx, opts...).Where("tenant_id = ? AND id = ?", tenantID, id).Take(&user).Error
+	if err != nil {
+		return nil, err
+	}
+	return &user, nil
+}
+```
+
+读主窗口由业务按副本延迟决定。自动提交的写入在成功返回后登记，嵌套事务由最外层提交方登记。并发请求更新同一个 session 时保留较新的时间。如果一组 Store 查询都需要读主，可以用 `p.TX(ctx, fn, db.WithMaster())` 开启事务，再把回调的 `txCtx` 传给这些查询。[实库路由测试](./integration/integration_test.go) · [与 sqlx 共享写入标记](../../pkg/scope/database.md)
+
+### 写事务的路由
+
+`Store.Update` 在同一事务里写入关联并复查主记录。主记录缺失时返回 `gorm.ErrRecordNotFound`，已执行的关联写入一起回滚。`Repository.UpdateBatch` 遇到缺失的 ID 时返回 `repo.ErrRecordNotFound` 并回滚整批。这两个方法在已有事务中使用独立保存点，即使调用方关闭 GORM 的自动嵌套事务，也可以接住错误并继续外层事务。
+
+`Store.Update` 和仓储批量事务在开启事务前处理 Provider 的 GORM scopes，按命名库、会话指定的表或模型表名选库。显式开启写事务可用 `p.TX(ctx, fn, db.WithMaster())`。使用命名写库时，先取 `route := p.DB(ctx).Clauses(dbresolver.Use("orders"))`，再调用 `p.TX(ctx, fn, db.WithTransaction(route), db.WithMaster())`。
+
+## 运行测试
+
+从仓库根目录运行以下命令会对父模块、三个子模块以及集成测试模块逐个执行 `go vet` 和带竞态检测的测试。
+
+```sh
+GOWORK=off bash scripts/test-modules.sh components/db -count=1
+```
+
+MySQL 和 PostgreSQL 用例会重建测试表。用仓库提供的 Compose 配置启动专用测试库，按文件开头的命令设置 `GALA_DB_MYSQL_DSN` 和 `GALA_DB_POSTGRES_DSN` 后，再运行上述测试。缺少某个 DSN 时，测试会跳过对应数据库。[测试库配置](./integration/docker-compose.yml) · [跨数据库写入与分页用例](./integration/store_write_test.go)
+
+设置好两个 DSN 后，从仓库根目录运行以下命令，可在两个数据库上单独复跑零值更新、批量插入与补丁回滚，以及用户和注册事件的跨表事务。每个用例都通过另一个连接池读回已提交的数据。[写入回归用例](./integration/store_write_regression_test.go)
+
+```sh
+(cd components/db/integration && GOWORK=off go test -race -count=1 -v -run '^TestStoreWriteRegressions$' .)
+```

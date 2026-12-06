@@ -131,7 +131,9 @@ func NewOptions(opts ...Option) *Options {
 // Apply applies the options in place, in order; it neither resets defaults nor validates.
 func (o *Options) Apply(opts ...Option) {
 	for _, opt := range opts {
-		opt.apply(o)
+		if opt != nil {
+			opt.apply(o)
+		}
 	}
 }
 
@@ -185,7 +187,11 @@ func WithEndpoint(endpoints ...*url.URL) Option {
 
 // WithContext with service context | WithContext 设置服务的基础 context.
 func WithContext(ctx context.Context) Option {
-	return OptionFunc(func(o *Options) { o.context = ctx })
+	return OptionFunc(func(o *Options) {
+		if ctx != nil {
+			o.context = ctx
+		}
+	})
 }
 
 // WithServers with transport servers | WithServers 设置承载服务的服务器.

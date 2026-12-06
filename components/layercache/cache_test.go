@@ -19,16 +19,16 @@ var errBackend = errors.New("backend unavailable")
 
 type memRemote struct {
 	mu                     sync.Mutex
-	data                   map[string]RemoteEntry
+	data                   map[string]Entry
 	reads, writes, deletes atomic.Int64
-	get                    func(context.Context, string) (RemoteEntry, error)
+	get                    func(context.Context, string) (Entry, error)
 	set                    func(context.Context, string, []byte, time.Duration) error
 	del                    func(context.Context, string) error
 }
 
-func newRemote() *memRemote { return &memRemote{data: make(map[string]RemoteEntry)} }
+func newRemote() *memRemote { return &memRemote{data: make(map[string]Entry)} }
 
-func (r *memRemote) Get(ctx context.Context, key string) (RemoteEntry, error) {
+func (r *memRemote) Get(ctx context.Context, key string) (Entry, error) {
 	r.reads.Add(1)
 	if r.get != nil {
 		return r.get(ctx, key)
@@ -37,7 +37,7 @@ func (r *memRemote) Get(ctx context.Context, key string) (RemoteEntry, error) {
 	defer r.mu.Unlock()
 	e, ok := r.data[key]
 	if !ok || !time.Now().Before(e.ExpiresAt) {
-		return RemoteEntry{}, ErrMiss
+		return Entry{}, ErrMiss
 	}
 	return e, nil
 }
@@ -50,7 +50,7 @@ func (r *memRemote) Set(ctx context.Context, key string, data []byte, ttl time.D
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.data[key] = RemoteEntry{Data: append([]byte(nil), data...), ExpiresAt: deadline}
+	r.data[key] = Entry{Data: append([]byte(nil), data...), ExpiresAt: deadline}
 	return deadline, nil
 }
 
@@ -67,10 +67,10 @@ func (r *memRemote) Delete(ctx context.Context, key string) error {
 
 func newLocal() Local { return ecache.New[string, Entry](ecache.WithMaxKeys(100)) }
 
-func newCache[V any](t *testing.T, local Local, remote Remote, opts ...Option) *Typed[V] {
+func newCache[V any](t *testing.T, local Local, remote Store, opts ...Option) *Typed[V] {
 	t.Helper()
 	opts = append([]Option{WithNamespace("test")}, opts...)
-	base, err := New(append([]Option{WithLocal(local), WithRemote(remote)}, opts...)...)
+	base, err := New(append([]Option{WithLocal(local), WithStore(remote)}, opts...)...)
 	require.NoError(t, err)
 	c := NewTyped[V](base)
 	t.Cleanup(func() { require.NoError(t, c.Close()) })
@@ -90,7 +90,7 @@ func TestConstructionAndOptions(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		local  Local
-		remote Remote
+		remote Store
 		opts   []Option
 	}{
 		{"no backends", nil, nil, []Option{WithNamespace("x")}},
@@ -106,7 +106,7 @@ func TestConstructionAndOptions(t *testing.T) {
 		{"flight limit", newLocal(), nil, []Option{WithNamespace("x"), WithMaxConcurrentLoads(0)}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			c, err := New(append([]Option{WithLocal(tc.local), WithRemote(tc.remote)}, tc.opts...)...)
+			c, err := New(append([]Option{WithLocal(tc.local), WithStore(tc.remote)}, tc.opts...)...)
 			require.Error(t, err)
 			require.Nil(t, c)
 		})
@@ -229,8 +229,8 @@ func TestReadErrorsNeverLoad(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newRemote()
-			r.get = func(context.Context, string) (RemoteEntry, error) {
-				return RemoteEntry{Data: tc.data, ExpiresAt: tc.deadline}, tc.err
+			r.get = func(context.Context, string) (Entry, error) {
+				return Entry{Data: tc.data, ExpiresAt: tc.deadline}, tc.err
 			}
 			c := newCache[int](t, newLocal(), r)
 			called := false
@@ -353,11 +353,11 @@ func TestLocalBackendSelectionUsesLastOption(t *testing.T) {
 		})
 	}
 	remote := newRemote()
-	both, err := New(WithNamespace("both"), WithRemote(remote))
+	both, err := New(WithNamespace("both"), WithStore(remote))
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, both.Close()) })
 	require.Equal(t, TypeBoth, both.CacheType())
-	only, err := New(WithNamespace("remote-only"), WithRemote(remote), WithLocal(nil))
+	only, err := New(WithNamespace("remote-only"), WithStore(remote), WithLocal(nil))
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, only.Close()) })
 	require.Equal(t, TypeRemote, only.CacheType())
@@ -447,7 +447,7 @@ func TestNotFoundRecognitionDoesNotEnableNegativeCaching(t *testing.T) {
 
 func TestEventHandlerAloneEnablesEvents(t *testing.T) {
 	seen := make(chan Event, 1)
-	c, err := New(WithNamespace("events"), WithRemote(newRemote()), WithEventHandler(func(_ context.Context, e Event) error { seen <- e; return nil }))
+	c, err := New(WithNamespace("events"), WithStore(newRemote()), WithEventHandler(func(_ context.Context, e Event) error { seen <- e; return nil }))
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, c.Close()) })
 	require.NoError(t, c.Set(ctx, "key", Value("value")))

@@ -33,7 +33,6 @@
 package errorsx
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
 	"maps"
@@ -43,6 +42,7 @@ import (
 
 	httpstatus "github.com/apus-run/gala/pkg/errorsx/http"
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
 
@@ -83,14 +83,17 @@ func (e *Error) Error() string {
 		return "<nil>"
 	}
 	if e.cause != nil {
-		return fmt.Sprintf("error: code = %d, status = %s, message = %s, cause = %v", e.Code, e.Status, e.Message, e.cause)
+		return fmt.Sprintf("errorsx: code = %d, status = %s, message = %s, cause = %v", e.Code, e.Status, e.Message, e.cause)
 	}
-	return fmt.Sprintf("error: code = %d, status = %s, message = %s", e.Code, e.Status, e.Message)
+	return fmt.Sprintf("errorsx: code = %d, status = %s, message = %s", e.Code, e.Status, e.Message)
 }
 
 // Stack returns the call stack captured when the error occurred
 // Stack 返回错误发生时的调用栈信息.
 func (e *Error) Stack() []string {
+	if e == nil {
+		return nil
+	}
 	return e.stack
 }
 
@@ -107,6 +110,9 @@ func (e *Error) HTTPStatus() int {
 // extra context for debugging | WithDetails 设置与错误相关的详细信息，
 // 通常用于提供额外的上下文或调试信息.
 func (e *Error) WithDetails(details any) *Error {
+	if e == nil {
+		return nil
+	}
 	e.Details = details
 	return e
 }
@@ -124,15 +130,19 @@ func (e *Error) WithDetails(details any) *Error {
 // 触发 concurrent map writes，并且一个请求写入的 Details 会出现在其他请求里。
 // Details 已被 WithDetails 设置成其他类型时，不覆盖它，原样返回。
 func (e *Error) KV(kvs ...string) *Error {
-	if len(kvs)%2 != 0 {
+	if e == nil || len(kvs) == 0 || len(kvs)%2 != 0 {
 		return e
 	}
 	if e.Details == nil {
-		e.Details = make(map[string]string)
+		e.Details = make(map[string]string, len(kvs)/2)
 	}
 	details, ok := e.Details.(map[string]string)
 	if !ok {
 		return e
+	}
+	if details == nil {
+		details = make(map[string]string, len(kvs)/2)
+		e.Details = details
 	}
 	for i := 0; i+1 < len(kvs); i += 2 {
 		details[kvs[i]] = kvs[i+1]
@@ -143,12 +153,18 @@ func (e *Error) KV(kvs ...string) *Error {
 // WithMessage sets a more specific error description
 // WithMessage 设置错误的详细信息，通常用于提供更具体的错误描述.
 func (e *Error) WithMessage(msg string) *Error {
+	if e == nil {
+		return nil
+	}
 	e.Message = msg
 	return e
 }
 
 // WithCause attaches the original error | WithCause 挂载原始错误.
 func (e *Error) WithCause(err error) *Error {
+	if e == nil {
+		return nil
+	}
 	e.cause = err
 	if EnableStackCapture {
 		e.stack = captureStack(2, StackDepth)
@@ -158,6 +174,9 @@ func (e *Error) WithCause(err error) *Error {
 
 // WithStack captures the call stack | WithStack 捕获调用栈.
 func (e *Error) WithStack() *Error {
+	if e == nil {
+		return nil
+	}
 	if EnableStackCapture {
 		e.stack = captureStack(2, StackDepth)
 	}
@@ -175,53 +194,76 @@ func (e *Error) WithUserID(userID string) *Error {
 	return e.KV("X-User-ID", userID)
 }
 
-// Format implements fmt.Formatter: %v renders the full error, other verbs
-// render only the message | Format 实现 fmt.Formatter：%v 输出完整错误，
-// 其余动词只输出 message.
+// Format implements fmt.Formatter: %+v renders full details including stack,
+// %v and %s render the concise Error() representation, and %q quotes it.
+// Format 实现 fmt.Formatter：%+v 输出含堆栈的完整错误，%v 与 %s 输出简洁的
+// Error() 文本，%q 输出带引号的形式。
 func (e *Error) Format(state fmt.State, verb rune) {
+	if e == nil {
+		if verb == 'q' {
+			fmt.Fprintf(state, "%q", "<nil>")
+			return
+		}
+		fmt.Fprint(state, "<nil>")
+		return
+	}
+
 	switch verb {
 	case 'v':
-		str := bytes.NewBuffer([]byte{})
-		str.WriteString(fmt.Sprintf("code: %d, ", e.Code))
-		str.WriteString("status: ")
-		str.WriteString(e.Status + ", ")
-		str.WriteString("message: ")
-		str.WriteString(e.Message)
-		if e.Details != nil {
-			str.WriteString(", details: ")
-			fmt.Fprint(str, e.Details)
-		}
-		if e.cause != nil {
-			str.WriteString(", cause: ")
-			str.WriteString(e.cause.Error())
-		}
-		if len(e.stack) > 0 {
-			str.WriteString(", stack: ")
-			for _, s := range e.stack {
-				str.WriteString(fmt.Sprintf("%s\n", s))
+		if state.Flag('+') {
+			var b strings.Builder
+			fmt.Fprintf(&b, "errorsx: code: %d, status: %s, message: %s", e.Code, e.Status, e.Message)
+			if e.Details != nil {
+				b.WriteString(", details: ")
+				fmt.Fprint(&b, e.Details)
 			}
+			if e.cause != nil {
+				b.WriteString(", cause: ")
+				b.WriteString(e.cause.Error())
+			}
+			if len(e.stack) > 0 {
+				b.WriteString(", stack: ")
+				b.WriteString(strings.Join(e.stack, "\n"))
+			}
+			fmt.Fprint(state, b.String())
+			return
 		}
-		fmt.Fprintf(state, "%s", strings.Trim(str.String(), "\r\n\t"))
+		fmt.Fprint(state, e.Error())
+	case 's':
+		fmt.Fprint(state, e.Error())
+	case 'q':
+		fmt.Fprintf(state, "%q", e.Error())
 	default:
-		fmt.Fprintf(state, "%s", e.Message)
+		fmt.Fprint(state, e.Error())
 	}
 }
 
 // GRPCStatus returns the gRPC status representation | GRPCStatus 返回 gRPC 状态表示.
 func (e *Error) GRPCStatus() *status.Status {
-	st := status.New(
-		httpstatus.ToGRPCCode(e.Code),
-		fmt.Sprintf("%s: %s", e.Status, e.Message),
-	)
+	if e == nil {
+		return status.New(codes.OK, "")
+	}
 
-	// attach ErrorInfo details (per the AIP-193 standard)
-	// 添加 ErrorInfo 详情（符合 AIP-193 标准要求）
-	if e.Details != nil {
-		if metadata, ok := e.Details.(map[string]string); ok {
-			st, _ = st.WithDetails(&errdetails.ErrorInfo{
-				Reason:   e.Status,
-				Metadata: metadata,
-			})
+	code := httpstatus.ToGRPCCode(e.Code)
+	st := status.New(code, e.Message)
+
+	// gRPC forbids attaching details to codes.OK statuses.
+	if code == codes.OK {
+		return st
+	}
+
+	// Attach ErrorInfo (AIP-193) whenever Status or map metadata is present so
+	// business status survives gRPC round-trips.
+	var metadata map[string]string
+	if m, ok := e.Details.(map[string]string); ok && len(m) > 0 {
+		metadata = maps.Clone(m)
+	}
+	if e.Status != "" || len(metadata) > 0 {
+		if withDetails, err := st.WithDetails(&errdetails.ErrorInfo{
+			Reason:   e.Status,
+			Metadata: metadata,
+		}); err == nil {
+			st = withDetails
 		}
 	}
 
@@ -239,26 +281,18 @@ func (e *Error) Unwrap() error {
 
 // Is reports whether the target error matches this one. It compares the Code
 // and Status fields: true only when both are equal, false otherwise.
-// Is 判断当前错误是否与目标错误匹配。
-// 它会比较 Error 实例的 Code 和 Status 字段：
-// 如果 Code 和 Status 均相等，则返回 true；否则返回 false。
+// Cause chain traversal is handled by errors.Is via Unwrap.
+// Is 判断当前错误是否与目标错误匹配，比较 Code 与 Status 字段；
+// cause 链的遍历由标准库 errors.Is 通过 Unwrap 完成。
 func (e *Error) Is(target error) bool {
 	if e == nil {
 		return false
 	}
-	if targetErr, ok := errors.AsType[*Error](target); ok {
-		return targetErr != nil && targetErr.Code == e.Code && targetErr.Status == e.Status
+	targetErr, ok := target.(*Error)
+	if !ok || targetErr == nil {
+		return false
 	}
-	return errors.Is(e.cause, target)
-}
-
-// As lets errors.As extract the *Error itself | As 让 errors.As 能提取出 *Error 本身.
-func (e *Error) As(target any) bool {
-	if t, ok := target.(**Error); ok {
-		*t = e
-		return true
-	}
-	return false
+	return targetErr.Code == e.Code && targetErr.Status == e.Status
 }
 
 // Clone returns a deep copy, safe to mutate | Clone 返回可安全修改的深拷贝.
@@ -276,14 +310,19 @@ func (e *Error) Clone() *Error {
 func cloneDetails(details any) any {
 	switch d := details.(type) {
 	case map[string]string:
-		cloned := make(map[string]string, len(d))
-		maps.Copy(cloned, d)
-		return cloned
+		if d == nil {
+			return nil
+		}
+		return maps.Clone(d)
 	case map[string]any:
-		cloned := make(map[string]any, len(d))
-		maps.Copy(cloned, d)
-		return cloned
+		if d == nil {
+			return nil
+		}
+		return maps.Clone(d)
 	case []string:
+		if d == nil {
+			return nil
+		}
 		return append([]string(nil), d...)
 	default:
 		return details
@@ -295,7 +334,16 @@ func Code(err error) int {
 	if err == nil {
 		return http.StatusOK //nolint:mnd
 	}
-	return FromError(err).Code
+	if target, ok := errors.AsType[*Error](err); ok {
+		if target == nil {
+			return http.StatusInternalServerError
+		}
+		return target.Code
+	}
+	if st, ok := status.FromError(err); ok {
+		return httpstatus.FromGRPCCode(st.Code())
+	}
+	return http.StatusInternalServerError
 }
 
 // Status returns the business status of the error | Status 返回特定错误的状态.
@@ -303,7 +351,21 @@ func Status(err error) string {
 	if err == nil {
 		return ""
 	}
-	return FromError(err).Status
+	if target, ok := errors.AsType[*Error](err); ok {
+		if target == nil {
+			return StatusInternalServer
+		}
+		return target.Status
+	}
+	if st, ok := status.FromError(err); ok {
+		for _, detail := range st.Details() {
+			if info, ok := detail.(*errdetails.ErrorInfo); ok && info.Reason != "" {
+				return info.Reason
+			}
+		}
+		return StatusGRPCError
+	}
+	return StatusInternalServer
 }
 
 // FromError converts a generic error into the custom *Error type
@@ -315,12 +377,12 @@ func FromError(err error) *Error {
 
 	// handle the custom error type. When the interface holds (*Error)(nil),
 	// AsType still returns ok with a nil target; returning it directly would
-	// make Code/Status dereference nil
+	// make callers dereference nil
 	// 处理自定义错误类型。接口里装着 (*Error)(nil) 时 AsType 也会返回 ok，
-	// 此时 target 为 nil，直接返回会让 Code/Status 解引用 nil
+	// 此时 target 为 nil，直接返回会让调用方解引用 nil
 	if target, ok := errors.AsType[*Error](err); ok {
 		if target == nil {
-			return &Error{Code: http.StatusInternalServerError, Status: "InternalError", Message: "nil error"}
+			return &Error{Code: http.StatusInternalServerError, Status: StatusInternalServer, Message: "nil error"}
 		}
 		return target
 	}
@@ -328,31 +390,39 @@ func FromError(err error) *Error {
 	// handle gRPC errors
 	// 处理 gRPC 错误
 	if st, ok := status.FromError(err); ok {
-		return fromGRPCStatus(st)
+		return fromGRPCStatus(st, err)
 	}
 
 	// handle standard errors
 	// 处理标准错误
-	return &Error{
+	e := &Error{
 		Code:    http.StatusInternalServerError,
-		Status:  "InternalError",
+		Status:  StatusInternalServer,
 		Message: err.Error(),
 		cause:   err,
-		stack:   captureStack(2, 5),
 	}
+	if EnableStackCapture {
+		e.stack = captureStack(2, StackDepth)
+	}
+	return e
 }
 
 // fromGRPCStatus converts a gRPC status | fromGRPCStatus 从 gRPC 状态转换.
-func fromGRPCStatus(st *status.Status) *Error {
+func fromGRPCStatus(st *status.Status, cause error) *Error {
 	code := httpstatus.FromGRPCCode(st.Code())
-	e := New(code, "GRPCError").WithMessage(st.Message())
+	e := New(code, StatusGRPCError).WithMessage(st.Message())
+	e.cause = cause
 
 	// extract detail entries
 	// 提取详情信息
 	for _, detail := range st.Details() {
 		if info, ok := detail.(*errdetails.ErrorInfo); ok {
-			e.Status = info.Reason
-			e.Details = info.Metadata
+			if info.Reason != "" {
+				e.Status = info.Reason
+			}
+			if len(info.Metadata) > 0 {
+				e.Details = maps.Clone(info.Metadata)
+			}
 		}
 	}
 
@@ -361,22 +431,39 @@ func fromGRPCStatus(st *status.Status) *Error {
 
 // captureStack captures the call stack.
 // skip: stack levels to skip (usually 2: this call and runtime.Callers)
-// depth: maximum depth to capture (0 means unlimited)
+// depth: maximum depth to capture (0 means unlimited; negative returns nil)
 // captureStack 增强的堆栈捕获方法。
 // skip: 跳过的调用层级（通常为 2：跳过自身和 runtime.Callers）
-// depth: 最大捕获深度（0 表示无限制）
+// depth: 最大捕获深度（0 表示无限制；负数返回 nil）
 func captureStack(skip, depth int) []string {
-	if depth == 0 {
-		return nil
-	}
-	pcs := make([]uintptr, depth)
-	n := runtime.Callers(skip+1, pcs)
-	if n == 0 {
+	if depth < 0 {
 		return nil
 	}
 
-	frames := runtime.CallersFrames(pcs[:n])
-	stack := make([]string, 0, n)
+	var pcs []uintptr
+	if depth == 0 {
+		size := 32
+		for {
+			pcs = make([]uintptr, size)
+			n := runtime.Callers(skip+1, pcs)
+			if n < size {
+				pcs = pcs[:n]
+				break
+			}
+			size *= 2
+		}
+	} else {
+		pcs = make([]uintptr, depth)
+		n := runtime.Callers(skip+1, pcs)
+		pcs = pcs[:n]
+	}
+
+	if len(pcs) == 0 {
+		return nil
+	}
+
+	frames := runtime.CallersFrames(pcs)
+	stack := make([]string, 0, len(pcs))
 	for {
 		frame, more := frames.Next()
 		stack = append(stack,

@@ -30,6 +30,7 @@ const (
 	StatusServiceUnavailable = "SERVICE_UNAVAILABLE"
 	StatusGatewayTimeout     = "GATEWAY_TIMEOUT"
 	StatusPanicError         = "PANIC_ERROR"
+	StatusGRPCError          = "GRPC_ERROR"
 
 	// Database related | 数据库相关
 	StatusDBReadError        = "DB_READ_ERROR"

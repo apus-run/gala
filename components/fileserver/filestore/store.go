@@ -223,14 +223,14 @@ func New(root string, opts ...Option) (*Store, error) {
 func openRoot(root string) (*os.Root, error) {
 	info, err := os.Stat(root)
 	if err != nil {
-		return nil, fmt.Errorf("filestore: root is not accessible: %w", innerErr(err))
+		return nil, fmt.Errorf("fileserver/filestore: root is not accessible: %w", innerErr(err))
 	}
 	if !info.IsDir() {
-		return nil, errors.New("filestore: root is not a directory")
+		return nil, errors.New("fileserver/filestore: root is not a directory")
 	}
 	r, err := os.OpenRoot(root)
 	if err != nil {
-		return nil, fmt.Errorf("filestore: open root: %w", innerErr(err))
+		return nil, fmt.Errorf("fileserver/filestore: open root: %w", innerErr(err))
 	}
 	return r, nil
 }
@@ -241,17 +241,17 @@ func openRoot(root string) (*os.Root, error) {
 func (s *Store) prepare() error {
 	for _, dir := range []string{dataDirName, tempDirName} {
 		if err := ensureDir(s.root, dir, s.cfg.dirMode); err != nil {
-			return fmt.Errorf("filestore: prepare %s: %w", dir, innerErr(err))
+			return fmt.Errorf("fileserver/filestore: prepare %s: %w", dir, innerErr(err))
 		}
 	}
 	links, err := probeHardlink(s.root)
 	if err != nil {
-		return fmt.Errorf("filestore: probe hard links: %w", innerErr(err))
+		return fmt.Errorf("fileserver/filestore: probe hard links: %w", innerErr(err))
 	}
 	s.links = links
 	if s.cfg.durability >= SyncFileAndDir {
 		if err := s.syncDirAt("."); err != nil {
-			return fmt.Errorf("filestore: sync root: %w", innerErr(err))
+			return fmt.Errorf("fileserver/filestore: sync root: %w", innerErr(err))
 		}
 	}
 	return nil
@@ -369,7 +369,7 @@ func probeHardlink(r hardlinkFS) (linkMode, error) {
 			return linkOK, err
 		}
 	}
-	return linkOK, errors.New("filestore: could not probe hard links")
+	return linkOK, errors.New("could not probe hard links")
 }
 
 // innerErr strips the path out of a *fs.PathError so error text never contains local absolute paths | innerErr 去掉 *fs.PathError 中的路径，避免错误文本包含本地绝对路径。
@@ -399,7 +399,7 @@ func parentDir(key string) string {
 func randomHex(n int) (string, error) {
 	b := make([]byte, n)
 	if _, err := rand.Read(b); err != nil {
-		return "", fmt.Errorf("filestore: random source: %w", err)
+		return "", fmt.Errorf("random source: %w", err)
 	}
 	return hex.EncodeToString(b), nil
 }

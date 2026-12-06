@@ -53,7 +53,7 @@ type codec struct{}
 func (codec) Marshal(v any) ([]byte, error) {
 	m, ok := v.(proto.Message)
 	if !ok {
-		return nil, fmt.Errorf("failed to marshal, message is %T, want proto.Message", v)
+		return nil, fmt.Errorf("encoding/protojson: failed to marshal, message is %T, want proto.Message", v)
 	}
 	return MarshalOptions.Marshal(m)
 }
@@ -64,7 +64,7 @@ func (codec) Unmarshal(data []byte, v any) error {
 	}
 	m, ok := v.(proto.Message)
 	if !ok {
-		return fmt.Errorf("failed to unmarshal, message is %T, want proto.Message", v)
+		return fmt.Errorf("encoding/protojson: failed to unmarshal, message is %T, want proto.Message", v)
 	}
 	return UnmarshalOptions.Unmarshal(data, m)
 }

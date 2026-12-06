@@ -36,6 +36,7 @@ package consul
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -73,7 +74,7 @@ var _ dlock.Locker = (*Lock)(nil)
 // NewLock creates a new Lock instance | NewLock 创建新的 Lock 实例。
 func NewLock(_ context.Context, client *api.Client, opts ...dlock.Option) (*Lock, error) {
 	if client == nil {
-		return nil, fmt.Errorf("dlock/consul: nil consul client")
+		return nil, errors.New("dlock/consul: nil consul client")
 	}
 
 	o := dlock.ApplyOptions(opts...)

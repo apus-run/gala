@@ -192,7 +192,7 @@ func (c *Collection) InsertMany(ctx context.Context, docs []any, opts ...*option
 
 	sDocs := interfaceToSliceInterface(docs)
 	if sDocs == nil {
-		return nil, errors.New("must be valid slice to insert")
+		return nil, errors.New("mongo: must be valid slice to insert")
 	}
 
 	err = c.processor(func(cmd *cmd) error {

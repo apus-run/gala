@@ -1,7 +1,9 @@
 package stringutils
 
 import (
+	"fmt"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/stretchr/testify/assert"
 )
@@ -27,6 +29,9 @@ func TestTruncate(t *testing.T) {
 			maxlen:   3,
 			expected: "too",
 		},
+		{name: "partial Chinese rune", src: "中文", maxlen: 4, expected: "中"},
+		{name: "emoji exceeds budget", src: "🙂!", maxlen: 3, expected: ""},
+		{name: "ellipsis cuts inside emoji", src: "中🙂XYZ", maxlen: 8, options: []TruncateOptions{WordOriented{}}, expected: "中..."},
 		{
 			name:    "empty",
 			options: []TruncateOptions{WordOriented{}},
@@ -92,7 +97,36 @@ func TestTruncate(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			truncated := Truncate(c.src, c.maxlen, c.options...)
 			assert.Equal(t, c.expected, truncated)
+			assert.True(t, utf8.ValidString(truncated))
 			assert.LessOrEqualf(t, len(truncated), c.maxlen, "final truncate result %s did not respect max length", truncated)
 		})
 	}
+}
+
+func TestLimitRunes(t *testing.T) {
+	for _, tc := range []struct {
+		s            string
+		n            int
+		suffix, want string
+	}{
+		{"中文🙂", 2, "…", "中文…"},
+		{"🙂中文", 1, "", "🙂"},
+		{"中文", 2, "…", "中文"},
+		{"e\u0301x", 1, "…", "e…"},
+		{"xy", 0, "...", "..."},
+		{"xy", -1, "...", "..."},
+		{"", 0, "...", ""},
+	} {
+		if got := LimitRunes(tc.s, tc.n, tc.suffix); got != tc.want {
+			t.Errorf("LimitRunes(%q, %d, %q) = %q, want %q", tc.s, tc.n, tc.suffix, got, tc.want)
+		}
+	}
+}
+
+func ExampleLimitRunes() {
+	fmt.Println(LimitRunes("部署已完成", 3, "…"))
+	fmt.Println(Truncate("部署已完成", 3))
+	// Output:
+	// 部署已…
+	// 部
 }

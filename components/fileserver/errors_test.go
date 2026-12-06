@@ -10,11 +10,11 @@ import (
 
 func TestErrorFormatting(t *testing.T) {
 	withKey := &Error{Op: "Upload", Key: "a/b", Err: ErrNotFound}
-	if got, want := withKey.Error(), `fileserver: Upload "a/b": fileserver: not found`; got != want {
+	if got, want := withKey.Error(), `fileserver: Upload "a/b": not found`; got != want {
 		t.Fatalf("Error() = %q, want %q", got, want)
 	}
 	noKey := &Error{Op: "Begin", Err: ErrInvalidArgument}
-	if got, want := noKey.Error(), "fileserver: Begin: fileserver: invalid argument"; got != want {
+	if got, want := noKey.Error(), "fileserver: Begin: invalid argument"; got != want {
 		t.Fatalf("Error() = %q, want %q", got, want)
 	}
 }

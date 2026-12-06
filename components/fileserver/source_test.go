@@ -90,4 +90,79 @@ func TestUploadSourceErrors(t *testing.T) {
 	if _, err := fileserver.UploadTaskFromMultipart("k", nil).Open(t.Context()); !errors.Is(err, fileserver.ErrInvalidArgument) {
 		t.Fatalf("nil header error=%v", err)
 	}
+	if _, err := fileserver.UploadTaskFromStorage("dst", nil, "src").Open(t.Context()); !errors.Is(err, fileserver.ErrInvalidArgument) {
+		t.Fatalf("nil source storage error=%v", err)
+	}
+}
+
+func TestUploadTaskFromStorage(t *testing.T) {
+	const srcKey, dstKey = "incoming/report", "archive/report"
+	const payload = "report contents"
+
+	t.Run("copy to a different key", func(t *testing.T) {
+		ctx := t.Context()
+		body := &countedReadCloser{Reader: strings.NewReader(payload)}
+		src := &recordingReadStore{Storage: readBodyStore{body: body}}
+		dst := fileservertest.NewMemStore()
+		task := fileserver.UploadTaskFromStorage(dstKey, src, srcKey,
+			fileserver.WithContentType("text/plain"),
+			fileserver.WithMetadata(map[string]string{"kind": "report"}),
+		)
+		if len(src.keys) != 0 {
+			t.Fatalf("Read called during construction for %v", src.keys)
+		}
+
+		if err := fileserver.UploadAll(ctx, dst, []fileserver.UploadTask{task})[0].Err; err != nil {
+			t.Fatal(err)
+		}
+		if len(src.keys) != 1 || src.keys[0] != srcKey {
+			t.Fatalf("Read keys = %v, want [%s]", src.keys, srcKey)
+		}
+		if body.closeCalls != 1 {
+			t.Fatalf("Close called %d times, want 1", body.closeCalls)
+		}
+		if data, err := readStored(t, dst, dstKey); err != nil || string(data) != payload {
+			t.Fatalf("destination content = %q, %v", data, err)
+		}
+		info, err := dst.Stat(ctx, dstKey)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.ContentType != "text/plain" || info.Metadata["kind"] != "report" {
+			t.Fatalf("destination attributes = %q, %v", info.ContentType, info.Metadata)
+		}
+	})
+
+	t.Run("source open error skips upload", func(t *testing.T) {
+		task := fileserver.UploadTaskFromStorage(dstKey, fileservertest.NewMemStore(), srcKey)
+		uploads := 0
+		dst := uploadFunc(func(context.Context, string, io.Reader, ...fileserver.UploadOpt) error {
+			uploads++
+			return nil
+		})
+		result := fileserver.UploadAll(t.Context(), dst, []fileserver.UploadTask{task})[0]
+		if !errors.Is(result.Err, fileserver.ErrNotFound) || uploads != 0 {
+			t.Fatalf("error = %v, uploads = %d, want ErrNotFound and 0", result.Err, uploads)
+		}
+	})
+
+	t.Run("upload error closes source", func(t *testing.T) {
+		body := &countedReadCloser{Reader: strings.NewReader(payload)}
+		task := fileserver.UploadTaskFromStorage(dstKey, readBodyStore{body: body}, srcKey,
+			fileserver.WithSize(int64(len(payload)+1)))
+		result := fileserver.UploadAll(t.Context(), fileservertest.NewMemStore(), []fileserver.UploadTask{task})[0]
+		if !errors.Is(result.Err, fileserver.ErrSizeMismatch) || body.closeCalls != 1 {
+			t.Fatalf("error = %v, Close calls = %d, want ErrSizeMismatch and 1", result.Err, body.closeCalls)
+		}
+	})
+}
+
+type recordingReadStore struct {
+	fileserver.Storage
+	keys []string
+}
+
+func (s *recordingReadStore) Read(ctx context.Context, key string, opts ...fileserver.ReadOpt) (io.ReadCloser, error) {
+	s.keys = append(s.keys, key)
+	return s.Storage.Read(ctx, key, opts...)
 }

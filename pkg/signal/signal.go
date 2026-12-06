@@ -60,5 +60,6 @@ func SetupSignalHandler() (stopCh <-chan struct{}) {
 func WaitExit() {
 	signals := make(chan os.Signal, 1)
 	signal.Notify(signals, shutdownSignals...)
+	defer signal.Stop(signals)
 	<-signals
 }

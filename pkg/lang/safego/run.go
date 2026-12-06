@@ -29,7 +29,7 @@ func runE(fn func() error) (err error) {
 		if rErr == nil {
 			rErr = errors.Errorf("recovered: %v", r)
 		}
-		err = errors.Wrap(rErr, "caught panic")
+		err = errors.Wrap(rErr, "safego: caught panic")
 	}()
 
 	err = fn()

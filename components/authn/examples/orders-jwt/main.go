@@ -76,20 +76,20 @@ func run(ctx context.Context) error {
 	// 1. billing-service 申请令牌并调用 orders-api。
 	issued, err := auth.Sign(ctx)
 	if err != nil {
-		return fmt.Errorf("sign: %w", err)
+		return fmt.Errorf("orders-jwt: sign: %w", err)
 	}
 	fmt.Printf("issued token for billing-service, expires at %d\n", issued.GetExpireAt())
 
 	claims, err := auth.ParseClaims(ctx, issued.GetToken())
 	if err != nil {
-		return fmt.Errorf("first call: %w", err)
+		return fmt.Errorf("orders-jwt: first call: %w", err)
 	}
 	fmt.Printf("order request accepted for %s\n", claims.(*serviceClaims).Subject)
 
 	// 2. A forged token (changed payload) is rejected by the signature check.
 	// 2. 伪造令牌（篡改 payload）会被签名校验拒绝。
 	if _, err := auth.ParseClaims(ctx, tamper(issued.GetToken())); err == nil {
-		return errors.New("forged token accepted")
+		return errors.New("orders-jwt: forged token accepted")
 	} else {
 		fmt.Println("forged token rejected")
 	}
@@ -100,26 +100,26 @@ func run(ctx context.Context) error {
 	// 3. billing 密钥泄密，令牌被吊销。吊销的是一组令牌而不是客户端黑名单，
 	// 因此立刻停掉这个令牌，且不影响其他服务的令牌。
 	if err := auth.Destroy(ctx, issued.GetToken()); err != nil {
-		return fmt.Errorf("revoke: %w", err)
+		return fmt.Errorf("orders-jwt: revoke: %w", err)
 	}
 	_, err = auth.ParseClaims(ctx, issued.GetToken())
 	switch {
 	case errors.Is(err, authn.ErrTokenRevoked):
 		fmt.Println("revoked token rejected: key rotation required")
 	case err == nil:
-		return errors.New("revoked token accepted")
+		return errors.New("orders-jwt: revoked token accepted")
 	default:
-		return fmt.Errorf("unexpected error after revoke: %w", err)
+		return fmt.Errorf("orders-jwt: unexpected error after revoke: %w", err)
 	}
 
 	// 4. A fresh token issued after the rotation is accepted.
 	// 4. 轮换密钥后新签的令牌可以通过。
 	fresh, err := auth.Sign(ctx)
 	if err != nil {
-		return fmt.Errorf("sign after rotation: %w", err)
+		return fmt.Errorf("orders-jwt: sign after rotation: %w", err)
 	}
 	if _, err := auth.ParseClaims(ctx, fresh.GetToken()); err != nil {
-		return fmt.Errorf("fresh token: %w", err)
+		return fmt.Errorf("orders-jwt: fresh token: %w", err)
 	}
 	fmt.Println("fresh token after rotation accepted")
 	return nil

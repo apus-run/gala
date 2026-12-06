@@ -47,7 +47,7 @@ const connectTimeout = 3 * time.Second
 func NewFromURL(url string) (Provider, error) {
 	opts, err := redis.ParseURL(url)
 	if err != nil {
-		return nil, fmt.Errorf("failed to parse redis url: %w", err)
+		return nil, fmt.Errorf("rdb: failed to parse redis url: %w", err)
 	}
 	return New(opts)
 }
@@ -122,7 +122,7 @@ func Connect(ctx context.Context, opts *Options) (Provider, error) {
 
 	if err := cli.Ping(ctx).Err(); err != nil {
 		_ = Close(cli)
-		return nil, fmt.Errorf("failed to ping redis: %w", err)
+		return nil, fmt.Errorf("rdb: failed to ping redis: %w", err)
 	}
 	return &provider{cli: cli}, nil
 }

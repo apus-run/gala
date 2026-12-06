@@ -48,7 +48,7 @@ func ReadError(ctx context.Context, err error) error {
 	case errors.Is(err, context.DeadlineExceeded):
 		return context.DeadlineExceeded
 	default:
-		return errors.New("read failed")
+		return errors.New("conf/remote: read failed")
 	}
 }
 

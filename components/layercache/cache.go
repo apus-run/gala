@@ -1,4 +1,4 @@
-// Package layercache implements a JetCache-style two-level cache (Local → Remote → origin) | 实现 JetCache 风格的两级缓存（Local → Remote → 源）.
+// Package layercache implements a JetCache-style two-level cache (Local → Store → origin) | 实现 JetCache 风格的两级缓存（Local → Store → 源）.
 //
 // # Notes | 说明
 //
@@ -7,12 +7,12 @@
 // level defaults to a bounded built-in store, and the remote backend is
 // application-supplied. Once deduplicates concurrent loads of the same key;
 // background refresh and NX/XX writes need optional backend capabilities
-// (LeaseRemote, ConditionalRemote). Events and Stats are advisory. It fences
+// (LeaseStore, ConditionalStore). Events and Stats are advisory. It fences
 // same-instance stale fills; it does not provide database consistency.
 // 改编自 JetCache-Go（见 NOTICE.md）。Cache 是非泛型的序列化条目协调器：
 // namespace 必填，本地层默认内置有界存储，远端由应用提供。Once 对同 key
-// 的并发加载去重；后台刷新与 NX/XX 写入依赖可选后端能力（LeaseRemote、
-// ConditionalRemote）。Event 与 Stats 是通告性质。它只防本实例的过期回填，
+// 的并发加载去重；后台刷新与 NX/XX 写入依赖可选后端能力（LeaseStore、
+// ConditionalStore）。Event 与 Stats 是通告性质。它只防本实例的过期回填，
 // 不提供数据库一致性。
 //
 // # Features | 功能
@@ -20,11 +20,11 @@
 // - Get/Set/Once read-through with shared slow paths | 读穿透与共享慢路径
 // - Typed[V] and T[K, V] typed views, batch MGet | 泛型视图与批量回源
 // - Negative caching, TTL jitter, background refresh | 空值缓存、TTL 抖动、后台刷新
-// - Pluggable Local/Remote/Codec, events and stats | 可插拔后端、事件与统计
+// - Pluggable Local/Store/Codec, events and stats | 可插拔后端、事件与统计
 //
 // # Example | 示例
 //
-//	c, err := layercache.New(layercache.WithNamespace("order"), layercache.WithRemote(r))
+//	c, err := layercache.New(layercache.WithNamespace("order"), layercache.WithStore(r))
 //	var name string
 //	err = c.Once(ctx, "u:42", layercache.Do(loadName), layercache.Value(&name))
 package layercache
@@ -35,7 +35,6 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
-
 	"sync"
 	"sync/atomic"
 	"time"
@@ -57,7 +56,7 @@ type Cache struct {
 	cancel  context.CancelFunc
 	wg      sync.WaitGroup
 	local   Local
-	remote  Remote
+	remote  Store
 	opts    Options
 	prefix  string
 	events  chan Event
@@ -121,27 +120,43 @@ func (c *Cache) get(ctx context.Context, key string, dst any, skip bool) error {
 	if err := destination(dst); err != nil {
 		return err
 	}
-	k := c.prefix + key
+	var scope *memoScope
+	if !skip {
+		scope = memoFrom(ctx)
+	}
+	r, hit := c.observe(scope, key, false)
+	if hit {
+		return r.decode(ctx, r.observed.Entry, dst)
+	}
+	e, err := c.getEntry(ctx, c.prefix+key, skip)
+	if err != nil {
+		if scope != nil && confirmedCacheMiss(err) {
+			if stop := scope.publish(ctx, r.key, r.observed.version, Entry{}); stop != nil {
+				return stop
+			}
+		}
+		return err
+	}
+	return r.finish(ctx, e, dst)
+}
+
+func (c *Cache) getEntry(ctx context.Context, k string, skip bool) (Entry, error) {
 	if !skip {
 		if e, ok := c.getLocal(k); ok {
-			return c.decodeResult(k, e.Data, dst)
+			return e, nil
 		}
 	}
 	ctx, cancel := c.operationContext(ctx)
 	defer cancel()
 	t := c.retain(k)
 	defer c.release(t)
-	e, err := c.readCache(ctx, t, skip)
-	if err != nil {
-		return err
-	}
-	return c.decodeResult(k, e.Data, dst)
+	return c.readCache(ctx, t, skip)
 }
 
 // Exists reports key presence via a probe Get | Exists 通过探测 Get 判断 key 是否存在。
 func (c *Cache) Exists(ctx context.Context, key string) (bool, error) {
 	err := c.Get(ctx, key, nil)
-	if errors.Is(err, ErrMiss) || c.IsNotFound(err) {
+	if confirmedCacheMiss(err) || c.IsNotFound(err) {
 		return false, nil
 	}
 	return err == nil, err
@@ -192,6 +207,10 @@ func (c *Cache) Set(ctx context.Context, key string, opts ...ItemOption) error {
 	}
 	defer unlockKey(t)
 	committed, err := c.commitEntry(ctx, t, data, i, true)
+	// A failed write may have reached the remote before the reply was lost.
+	if !errors.Is(err, ErrNotStored) {
+		memoFrom(ctx).invalidate(memoKey{c, key})
+	}
 	if committed {
 		c.send(EventSet, key)
 	}
@@ -228,6 +247,7 @@ func (c *Cache) invalidateKey(ctx context.Context, key string, remote bool) erro
 		return err
 	}
 	defer unlockKey(t)
+	defer memoFrom(ctx).invalidate(memoKey{c, key})
 	c.invalidate(t, remote)
 	c.removeLocal(t.key)
 	if remote {
@@ -277,34 +297,52 @@ func (c *Cache) Once(ctx context.Context, key string, opts ...ItemOption) error 
 			return err
 		}
 	}
+	var scope *memoScope
+	if !i.skipLocal {
+		scope = memoFrom(ctx)
+	}
+	r, hit := c.observe(scope, key, i.do != nil)
+	if hit {
+		return r.decode(ctx, r.observed.Entry, i.value)
+	}
 	if !i.skipLocal {
 		if e, ok := c.getLocal(k); ok {
-			return c.decodeResult(k, e.Data, i.value)
+			return r.finish(ctx, e, i.value)
 		}
 	}
 	t := c.retain(k)
 	defer c.release(t)
 	kind := fmt.Sprintf("once/%t/%d/%d/%t", i.skipLocal, i.ttl, i.mode(), i.do != nil)
-	f, err := c.startTask(ctx, kind, []*ticket{t}, func(task context.Context) (any, error) { return c.load(task, key, t, i, false) }, nil)
+	f, err := c.startTask(ctx, kind, []*ticket{t}, func(task context.Context) (any, error) {
+		e, err := c.readCache(task, t, i.skipLocal)
+		if err == nil || !confirmedCacheMiss(err) {
+			return e, err
+		}
+		if i.do == nil {
+			return Entry{}, nil
+		}
+		e = Entry{}
+		item := i
+		item.receipt = &e.ExpiresAt
+		e.Data, err = c.loadOrigin(task, key, t, item, false)
+		return e, err
+	}, nil)
 	if err != nil {
 		return err
 	}
 	v, err := c.wait(ctx, f)
 	if err != nil {
+		if e, ok := v.(Entry); ok && r.scope != nil && !e.ExpiresAt.IsZero() && isNegative(e.Data) {
+			if stop := r.scope.publish(ctx, r.key, r.observed.version, e); stop != nil {
+				return stop
+			}
+		}
 		return err
 	}
-	return c.decodeResult(k, v.([]byte), i.value)
+	return r.finish(ctx, v.(Entry), i.value)
 }
-func (c *Cache) load(ctx context.Context, key string, t *ticket, i ItemOptions, force bool) ([]byte, error) {
-	if !force {
-		e, err := c.readCache(ctx, t, i.skipLocal)
-		if err == nil {
-			return e.Data, nil
-		}
-		if errors.Is(err, ErrCorrupt) || !errors.Is(err, ErrMiss) {
-			return nil, err
-		}
-	}
+
+func (c *Cache) loadOrigin(ctx context.Context, key string, t *ticket, i ItemOptions, force bool) ([]byte, error) {
 	if i.do == nil {
 		return nil, ErrMiss
 	}
@@ -321,7 +359,18 @@ func (c *Cache) load(ctx context.Context, key string, t *ticket, i ItemOptions, 
 		c.incr(statLoadError)
 		return nil, sourceErr
 	}
-	if negative && c.opts.notFoundTTL == 0 {
+	remoteFlexible := i.flexible != nil && c.remote != nil
+	var data []byte
+	if !negative || c.opts.notFoundTTL > 0 {
+		var err error
+		data, err = c.encode(value, negative)
+		if err != nil {
+			return nil, &OpError{"encode", t.key, err}
+		}
+		if i.flexible != nil && !negative {
+			data = stampFlexible(data, time.Now())
+		}
+	} else if !remoteFlexible {
 		if force {
 			if err := c.refreshAbsent(ctx, t); err != nil {
 				return nil, err
@@ -329,11 +378,10 @@ func (c *Cache) load(ctx context.Context, key string, t *ticket, i ItemOptions, 
 		}
 		return nil, sourceErr
 	}
-	data, err := c.encode(value, negative)
-	if err != nil {
-		return nil, &OpError{"encode", t.key, err}
-	}
 	committed, err := c.backfill(ctx, t, data, i)
+	if i.flexible != nil {
+		memoFrom(ctx).invalidate(memoKey{c, key})
+	}
 	if committed {
 		kind := EventLoad
 		if force {
@@ -342,13 +390,16 @@ func (c *Cache) load(ctx context.Context, key string, t *ticket, i ItemOptions, 
 		c.send(kind, key)
 	}
 	if err != nil {
-		if force || errors.Is(err, ErrInvalidated) || errors.Is(err, ErrClosed) || ctx.Err() != nil {
+		if remoteFlexible && err == ErrNotStored {
+			return c.flexibleWinner(ctx, t, i.ttl)
+		}
+		if remoteFlexible || force || errors.Is(err, ErrInvalidated) || errors.Is(err, ErrClosed) || ctx.Err() != nil {
 			return nil, err
 		}
 		c.report(err)
 	}
 	if negative {
-		return nil, sourceErr
+		return data, sourceErr
 	}
 	return data, nil
 }
@@ -360,16 +411,16 @@ func (c *Cache) backfill(ctx context.Context, t *ticket, data []byte, i ItemOpti
 	if err := c.checkGeneration(t); err != nil {
 		return false, err
 	}
+	if i.flexible != nil && c.remote != nil {
+		return c.swapFlexible(ctx, t, i, data)
+	}
 	return c.commitEntry(ctx, t, data, i, false)
 }
 
 // IsNotFound reports whether err is a negative-cache hit, honoring the
 // configured ErrNotFound | IsNotFound 判断 err 是否为空值缓存命中，含配置的 ErrNotFound。
 func (c *Cache) IsNotFound(err error) bool {
-	if errors.Is(err, ErrCorrupt) {
-		return false
-	}
-	return errors.Is(err, ErrNotFound) || (c.opts.errNotFound != nil && errors.Is(err, c.opts.errNotFound))
+	return confirmedAbsence(err, ErrNotFound, c.opts.errNotFound)
 }
 func (c *Cache) notFound() error {
 	if c.opts.errNotFound != nil {

@@ -17,10 +17,10 @@ import (
 var (
 	// ErrClosed is returned by operations on a closed consumer
 	// | ErrClosed 由已关闭消费者上的操作返回。
-	ErrClosed = errors.New("rmq: consumer closed")
+	ErrClosed = errors.New("mq/rmq: consumer closed")
 	// ErrBusy is returned when another lifecycle call is still in progress
 	// | ErrBusy 表示另一个生命周期调用正在进行。
-	ErrBusy = errors.New("rmq: lifecycle operation in progress")
+	ErrBusy = errors.New("mq/rmq: lifecycle operation in progress")
 )
 
 // Consumer consumes one topic as a RocketMQ push consumer; a handler error
@@ -57,7 +57,7 @@ func (c *Consumer) Start() error {
 		return nil
 	}
 	if handler == nil {
-		return errors.New("handler not set")
+		return errors.New("mq/rmq: handler not set")
 	}
 	lifetime, cancel := context.WithCancel(context.Background())
 	c.cancel = cancel
@@ -106,7 +106,7 @@ func handleMessages(ctx context.Context, handler mq.ConsumerHandler, msgs []*pri
 			return err
 		}
 		if msg == nil {
-			return errors.New("rmq: received nil message")
+			return errors.New("mq/rmq: received nil message")
 		}
 		ext := &mq.MessageExt{
 			Message: mq.Message{

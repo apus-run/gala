@@ -1,8 +1,11 @@
-// Package stringutils provides helpers for common string operations:
-// emptiness checks, joining, splitting, prefix/suffix handling, truncation
-// and wrapping.
-// 包 stringutils 提供常见字符串操作的工具：空串判断、拼接、切分、前后缀处理、
-// 截断与换行。
+// Package stringutils provides helpers for naming, extracting and shortening text.
+//
+// [Snake]、[Kebab]、[Camel] 和 [Headline] 按标识符的单词边界转换名称；
+// [Slug] 将标题中的连续字母和数字转为小写，用连字符连接。
+//
+// 列表预览可用 [LimitRunes] 按 Unicode 码点截取，截断后才追加后缀。
+// 存储字段有字节上限时用 [Truncate]，结果中的省略号也占用预算。
+// 提取子串可用 [GetUpTo]、[GetAfterLast] 和 [GetBetween]。
 package stringutils
 
 import (

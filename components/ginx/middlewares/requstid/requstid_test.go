@@ -66,19 +66,42 @@ func runRequestIDHTTPServer(fn func(c *gin.Context)) string {
 }
 
 func TestFieldRequestIDFromContext(t *testing.T) {
-	requestAddr := runRequestIDHTTPServer(func(c *gin.Context) {
-		str := GetCtxRequestID(c)
-		t.Log(str)
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	r.Use(RequestID())
 
-		str = HeaderRequestID(c)
-		t.Log(str)
-
-		str = CtxRequestID(c)
-		t.Log(str)
+	var gotGinCtx, gotReqCtx, gotHeader string
+	r.GET("/ping", func(c *gin.Context) {
+		gotGinCtx = GetCtxRequestID(c)
+		gotReqCtx = CtxRequestID(c.Request.Context())
+		gotHeader = HeaderRequestID(c)
+		c.String(http.StatusOK, "pong")
 	})
 
-	_, err := http.Get(requestAddr + "/ping")
-	assert.NoError(t, err)
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/ping", nil))
+	assert.Equal(t, http.StatusOK, w.Code)
+	assert.NotEmpty(t, gotGinCtx)
+	assert.Equal(t, gotGinCtx, gotReqCtx)
+	assert.Equal(t, gotGinCtx, gotHeader)
+	assert.Equal(t, gotGinCtx, w.Header().Get(HeaderXRequestIDKey))
+}
+
+func TestInvalidIncomingRequestIDRegenerated(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	r.Use(RequestID())
+	r.GET("/test", func(c *gin.Context) { c.Status(http.StatusOK) })
+
+	badID := "bad\r\ninjected"
+	req := httptest.NewRequest(http.MethodGet, "/test", nil)
+	req.Header.Set(HeaderXRequestIDKey, badID)
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+
+	got := w.Header().Get(HeaderXRequestIDKey)
+	assert.NotEmpty(t, got)
+	assert.NotEqual(t, badID, got)
 }
 
 func TestGetRequestIDFromContext(t *testing.T) {

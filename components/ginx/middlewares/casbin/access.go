@@ -76,7 +76,7 @@ func (b *Builder) RequiresAccess(accesses []Access, opts ...Option) (gin.Handler
 			problem = "own requires IsOwn"
 		}
 		if problem != "" {
-			return nil, fmt.Errorf("casbin middleware: access[%d]: %s", i, problem)
+			return nil, fmt.Errorf("ginx/casbin: access[%d]: %s", i, problem)
 		}
 	}
 	return cfg.handler(len(accesses) == 0, func(c *gin.Context, subject string) (bool, error) {

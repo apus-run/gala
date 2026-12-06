@@ -2,6 +2,7 @@ package safego
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"sync/atomic"
@@ -13,11 +14,11 @@ import (
 // NewPool 创建一个由 ants 支撑的指定大小的协程池。
 func NewPool(size int) (IPool, error) {
 	if size <= 0 {
-		return nil, fmt.Errorf("pool size must be greater than 0")
+		return nil, errors.New("safego: pool size must be greater than 0")
 	}
 	p, err := ants.NewPool(size)
 	if err != nil {
-		return nil, fmt.Errorf("ants new pool fail, size=%d, err=%w", size, err)
+		return nil, fmt.Errorf("safego: ants new pool fail, size=%d, err=%w", size, err)
 	}
 	return &pool{
 		p:     p,
@@ -94,7 +95,7 @@ func (p *pool) exec(ctx context.Context, ignoreErr bool) error {
 				return
 			}
 		}); err != nil {
-			return fmt.Errorf("pool submit fail, err=%w", err)
+			return fmt.Errorf("safego: pool submit fail, err=%w", err)
 		}
 	}
 

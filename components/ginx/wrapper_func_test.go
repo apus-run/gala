@@ -85,6 +85,24 @@ func TestB(t *testing.T) {
 		assert.Contains(t, w.Body.String(), `"code":400`)
 	})
 
+	t.Run("max bytes error is 413", func(t *testing.T) {
+		gin.SetMode(gin.TestMode)
+		r := gin.New()
+		r.Use(func(c *gin.Context) {
+			c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 4)
+			c.Next()
+		})
+		r.POST("/", B(func(*Context, req) (Result, error) {
+			t.Fatal("handler must not run on an oversized body")
+			return Result{}, nil
+		}))
+		req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"name":"oversized"}`))
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		assert.Equal(t, http.StatusRequestEntityTooLarge, w.Code)
+	})
+
 	for _, tt := range []struct {
 		name       string
 		err        error

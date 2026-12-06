@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/apus-run/gala/components/plugin"
 )
@@ -94,11 +95,20 @@ func Example_startupFailure() {
 	}})
 
 	a, ctx := &app{}, context.Background()
-	ps, _ := reg.Select("logging", "tracing", "db")
-	_ = plugin.Install(a, ps...)
+	ps, selectErr := reg.Select("logging", "tracing", "db")
 
 	err := func() (err error) {
-		defer func() { err = errors.Join(err, a.Life.RunAfterStop(ctx)) }()
+		if selectErr != nil {
+			return selectErr
+		}
+		defer func() {
+			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+			err = errors.Join(err, a.Life.RunAfterStop(cleanup))
+		}()
+		if err := plugin.Install(a, ps...); err != nil {
+			return err
+		}
 		return a.Life.RunBeforeStart(ctx)
 	}()
 	fmt.Println("startup failed:", errors.Is(err, errConnect))

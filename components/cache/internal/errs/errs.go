@@ -10,14 +10,14 @@ import "errors"
 var (
 	// ErrItemExpired is returned by Cache.Get when the cached item has expired |
 	// Cache.Get 发现缓存项已过期时返回。
-	ErrItemExpired error = errors.New("item has expired")
+	ErrItemExpired error = errors.New("cache: item has expired")
 	// ErrKeyNotExist is returned by Cache.Get and Cache.Delete when the key is
 	// not found in the cache | Cache.Get 与 Cache.Delete 找不到 key 时返回。
-	ErrKeyNotExist error = errors.New("key not found in cache")
+	ErrKeyNotExist error = errors.New("cache: key not found in cache")
 
 	// ErrDeleteKeyFailed is returned when deleting a key fails | 删除 key 失败时返回。
-	ErrDeleteKeyFailed error = errors.New("delete key failed")
+	ErrDeleteKeyFailed error = errors.New("cache: delete key failed")
 	// ErrSetKeyFailed is returned when writing a key fails, e.g. an empty key or
 	// a nil value | 写入 key 失败时返回，如空 key 或 nil 值。
-	ErrSetKeyFailed error = errors.New("set key failed")
+	ErrSetKeyFailed error = errors.New("cache: set key failed")
 )

@@ -31,7 +31,6 @@ package main
 import (
 	"context"
 	"fmt"
-	"io"
 	"os"
 	"strings"
 
@@ -68,12 +67,7 @@ func run() error {
 		return err
 	}
 
-	rc, err := store.Read(ctx, "docs/hello")
-	if err != nil {
-		return err
-	}
-	defer rc.Close()
-	content, err := io.ReadAll(rc)
+	content, err := fileserver.ReadAllWithLimit(ctx, store, "docs/hello", 1024)
 	if err != nil {
 		return err
 	}
@@ -180,6 +174,7 @@ tasks := []fileserver.UploadTask{
     fileserver.UploadTaskFromPath("docs/report", "report.txt"),
     fileserver.UploadTaskFromBytes("docs/message", []byte("hello")),
     fileserver.UploadTaskFromMultipart("docs/form-file", header), // *multipart.FileHeader
+    fileserver.UploadTaskFromStorage("archive/report", sourceStore, "incoming/report"),
 }
 results := fileserver.UploadAll(ctx, store, tasks)
 ```

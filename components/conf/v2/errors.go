@@ -1,6 +1,9 @@
 package conf
 
-import "strconv"
+import (
+	"strconv"
+	"strings"
+)
 
 // Stage identifies the failed step of Open or Reload.
 type Stage string
@@ -38,7 +41,7 @@ func (e *Error) Error() string {
 		return msg + ": validation rejected configuration"
 	}
 	if e.Err != nil {
-		return msg + ": " + e.Err.Error()
+		return msg + ": " + strings.TrimPrefix(e.Err.Error(), "conf: ")
 	}
 	return msg
 }

@@ -3,6 +3,7 @@ package conf
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"reflect"
 	"strconv"
 	"strings"
@@ -14,7 +15,7 @@ import (
 // A nil destination cannot receive an overlay.
 func StrictMerge(dst, src map[string]any) error {
 	if dst == nil {
-		return errors.New("nil merge destination")
+		return errors.New("conf: nil merge destination")
 	}
 	if err := checkMergeTypes(dst, src); err != nil {
 		return err
@@ -30,7 +31,7 @@ func checkMergeTypes(dst, src map[string]any) error {
 			continue
 		}
 		if reflect.TypeOf(old) != reflect.TypeOf(v) {
-			return errors.New("conflicting configuration types")
+			return errors.New("conf: conflicting configuration types")
 		}
 		if child, ok := v.(map[string]any); ok {
 			if err := checkMergeTypes(old.(map[string]any), child); err != nil {
@@ -53,7 +54,7 @@ func Expand(root map[string]any) error {
 	}
 	owned, err := new(layerMerger).copyValue(root)
 	if err != nil {
-		return err
+		return fmt.Errorf("conf: expand: %w", err)
 	}
 	normalized := owned.(map[string]any)
 	r := expander{tree: newTree(normalized), active: make(map[string]bool), memo: make(map[string]expansion), remaining: 16 << 20}
@@ -126,17 +127,17 @@ const maxReferenceDepth = 128
 func (r *expander) reference(expr string) (expansion, error) {
 	key, fallback, optional := strings.Cut(expr, ":")
 	if key == "" {
-		return expansion{}, errors.New("empty placeholder reference")
+		return expansion{}, errors.New("conf: empty placeholder reference")
 	}
 	if r.active[key] {
-		return expansion{}, errors.New("cyclic placeholder reference")
+		return expansion{}, errors.New("conf: cyclic placeholder reference")
 	}
 	if len(r.active) >= maxReferenceDepth {
-		return expansion{}, errors.New("placeholder reference depth exceeded")
+		return expansion{}, errors.New("conf: placeholder reference depth exceeded")
 	}
 	if value, ok := r.memo[key]; ok {
 		if len(r.active)+value.depth > maxReferenceDepth {
-			return expansion{}, errors.New("placeholder reference depth exceeded")
+			return expansion{}, errors.New("conf: placeholder reference depth exceeded")
 		}
 		return value, nil
 	}
@@ -149,7 +150,7 @@ func (r *expander) reference(expr string) (expansion, error) {
 	}
 	switch value.(type) {
 	case map[string]any, []any:
-		return expansion{}, errors.New("placeholder requires a scalar")
+		return expansion{}, errors.New("conf: placeholder requires a scalar")
 	}
 	r.active[key] = true
 	result, err := r.scalar(value)
@@ -203,7 +204,7 @@ func (r *expander) scalar(value any) (expansion, error) {
 		}
 		expr, tail, closed := strings.Cut(rest, "}")
 		if !closed || strings.Contains(expr, "${") {
-			return expansion{}, errors.New("invalid placeholder")
+			return expansion{}, errors.New("conf: invalid placeholder")
 		}
 		ref, err := r.reference(expr)
 		if err != nil {
@@ -213,7 +214,7 @@ func (r *expander) scalar(value any) (expansion, error) {
 		if whole && literal == "" && tail == "" {
 			if str, ok := expansionText(ref.value); ok {
 				if len(str) > r.remaining {
-					return expansion{}, errors.New("placeholder expansion limit exceeded")
+					return expansion{}, errors.New("conf: placeholder expansion limit exceeded")
 				}
 				r.remaining -= len(str)
 			}
@@ -229,7 +230,7 @@ func (r *expander) scalar(value any) (expansion, error) {
 
 func (r *expander) write(out *strings.Builder, text string) error {
 	if len(text) > r.remaining {
-		return errors.New("placeholder expansion limit exceeded")
+		return errors.New("conf: placeholder expansion limit exceeded")
 	}
 	r.remaining -= len(text)
 	out.WriteString(text)

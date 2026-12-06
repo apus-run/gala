@@ -22,12 +22,12 @@ func Leaf(tree map[string]any, path, sep string) (map[string]any, string, error)
 	for {
 		part, rest, more := strings.Cut(path, sep)
 		if part == "" {
-			return nil, "", errors.New("empty path segment")
+			return nil, "", errors.New("conf/keypath: empty path segment")
 		}
 		prev, found := tree[part]
 		if !more {
 			if found {
-				return nil, "", errors.New("conflicting paths")
+				return nil, "", errors.New("conf/keypath: conflicting paths")
 			}
 			return tree, part, nil
 		}
@@ -38,7 +38,7 @@ func Leaf(tree map[string]any, path, sep string) (map[string]any, string, error)
 		} else {
 			next, ok := prev.(map[string]any)
 			if !ok {
-				return nil, "", errors.New("conflicting paths")
+				return nil, "", errors.New("conf/keypath: conflicting paths")
 			}
 			tree = next
 		}

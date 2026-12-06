@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"os"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -271,6 +272,10 @@ func TestRetryBudgetAndConsumerGroupIsolation(t *testing.T) {
 	eventually(t, func() bool {
 		return client.XLen(context.Background(), DeadLetterKey(topic, "workers")).Val() == 1 && successes.Load() == 1
 	})
+	dead, err := client.XRange(t.Context(), DeadLetterKey(topic, "workers"), "-", "+").Result()
+	if err != nil || len(dead) != 1 || dead[0].Values["_error"] != "redisstream: handler panic: retry me" {
+		t.Fatalf("dead-letter panic reason: entries=%v err=%v", dead, err)
+	}
 	if failures.Load() != 3 {
 		t.Fatalf("want initial + 2 retries, got %d", failures.Load())
 	}
@@ -483,6 +488,14 @@ func TestMalformedEnvelopeGoesToDeadLetterWithoutCallingHandler(t *testing.T) {
 	}
 	if client.XPending(ctx, StreamKey(topic), "workers").Val().Count != 0 || client.XLen(ctx, DeadLetterKey(topic, "workers")).Val() != 1 {
 		t.Fatal("malformed message was lost or kept pending")
+	}
+	dead, err := client.XRange(ctx, DeadLetterKey(topic, "workers"), "-", "+").Result()
+	if err != nil || len(dead) != 1 {
+		t.Fatalf("dead letters=%v err=%v", dead, err)
+	}
+	reason, _ := dead[0].Values["_error"].(string)
+	if !strings.HasPrefix(reason, "redisstream: invalid envelope: ") {
+		t.Fatalf("dead-letter decode reason = %q", reason)
 	}
 }
 

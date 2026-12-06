@@ -30,6 +30,8 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"sync"
+	"time"
 
 	"github.com/grpc-ecosystem/grpc-gateway/v2/runtime"
 
@@ -46,6 +48,7 @@ var _ server.Endpointer = (*Server)(nil)
 type Server struct {
 	*http.Server
 
+	mu   sync.Mutex
 	opts *ServerOptions
 }
 
@@ -82,11 +85,11 @@ func NewServer(ctx context.Context, opts ...ServerOption) (*Server, error) {
 	gwmux := runtime.NewServeMux(serveMuxOpts...)
 
 	if len(options.registerServiceHandlers) == 0 {
-		return nil, errors.New("at least one handler required")
+		return nil, errors.New("gateway: at least one handler required")
 	}
 	for _, registerHandler := range options.registerServiceHandlers {
 		if err := registerHandler(ctx, gwmux, options.conn); err != nil {
-			return nil, fmt.Errorf("handler registration failed: %w", err)
+			return nil, fmt.Errorf("gateway: handler registration failed: %w", err)
 		}
 	}
 
@@ -110,13 +113,17 @@ func (g *Server) Start(ctx context.Context) error {
 		return ctx
 	}
 
+	g.mu.Lock()
+	lis := g.opts.lis
+	g.mu.Unlock()
+
 	var err error
 	if g.opts.tlsConf != nil {
 		slog.Info("[HTTPS] server listen on", slog.String("address", g.opts.addr))
-		err = g.ServeTLS(g.opts.lis, "", "")
+		err = g.ServeTLS(lis, "", "")
 	} else {
 		slog.Info("[HTTP] server listen on", slog.String("address", g.opts.addr))
-		err = g.Serve(g.opts.lis)
+		err = g.Serve(lis)
 	}
 	if !errors.Is(err, http.ErrServerClosed) {
 		return err
@@ -145,26 +152,33 @@ func (g *Server) Stop(ctx context.Context) error {
 //	旧格式: http://127.0.0.1:8000?isSecure=false
 func (s *Server) Endpoint() (*url.URL, error) {
 	if err := s.listenAndEndpoint(); err != nil {
-		return nil, s.opts.err
+		return nil, err
 	}
-	return s.opts.endpoint, nil
+	s.mu.Lock()
+	ep := s.opts.endpoint
+	s.mu.Unlock()
+	return ep, nil
 }
 
 // Health reports whether the listener accepts connections | Health 报告监听器是否可接受连接.
 func (s *Server) Health() bool {
-	if s.opts.lis == nil || s.opts.lis.Addr() == nil {
+	s.mu.Lock()
+	lis := s.opts.lis
+	s.mu.Unlock()
+	if lis == nil || lis.Addr() == nil {
 		return false
 	}
-	conn, err := s.opts.lis.Accept()
+	addr := lis.Addr()
+	conn, err := net.DialTimeout(addr.Network(), addr.String(), time.Second)
 	if err != nil {
 		return false
 	}
-
-	e := conn.Close()
-	return e == nil
+	return conn.Close() == nil
 }
 
 func (g *Server) listenAndEndpoint() error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
 	if g.opts.lis == nil {
 		lis, err := net.Listen(g.opts.network, g.opts.addr)
 		if err != nil {

@@ -137,4 +137,46 @@ func TestPortlessHostDoesNotPanic(t *testing.T) {
 	if got == nil || got.IP != "example.com" || got.Port != "" {
 		t.Fatalf("unexpected AccessLog: %+v", got)
 	}
+	if got.StatusCode != http.StatusOK || got.Protocol == "" {
+		t.Fatalf("expected StatusCode=200 and non-empty Protocol, got %+v", got)
+	}
+}
+
+func TestAllowRespBodyDoesNotTruncateClientResponse(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	var got *AccessLog
+	r := gin.New()
+	r.Use(NewBuilder(func(_ context.Context, al *AccessLog) { got = al }).
+		AllowRespBody().
+		MaxLength(5).
+		Build())
+	r.GET("/big", func(c *gin.Context) {
+		c.String(http.StatusCreated, "0123456789")
+	})
+
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/big", nil))
+
+	if w.Code != http.StatusCreated {
+		t.Fatalf("want 201, got %d", w.Code)
+	}
+	if w.Body.String() != "0123456789" {
+		t.Fatalf("client response was truncated: got %q", w.Body.String())
+	}
+	if got == nil || got.RespBody != "01234" || got.StatusCode != http.StatusCreated {
+		t.Fatalf("unexpected AccessLog: %+v", got)
+	}
+}
+
+func TestNilLogFuncDoesNotPanic(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	r.Use(NewBuilder(nil).Build())
+	r.GET("/ok", func(c *gin.Context) { c.Status(http.StatusOK) })
+
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/ok", nil))
+	if w.Code != http.StatusOK {
+		t.Fatalf("want 200, got %d", w.Code)
+	}
 }

@@ -13,7 +13,7 @@ import (
 
 // ErrClosed is returned by operations on a closed producer or consumer
 // | ErrClosed 由已关闭的生产者或消费者上的操作返回。
-var ErrClosed = errors.New("kafka: client closed")
+var ErrClosed = errors.New("mq/kafka: client closed")
 
 type producerClient interface {
 	ProduceSync(context.Context, ...*kgo.Record) kgo.ProduceResults
@@ -71,7 +71,7 @@ func (p *Producer) SendBatch(ctx context.Context, messages []*mq.Message) (mq.Se
 		return mq.SendResponse{}, ErrClosed
 	}
 	if len(messages) == 0 {
-		return mq.SendResponse{}, errors.New("kafka: empty batch")
+		return mq.SendResponse{}, errors.New("mq/kafka: empty batch")
 	}
 	records := make([]*kgo.Record, len(messages))
 	for i, message := range messages {
@@ -101,7 +101,7 @@ func (p *Producer) SendAsync(ctx context.Context, callback mq.AsyncSendCallback,
 		return ErrClosed
 	}
 	if callback == nil {
-		return errors.New("kafka: callback is nil")
+		return errors.New("mq/kafka: callback is nil")
 	}
 	record, err := toRecord(message)
 	if err != nil {

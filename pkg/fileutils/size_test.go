@@ -48,6 +48,13 @@ func TestParseSize(t *testing.T) {
 		{"1P", 1 << 50},
 		{"7E", 7 << 60},
 		{".5K", 512},
+		{"1.K", 1024},
+		{"9007199254740993 B", 9007199254740993},
+		{"9007199254740991 KiB", math.MaxInt64 - 1023},
+		{"9223372036854775807", math.MaxInt64},
+		{"9007199254740991.9990234375K", math.MaxInt64},
+		{"7.99999999999999999999E", math.MaxInt64},
+		{".99999999999999999999 B", 0},
 	}
 	for _, c := range cases {
 		got, err := ParseSize(c.in)
@@ -56,7 +63,10 @@ func TestParseSize(t *testing.T) {
 		}
 	}
 
-	for _, in := range []string{"", "abc", "-1", "5x", "1.2.3K", "K", "8E", "9E"} {
+	for _, in := range []string{
+		"", "abc", "-1", "5x", ".", "1.2.3K", "K", "8E", "9E",
+		"9223372036854775808", "9007199254740992 KiB", "18446744073709551616",
+	} {
 		if v, err := ParseSize(in); err == nil {
 			t.Errorf("ParseSize(%q) = %d, want an error", in, v)
 		}

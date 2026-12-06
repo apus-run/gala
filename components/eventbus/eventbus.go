@@ -121,7 +121,7 @@ func (eb *EventBus) subscribe(eventType EventType, handler Handler, once bool) e
 	defer eb.mu.Unlock()
 
 	if eb.closed {
-		return fmt.Errorf("event bus is closed")
+		return errors.New("eventbus: event bus is closed")
 	}
 
 	if once {
@@ -165,7 +165,7 @@ func (eb *EventBus) Unsubscribe(eventType EventType, handler Handler) error {
 		return nil
 	}
 
-	return fmt.Errorf("handler not found for event type: %s", eventType)
+	return fmt.Errorf("eventbus: handler not found for event type: %s", eventType)
 }
 
 // Publish publishes an event to all subscribed handlers | Publish 向所有已订阅的 handler 发布事件。
@@ -208,7 +208,7 @@ func (eb *EventBus) PublishAsync(ctx context.Context, event *Event) error {
 			for range len(handlers) - i {
 				eb.asyncWG.Done()
 			}
-			return fmt.Errorf("dispatch event %s: %w", event.Type, ctx.Err())
+			return fmt.Errorf("eventbus: dispatch event %s: %w", event.Type, ctx.Err())
 		}
 		go func() {
 			defer eb.asyncWG.Done()
@@ -243,7 +243,7 @@ dispatch:
 		case eb.asyncSlots <- struct{}{}:
 		case <-ctx.Done():
 			eb.restoreOnce(event.Type, remainingOnce(handlers, onceStart, i))
-			dispatchErr = fmt.Errorf("dispatch event %s: %w", event.Type, ctx.Err())
+			dispatchErr = fmt.Errorf("eventbus: dispatch event %s: %w", event.Type, ctx.Err())
 			break dispatch
 		}
 		wg.Go(func() {
@@ -268,17 +268,17 @@ dispatch:
 
 func (eb *EventBus) takeHandlers(ctx context.Context, event *Event, reserveAsync, reserveDispatch bool) ([]Handler, int, error) {
 	if ctx == nil {
-		return nil, 0, fmt.Errorf("publish context is nil")
+		return nil, 0, errors.New("eventbus: publish context is nil")
 	}
 	if event == nil {
-		return nil, 0, fmt.Errorf("event is nil")
+		return nil, 0, errors.New("eventbus: event is nil")
 	}
 
 	eb.mu.Lock()
 	defer eb.mu.Unlock()
 	if eb.closed {
 		eb.logger.WarnContext(ctx, "event bus is closed", "type", event.Type)
-		return nil, 0, fmt.Errorf("event bus is closed")
+		return nil, 0, errors.New("eventbus: event bus is closed")
 	}
 
 	handlers := slices.Clone(eb.handlers[event.Type])
@@ -354,7 +354,7 @@ func (eb *EventBus) CloseContext(ctx context.Context) error {
 	eb.mu.Lock()
 	if eb.closed {
 		eb.mu.Unlock()
-		return fmt.Errorf("event bus already closed")
+		return errors.New("eventbus: event bus already closed")
 	}
 
 	eb.closed = true
@@ -405,10 +405,10 @@ func (eb *EventBus) GetEventTypes() []string {
 
 func validateSubscription(eventType EventType, handler Handler) error {
 	if eventType == "" {
-		return fmt.Errorf("event type is empty")
+		return errors.New("eventbus: event type is empty")
 	}
 	if isNilHandler(handler) {
-		return fmt.Errorf("handler is nil")
+		return errors.New("eventbus: handler is nil")
 	}
 	return nil
 }

@@ -113,7 +113,7 @@ func (r *MongoRepository[T]) FindOrFail(ctx context.Context, id any) (*T, error)
 	result, err := r.FindByID(ctx, id)
 	if err != nil {
 		if errors.Is(err, ErrRecordNotFound) {
-			return nil, fmt.Errorf("record with ID %v not found", id)
+			return nil, fmt.Errorf("mongo/repo: record with ID %v not found", id)
 		}
 		return nil, err
 	}
@@ -139,7 +139,7 @@ func (r *MongoRepository[T]) First(ctx context.Context) (*T, error) {
 func (r *MongoRepository[T]) FirstOrFail(ctx context.Context) (*T, error) {
 	result, err := r.First(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("no record found: %w", err)
+		return nil, fmt.Errorf("mongo/repo: no record found: %w", err)
 	}
 	return result, nil
 }
@@ -168,7 +168,7 @@ func (r *MongoRepository[T]) toObjectID(id any) (primitive.ObjectID, error) {
 	case primitive.ObjectID:
 		return v, nil
 	default:
-		return primitive.NilObjectID, fmt.Errorf("invalid ID type: %v", reflect.TypeOf(id))
+		return primitive.NilObjectID, fmt.Errorf("mongo/repo: invalid ID type: %v", reflect.TypeOf(id))
 	}
 }
 
@@ -254,7 +254,7 @@ func (r *MongoRepository[T]) PluckInt(ctx context.Context, field string) ([]int,
 // | UpdateBatch 按 ID 批量替换多个文档。
 func (r *MongoRepository[T]) UpdateBatch(ctx context.Context, ids []any, data []T) error {
 	if len(ids) != len(data) {
-		return fmt.Errorf("ids and data length mismatch")
+		return errors.New("mongo/repo: ids and data length mismatch")
 	}
 
 	for i, id := range ids {

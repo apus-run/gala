@@ -32,7 +32,7 @@ func TestDecode(t *testing.T) {
 				}
 				return
 			}
-			if err == nil || err.Error() != tc.reason || strings.Contains(err.Error(), "SECRET") {
+			if err == nil || err.Error() != "conf/document: "+tc.reason || strings.Contains(err.Error(), "SECRET") {
 				t.Fatal(err)
 			}
 		})

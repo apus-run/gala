@@ -9,6 +9,7 @@ require (
 )
 
 require (
+	github.com/apus-run/gala/pkg/scope v0.18.0 // indirect
 	github.com/golang/snappy v0.0.1 // indirect
 	github.com/panjf2000/ants/v2 v2.11.3 // indirect
 	github.com/pkg/errors v0.9.1 // indirect
@@ -16,3 +17,5 @@ require (
 )
 
 replace github.com/apus-run/gala/components/mq => ../
+
+replace github.com/apus-run/gala/pkg/scope => ../../../pkg/scope

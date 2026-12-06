@@ -43,7 +43,7 @@ func (t Tree) GoString() string     { return t.String() }
 func (t Tree) LogValue() slog.Value { return slog.StringValue(t.String()) }
 
 // ErrNotFound reports a missing key, invalid list index or non-container parent.
-var ErrNotFound = errors.New("configuration path not found")
+var ErrNotFound = errors.New("conf: configuration path not found")
 
 func (t Tree) find(path []string) (any, bool) {
 	var value any = t.root()
@@ -142,7 +142,7 @@ func Get[T any](tree Tree, path ...string) (T, error) {
 // Marshal passes an independent object to a caller-supplied encoder.
 func (t Tree) Marshal(encode func(any) ([]byte, error)) ([]byte, error) {
 	if encode == nil {
-		return nil, errors.New("encoder is nil")
+		return nil, errors.New("conf: encoder is nil")
 	}
 	return encode(copyTreeValue(t.root()))
 }

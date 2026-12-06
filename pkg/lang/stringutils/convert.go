@@ -23,15 +23,15 @@ func ToString(arg any, timeFormat ...string) string {
 	case int64:
 		return strconv.FormatInt(v, 10)
 	case uint:
-		return strconv.Itoa(int(v))
+		return strconv.FormatUint(uint64(v), 10)
 	case uint8:
-		return strconv.FormatInt(int64(v), 10)
+		return strconv.FormatUint(uint64(v), 10)
 	case uint16:
-		return strconv.FormatInt(int64(v), 10)
+		return strconv.FormatUint(uint64(v), 10)
 	case uint32:
-		return strconv.FormatInt(int64(v), 10)
+		return strconv.FormatUint(uint64(v), 10)
 	case uint64:
-		return strconv.FormatInt(int64(v), 10)
+		return strconv.FormatUint(v, 10)
 	case string:
 		return v
 	case []byte:

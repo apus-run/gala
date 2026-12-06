@@ -10,6 +10,7 @@ import (
 	"maps"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/apus-run/gala/components/mq"
 )
@@ -44,10 +45,17 @@ func DeadLetterKey(topic, group string) string {
 
 func prepare(message *mq.Message) (prepared, error) {
 	if message == nil || strings.TrimSpace(message.Topic) == "" || message.DeferDuration < 0 {
-		return prepared{}, errors.New("redisstream: invalid message, topic or delay")
+		return prepared{}, errors.New("mq/rds: invalid message, topic or delay")
 	}
 	if message.PartitionKey != "" {
-		return prepared{}, fmt.Errorf("redisstream: partition ordering: %w", mq.ErrUnsupported)
+		return prepared{}, fmt.Errorf("mq/rds: partition ordering: %w", mq.ErrUnsupported)
+	}
+	for _, field := range []string{"gala.mq.operation_id", "gala.mq.event_id"} {
+		if id, present := message.Properties[field]; present {
+			if message.Properties["gala.mq.operation_id"] == "" || !utf8.ValidString(id) || strings.ContainsAny(id, "\x01\x02") {
+				return prepared{}, fmt.Errorf("mq/rds: invalid operation metadata in %q", field)
+			}
+		}
 	}
 	e := envelope{ID: rand.Text(), Body: bytes.Clone(message.Body), Tag: message.Tag, Properties: maps.Clone(message.Properties)}
 	data, err := json.Marshal(e)
@@ -60,6 +68,8 @@ func prepare(message *mq.Message) (prepared, error) {
 	}
 	return prepared{topic: message.Topic, id: e.ID, data: string(data), delay: delay}, nil
 }
+
+// Decode failures become the persisted _error field of a dead-letter entry.
 func decode(topic string, message map[string]any) (*mq.MessageExt, error) {
 	data, ok := message["data"].(string)
 	if !ok {

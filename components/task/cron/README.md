@@ -13,8 +13,8 @@ replicas coordinate each due fire; see [Distributed](#distributed).
 
 ```go
 c := cron.New(cron.WithLocation(time.UTC))
-c.MustAdd("dailyReport", "0 0 * * *", func() { ... }, cron.SkipIfRunning())
-c.MustAdd("brief", "CRON_TZ=Asia/Shanghai 0 9 * * MON-FRI", func() { ... })
+c.MustAdd("dailyReport", cron.DailyAt(0, 0), func() { ... }, cron.SkipIfRunning())
+c.MustAdd("brief", "CRON_TZ=Asia/Shanghai "+cron.WeekdaysAt(9, 0), func() { ... })
 c.Start()
 defer c.Shutdown(context.Background()) // stops the ticker, waits for the running jobs
 ```
@@ -22,6 +22,12 @@ defer c.Shutdown(context.Background()) // stops the ticker, waits for the runnin
 `Add` returns an error for an invalid expression or empty id (`MustAdd`
 panics instead); `Jobs()` snapshots ids, expressions and next run times;
 `Remove`/`RemoveAll`/`SetInterval`/`SetTimezone` reconfigure a live cron.
+
+The [scoped job example](examples/scopedjob/main.go) runs a registered morning
+brief at 09:00 UTC Monday through Friday. Each callback passes a fresh
+`scope.New(appCtx)` to `Registry.Run` and handles its error. From
+`examples/scopedjob`, run `go run .` to start the scheduler or
+`GOWORK=off go test -race` to exercise two firings with a virtual clock.
 
 ## Semantics worth knowing
 

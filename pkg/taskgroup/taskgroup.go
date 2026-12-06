@@ -52,13 +52,15 @@ type taskGroup struct {
 // NewTaskGroup returns a group where the rest tasks stop after one task
 // returns an error | NewTaskGroup 创建一个任务组：某个任务出错后其余任务停止.
 func NewTaskGroup(ctx context.Context, concurrentCount int) TaskGroup {
+	return newTaskGroup(ctx, concurrentCount)
+}
+
+func newTaskGroup(ctx context.Context, limit int) *taskGroup {
 	t := &taskGroup{}
 	t.errGroup, t.ctx = errgroup.WithContext(ctx)
 	// 0 would make Go block forever, so clamp to at least 1
 	// 0 会让 Go 永久阻塞，因此至少按 1 处理
-	t.errGroup.SetLimit(max(concurrentCount, 1))
-	t.execAllTask.Store(false)
-
+	t.errGroup.SetLimit(max(limit, 1))
 	return t
 }
 
@@ -66,14 +68,51 @@ func NewTaskGroup(ctx context.Context, concurrentCount int) TaskGroup {
 // after one task returns an error | NewUninterruptibleTaskGroup 创建一个任务组：
 // 某个任务出错后其余任务仍继续执行.
 func NewUninterruptibleTaskGroup(ctx context.Context, concurrentCount int) TaskGroup {
-	t := &taskGroup{}
-	t.errGroup, t.ctx = errgroup.WithContext(ctx)
-	// 0 would make Go block forever, so clamp to at least 1
-	// 0 会让 Go 永久阻塞，因此至少按 1 处理
-	t.errGroup.SetLimit(max(concurrentCount, 1))
+	t := newTaskGroup(ctx, concurrentCount)
 	t.execAllTask.Store(true)
-
 	return t
+}
+
+// Run passes a shared context to the tasks and runs at most limit of them at once.
+// Limits below one are treated as one. The first task error or recovered panic
+// cancels the shared context. Run waits for all started tasks to return, then
+// returns the first error, or nil on success.
+// Run 按并发上限执行任务，上限小于 1 时按 1 处理。首个错误（含 panic 恢复后的错误）
+// 会取消传给各任务的共享上下文。Run 等已启动的任务退出后返回首个错误，全部成功时返回 nil。
+func Run(ctx context.Context, limit int, tasks ...func(context.Context) error) error {
+	group := newTaskGroup(ctx, limit)
+	for _, task := range tasks {
+		group.Go(func() error { return task(group.ctx) })
+	}
+	return group.Wait()
+}
+
+// Both runs first and second concurrently with [Run] and returns their values
+// in argument order. If Run returns an error, Both returns both zero values and that error.
+// Both 并发执行两个任务，按参数顺序返回结果。若 Run 报错，则返回两个零值及原错误。
+func Both[A, B any](
+	ctx context.Context,
+	first func(context.Context) (A, error),
+	second func(context.Context) (B, error),
+) (A, B, error) {
+	var firstValue A
+	var secondValue B
+	err := Run(ctx, 2,
+		func(ctx context.Context) (err error) {
+			firstValue, err = first(ctx)
+			return err
+		},
+		func(ctx context.Context) (err error) {
+			secondValue, err = second(ctx)
+			return err
+		},
+	)
+	if err != nil {
+		var zeroA A
+		var zeroB B
+		return zeroA, zeroB, err
+	}
+	return firstValue, secondValue, nil
 }
 
 // Go implements TaskGroup, recovering panics into errors | 实现 TaskGroup，把 panic 恢复为错误.

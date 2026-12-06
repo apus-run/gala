@@ -3,9 +3,11 @@ package db
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/require"
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -82,6 +84,67 @@ func openTxDB(t *testing.T, name ...string) Provider {
 	return prov
 }
 
+func TestTransactionValueCommit(t *testing.T) {
+	p := openTxDB(t)
+	type callerKey struct{}
+	ctx := context.WithValue(t.Context(), callerKey{}, "caller")
+	var applied []string
+	first := OptionFunc(func(*Options) { applied = append(applied, "first") })
+	second := OptionFunc(func(*Options) { applied = append(applied, "second") })
+
+	got, err := TransactionValue(ctx, p, func(txCtx context.Context) (txItem, error) {
+		require.Equal(t, "caller", txCtx.Value(callerKey{}))
+		require.Equal(t, []string{"first", "second"}, applied)
+		item := txItem{Name: "committed"}
+		err := p.DB(txCtx).Create(&item).Error
+		return item, err
+	}, first, second)
+	require.NoError(t, err)
+	require.NotZero(t, got.ID)
+	var stored txItem
+	require.NoError(t, p.DB(ctx).First(&stored, got.ID).Error)
+	require.Equal(t, stored, got)
+}
+
+func TestTransactionValueCallbackError(t *testing.T) {
+	p := openTxDB(t)
+	ctx := t.Context()
+	wantErr := errors.New("reject insert")
+	got, err := TransactionValue(ctx, p, func(txCtx context.Context) (uint, error) {
+		item := txItem{Name: "rolled back"}
+		require.NoError(t, p.DB(txCtx).Create(&item).Error)
+		require.NotZero(t, item.ID)
+		return item.ID, wantErr
+	})
+	require.Same(t, wantErr, err)
+	require.Zero(t, got)
+	var count int64
+	require.NoError(t, p.DB(ctx).Model(&txItem{}).Count(&count).Error)
+	require.Zero(t, count)
+}
+
+func TestTransactionValueCommitError(t *testing.T) {
+	p, err := NewDB(sqlite.Open(filepath.Join(t.TempDir(), "deferred.db") + "?_foreign_keys=on"))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = p.Close() })
+	ctx := t.Context()
+	session := p.DB(ctx)
+	require.NoError(t, session.Exec(`CREATE TABLE nodes (
+		id INTEGER PRIMARY KEY,
+		parent_id INTEGER REFERENCES nodes(id) DEFERRABLE INITIALLY DEFERRED
+	)`).Error)
+
+	got, err := TransactionValue(ctx, p, func(txCtx context.Context) (int, error) {
+		require.NoError(t, p.DB(txCtx).Exec("INSERT INTO nodes (id, parent_id) VALUES (?, ?)", 1, 99).Error)
+		return 1, nil
+	})
+	require.Same(t, gorm.ErrForeignKeyViolated, err)
+	require.Zero(t, got)
+	var count int64
+	require.NoError(t, session.Table("nodes").Count(&count).Error)
+	require.Zero(t, count)
+}
+
 // DB(ctx) 在 TX 传入的 ctx 下落在事务上：fn 返回错误时，经 DB(ctx) 的写入一并回滚。
 func TestProvider_TXPropagatesThroughContext(t *testing.T) {
 	prov := openTxDB(t)
@@ -135,18 +198,75 @@ func TestProvider_TXNested(t *testing.T) {
 	}
 }
 
-// 调用方传入的 Config 不能被覆盖，只补开 TranslateError。
+// 每次打开连接都在自己的配置上开启 TranslateError。
 func TestWithTranslateError(t *testing.T) {
 	cfg := &gorm.Config{SkipDefaultTransaction: true}
-	opts := withTranslateError([]gorm.Option{cfg})
-	if len(opts) != 1 || !cfg.TranslateError || !cfg.SkipDefaultTransaction {
-		t.Fatalf("opts = %d, cfg = %+v", len(opts), cfg)
-	}
+	input := []gorm.Option{nil, cfg}
+	opts := withTranslateError(input)
+	applied := opts[1].(*gorm.Config)
+	require.NotSame(t, cfg, applied)
+	require.True(t, applied.TranslateError)
+	require.True(t, applied.SkipDefaultTransaction)
+	require.False(t, cfg.TranslateError)
+	require.Same(t, cfg, input[1])
 
 	opts = withTranslateError(nil)
 	if c, ok := opts[0].(*gorm.Config); len(opts) != 1 || !ok || !c.TranslateError {
 		t.Fatalf("opts = %v", opts)
 	}
+}
+
+func TestNewDBSharedConfigKeepsProviderWritesIsolated(t *testing.T) {
+	cfg := &gorm.Config{ClauseBuilders: map[string]clause.ClauseBuilder{}, Plugins: map[string]gorm.Plugin{}}
+	opts := []gorm.Option{nil, cfg}
+	dir := t.TempDir()
+	first, err := NewDB(sqlite.Open(filepath.Join(dir, "orders.db")), opts...)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = first.Close() })
+	second, err := NewDB(sqlite.Open(filepath.Join(dir, "billing.db")), opts...)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = second.Close() })
+
+	ctx := t.Context()
+	for _, p := range []Provider{first, second} {
+		require.NoError(t, p.DB(ctx).AutoMigrate(&txItem{}))
+	}
+	require.NoError(t, second.DB(ctx).Create(&txItem{Name: "invoice"}).Error)
+	require.NoError(t, first.DB(ctx).Create(&txItem{Name: "order"}).Error)
+	for _, item := range []struct {
+		p    Provider
+		name string
+	}{{first, "order"}, {second, "invoice"}} {
+		var names []string
+		require.NoError(t, item.p.DB(ctx).Model(&txItem{}).Pluck("name", &names).Error)
+		require.Equal(t, []string{item.name}, names)
+	}
+	require.Nil(t, opts[0], "GORM's option sort must be private to the open")
+	require.Same(t, cfg, opts[1])
+	require.Empty(t, cfg.ClauseBuilders)
+	require.Nil(t, cfg.ConnPool)
+}
+
+type configure func(*gorm.Config)
+
+func (f configure) Apply(c *gorm.Config) error {
+	f(c)
+	return nil
+}
+
+func (configure) AfterInitialize(*gorm.DB) error { return nil }
+
+func TestNewDBTranslatesErrorsWithCustomOptions(t *testing.T) {
+	var cfg *gorm.Config
+	p, err := NewDB(sqlite.Open(":memory:"), cfg, configure(func(c *gorm.Config) {
+		c.TranslateError = false
+	}))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = p.Close() })
+	q := p.DB(t.Context())
+	require.NoError(t, q.AutoMigrate(&txItem{}))
+	require.NoError(t, q.Create(&txItem{ID: 1}).Error)
+	require.ErrorIs(t, q.Create(&txItem{ID: 1}).Error, gorm.ErrDuplicatedKey)
 }
 
 // NewDB 总是开启 TranslateError：唯一键冲突统一为 gorm.ErrDuplicatedKey。
@@ -238,6 +358,15 @@ func TestProvider_Close(t *testing.T) {
 	}
 }
 
+func TestProviderCloseReportsExternallyManagedPool(t *testing.T) {
+	source := openTxDB(t)
+	raw, _ := Unwrap(source)
+	p, err := NewDB(&sqlite.Dialector{Conn: struct{ gorm.ConnPool }{raw.ConnPool}})
+	require.NoError(t, err)
+	require.ErrorIs(t, p.Close(), gorm.ErrInvalidDB)
+	require.NoError(t, source.DB(t.Context()).Exec("SELECT 1").Error)
+}
+
 func TestApply(t *testing.T) {
 	o := NewOptions(WithMaster(), Debug(), WithDeleted(), WithSelectForUpdate())
 	if !o.withMaster || !o.debug || !o.withDeleted || !o.selectForUpdate {
@@ -285,6 +414,32 @@ func TestDB_WithDeleted(t *testing.T) {
 	if visible != 0 || all != 1 {
 		t.Fatalf("visible = %d, all = %d, want 0 and 1", visible, all)
 	}
+}
+
+func TestDBOptionsPrivateToScopedTransactionCall(t *testing.T) {
+	p := openTxDB(t)
+	ctx := t.Context()
+	g := p.DB(ctx)
+	require.NoError(t, g.AutoMigrate(&softItem{}))
+	require.NoError(t, g.Create(&[]softItem{{Name: "active"}, {Name: "archived"}}).Error)
+	require.NoError(t, g.Where("name = ?", "archived").Delete(&softItem{}).Error)
+	require.NoError(t, g.Transaction(func(tx *gorm.DB) error {
+		scoped := WithTransaction(tx.Where("id > ?", 0))
+		withDeleted := p.DB(ctx, scoped, WithDeleted(), WithSelectForUpdate())
+		var rows []softItem
+		require.NoError(t, withDeleted.Find(&rows).Error)
+		require.Len(t, rows, 2)
+		require.NoError(t, withDeleted.Where("name = ?", "archived").Find(&rows).Error)
+		require.Len(t, rows, 1)
+		require.NoError(t, withDeleted.Find(&rows).Error)
+		require.Len(t, rows, 2)
+		ordinary := p.DB(ctx, scoped)
+		require.NotContains(t, ordinary.Statement.Clauses, "FOR")
+		require.NoError(t, ordinary.Find(&rows).Error)
+		require.Len(t, rows, 1)
+		require.Equal(t, "active", rows[0].Name)
+		return nil
+	}))
 }
 
 func TestDB_WithSelectForUpdate(t *testing.T) {

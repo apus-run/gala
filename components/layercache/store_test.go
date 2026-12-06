@@ -68,7 +68,7 @@ func TestLocalTTLDoesNotOutliveRemote(t *testing.T) {
 		data, err := c.encode("value", false)
 		require.NoError(t, err)
 		deadline := time.Now().Add(150 * time.Millisecond)
-		r.data[c.prefix+"key"] = RemoteEntry{Data: data, ExpiresAt: deadline}
+		r.data[c.prefix+"key"] = Entry{Data: data, ExpiresAt: deadline}
 		got, err := c.Get(ctx, "key")
 		require.NoError(t, err)
 		require.Equal(t, "value", got)
@@ -96,8 +96,8 @@ func TestExpiredRemoteNeverWritesZeroTTL(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		local := &delayedLocal{}
 		r := newRemote()
-		r.get = func(context.Context, string) (RemoteEntry, error) {
-			return RemoteEntry{Data: []byte{'L', 'C', 1, 0, '1'}, ExpiresAt: time.Now()}, nil
+		r.get = func(context.Context, string) (Entry, error) {
+			return Entry{Data: []byte{'L', 'C', 1, 0, '1'}, ExpiresAt: time.Now()}, nil
 		}
 		c := newCache[string](t, local, r)
 		_, err := c.Get(ctx, "key")
@@ -219,8 +219,8 @@ func TestCodecPayloadCannotImpersonateNegativeRecord(t *testing.T) {
 
 func TestDecodeErrorsWrappingMissNeverLoad(t *testing.T) {
 	r := newRemote()
-	r.get = func(context.Context, string) (RemoteEntry, error) {
-		return RemoteEntry{Data: []byte{'L', 'C', 1, 0, 'x'}, ExpiresAt: time.Now().Add(time.Minute)}, nil
+	r.get = func(context.Context, string) (Entry, error) {
+		return Entry{Data: []byte{'L', 'C', 1, 0, 'x'}, ExpiresAt: time.Now().Add(time.Minute)}, nil
 	}
 	c := newCache[int](t, nil, r, WithCodec(customCodec{decodeErr: ErrMiss}))
 	called := false

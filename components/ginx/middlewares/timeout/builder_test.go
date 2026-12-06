@@ -42,3 +42,22 @@ func TestBuildTimeoutAfterResponseWritten(t *testing.T) {
 		t.Fatalf("got %d %q, want 200 \"done\"", w.Code, w.Body.String())
 	}
 }
+
+func TestBuildZeroTimeoutPassesThrough(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	r.Use(NewBuilder().Build())
+	r.GET("/ok", func(c *gin.Context) {
+		if c.Request.Context().Err() != nil {
+			t.Fatalf("unexpected context error: %v", c.Request.Context().Err())
+		}
+		c.String(http.StatusOK, "ok")
+	})
+
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/ok", nil))
+
+	if w.Code != http.StatusOK || w.Body.String() != "ok" {
+		t.Fatalf("got %d %q, want 200 \"ok\"", w.Code, w.Body.String())
+	}
+}

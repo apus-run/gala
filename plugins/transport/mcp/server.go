@@ -32,6 +32,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"sync"
 	"sync/atomic"
 
 	galaserver "github.com/apus-run/gala/server"
@@ -103,6 +104,7 @@ func SSEOptions(opts ...mcpserver.SSEOption) ServerOption {
 // Server is a MCP server | Server 是一个 MCP 服务.
 type Server struct {
 	*mcpserver.MCPServer
+	mu         sync.Mutex
 	srv        *http.Server
 	sse        *mcpserver.SSEServer
 	lis        net.Listener
@@ -141,13 +143,19 @@ func (s *Server) ServeHTTP(res http.ResponseWriter, req *http.Request) {
 //
 // Endpoint 返回用于注册的真实地址，例如 http://127.0.0.1:8000.
 func (s *Server) Endpoint() (*url.URL, error) {
-	if s.endpoint != nil {
-		return s.endpoint, nil
+	s.mu.Lock()
+	ep := s.endpoint
+	s.mu.Unlock()
+	if ep != nil {
+		return ep, nil
 	}
 	if err := s.listenAndEndpoint(); err != nil {
 		return nil, err
 	}
-	return s.endpoint, nil
+	s.mu.Lock()
+	ep = s.endpoint
+	s.mu.Unlock()
+	return ep, nil
 }
 
 // Start start the MCP server | Start 启动 MCP 服务.
@@ -160,10 +168,14 @@ func (s *Server) Start(ctx context.Context) error {
 		return ctx
 	}
 
+	s.mu.Lock()
+	lis := s.lis
+	s.mu.Unlock()
+
 	s.healthy.Store(true)
 	defer s.healthy.Store(false)
 
-	if err := s.srv.Serve(s.lis); err != nil {
+	if err := s.srv.Serve(lis); err != nil {
 		if !errors.Is(err, http.ErrServerClosed) {
 			return err
 		}
@@ -174,8 +186,11 @@ func (s *Server) Start(ctx context.Context) error {
 // Stop stop the MCP server | Stop 停止 MCP 服务.
 func (s *Server) Stop(ctx context.Context) error {
 	err := s.sse.Shutdown(ctx)
-	if !s.healthy.Load() && s.lis != nil {
-		if closeErr := s.lis.Close(); err == nil && !errors.Is(closeErr, net.ErrClosed) {
+	s.mu.Lock()
+	lis := s.lis
+	s.mu.Unlock()
+	if !s.healthy.Load() && lis != nil {
+		if closeErr := lis.Close(); err == nil && !errors.Is(closeErr, net.ErrClosed) {
 			err = closeErr
 		}
 	}
@@ -188,6 +203,8 @@ func (s *Server) Health() bool {
 }
 
 func (s *Server) listenAndEndpoint() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if s.lis == nil {
 		lis, err := net.Listen("tcp", s.address)
 		if err != nil {

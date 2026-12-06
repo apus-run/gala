@@ -7,7 +7,7 @@ import (
 )
 
 // ErrInvalidCapacity 当创建 TimeDurationRingBuffer 的容量小于等于 0 时返回。
-var ErrInvalidCapacity = errors.New("环形缓冲区容量必须大于0")
+var ErrInvalidCapacity = errors.New("ringbuffer: 环形缓冲区容量必须大于0")
 
 // TimeDurationRingBuffer 是固定容量、并发安全的 time.Duration 样本窗口。
 // 它保存最近 capacity 个样本并维护总和，因此 Avg 是 O(1)。

@@ -185,7 +185,7 @@ func normalizeAddress(addr string) (string, error) {
 	}
 	u, err := url.Parse(addr)
 	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
-		return "", fmt.Errorf("consul registry: invalid address %q", addr)
+		return "", fmt.Errorf("registry/consul: invalid address %q", addr)
 	}
 	return strings.TrimRight(u.String(), "/"), nil
 }

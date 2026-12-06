@@ -11,11 +11,11 @@ import (
 
 var (
 	// ErrRecordNotFound is returned when a record is not found | ErrRecordNotFound 找不到记录时返回。
-	ErrRecordNotFound = errors.New("record not found")
+	ErrRecordNotFound = errors.New("db/repo: record not found")
 	// ErrInvalidID is returned when an invalid ID is provided | ErrInvalidID 提供了非法 ID 时返回。
-	ErrInvalidID = errors.New("invalid id")
+	ErrInvalidID = errors.New("db/repo: invalid id")
 	// ErrDuplicateRecord is returned when trying to create a duplicate record | ErrDuplicateRecord 试图创建重复记录时返回。
-	ErrDuplicateRecord = errors.New("duplicate record")
+	ErrDuplicateRecord = errors.New("db/repo: duplicate record")
 )
 
 // Repository defines the standard repository interface | Repository 定义标准仓储接口。
@@ -121,20 +121,3 @@ type PaginatedResult[T any] interface {
 //
 // 它是 page.Meta 的别名：JSON 形状与既有调用点不变，归一规则只在一处维护。
 type PaginationMeta = page.Meta
-
-// BaseRepository provides common functionality for all repositories | BaseRepository 为所有仓储提供通用功能。
-type BaseRepository[T any] interface {
-	Repository[T]
-
-	// Database-specific methods | 数据库特有方法。
-	Raw(ctx context.Context, query string, args ...any) ([]T, error)
-	Exec(ctx context.Context, query string, args ...any) error
-
-	// Hooks | 钩子。
-	BeforeCreate(ctx context.Context, data *T) error
-	AfterCreate(ctx context.Context, data *T) error
-	BeforeUpdate(ctx context.Context, id any, data *T) error
-	AfterUpdate(ctx context.Context, id any, data *T) error
-	BeforeDelete(ctx context.Context, id any) error
-	AfterDelete(ctx context.Context, id any) error
-}

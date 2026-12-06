@@ -62,3 +62,24 @@ func TestSetupStaticAssetsReturnsWalkError(t *testing.T) {
 	err := SetupStaticAssets(gin.New().Group("/"), filepath.Join(t.TempDir(), "missing"))
 	require.Error(t, err, "a missing directory must surface instead of killing the process")
 }
+
+func TestSetupStaticAssetsSkipsNestedSubdirs(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	dir := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, "assets", "js"), 0o755))
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, "vendor", "js"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "assets", "js", "app.js"), []byte("ok"), 0o644))
+
+	r := gin.New()
+	require.NoError(t, SetupStaticAssets(r.Group("/"), dir))
+
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/assets/js/app.js", nil))
+	require.Equal(t, http.StatusOK, w.Code)
+	assert.Equal(t, "ok", w.Body.String())
+
+	// Nested "js" directory must not be registered at root "/js".
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/js/app.js", nil))
+	assert.Equal(t, http.StatusNotFound, w.Code)
+}

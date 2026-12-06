@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -30,9 +31,6 @@ type Entry struct {
 	ExpiresAt time.Time
 }
 
-// RemoteEntry is an alias of Entry for remote snapshots | RemoteEntry 是远端快照的 Entry 别名.
-type RemoteEntry = Entry
-
 // Local is synchronous and concurrent-safe; one instance belongs to one Cache.
 // ecache.Cache[string, Entry] satisfies it directly. Eviction never deletes L2.
 // Local 是同步且并发安全的；一个实例只属于一个 Cache。
@@ -46,20 +44,21 @@ type Local interface {
 	Remove(string) bool
 }
 
-// Remote reads atomic value/expiry snapshots. Set returns a conservative local
+// Store reads atomic value/expiry snapshots. Set returns a conservative local
 // deadline including backend precision and request latency. A zero deadline is
 // invalid; an elapsed deadline means a successful write with no life left for L1.
 // All operations must honor context. An error can leave a write outcome unknown.
-// Remote 读取原子性的值/过期快照。Set 返回保守的本地截止时间，包含后端精度
+// Store 读取原子性的值/过期快照。Set 返回保守的本地截止时间，包含后端精度
 // 与请求延迟。零值截止时间非法；已过期的截止时间表示写入成功但 L1 已无生命期。
 // 所有操作必须遵守 context。出错时写入结果可能未知。
-type Remote interface {
-	// Get reads the remote snapshot for key | 读取 key 的远端快照.
-	Get(context.Context, string) (RemoteEntry, error)
+type Store interface {
+	// Get returns the value and deadline atomically, or ErrMiss for absent or expired keys.
+	// Get 原子读取值和截止时间，键缺失或过期时返回 ErrMiss。
+	Get(ctx context.Context, key string) (Entry, error)
 	// Set writes the value and returns the resulting local deadline | 写入值并返回最终的本地截止时间.
-	Set(context.Context, string, []byte, time.Duration) (time.Time, error)
+	Set(ctx context.Context, key string, data []byte, ttl time.Duration) (expiresAt time.Time, err error)
 	// Delete removes the key from the backend | 从后端删除 key.
-	Delete(context.Context, string) error
+	Delete(ctx context.Context, key string) error
 }
 
 // Cache type labels | 缓存类型标识.
@@ -84,36 +83,46 @@ const (
 	SetIfPresent
 )
 
-// ConditionalRemote is the optional atomic NX/XX capability. A rejected write
+// ConditionalStore is the optional atomic NX/XX capability. A rejected write
 // returns stored=false and must not alter the existing value or its TTL.
-// ConditionalRemote 是可选的原子 NX/XX 能力。被拒绝的写入返回 stored=false，
+// ConditionalStore 是可选的原子 NX/XX 能力。被拒绝的写入返回 stored=false，
 // 且不得改动现有值或其 TTL。
-type ConditionalRemote interface {
+type ConditionalStore interface {
 	// SetIf writes under the requested mode and reports whether it was stored | 按指定模式写入，并报告是否存储成功.
-	SetIf(context.Context, string, []byte, time.Duration, SetMode) (expiresAt time.Time, stored bool, err error)
+	SetIf(ctx context.Context, key string, data []byte, ttl time.Duration, mode SetMode) (expiresAt time.Time, stored bool, err error)
 }
 
-// LeaseRemote atomically acquires a missing lease or renews the same owner's
+// CompareAndSwapStore atomically compares the complete stored bytes. A nil
+// expected value matches an absent or expired key. A non-nil replacement
+// requires a positive TTL and returns a conservative expiry as in Store.Set.
+// A nil replacement with zero TTL deletes the matching key and returns a zero
+// expiry. A mismatch returns false and preserves both the value and its TTL.
+// Flexible, Touch and Pull require this capability when a remote backend is configured.
+type CompareAndSwapStore interface {
+	CompareAndSwap(ctx context.Context, key string, expected, replacement []byte, ttl time.Duration) (expiresAt time.Time, swapped bool, err error)
+}
+
+// LeaseStore atomically acquires a missing lease or renews the same owner's
 // lease. It must never replace another live owner's token. Owner IDs must be
 // unique per Cache instance. This is refresh coordination, not database fencing.
-// LeaseRemote 原子地获取缺失的租约，或为同一持有者续租。绝不能替换另一个
+// LeaseStore 原子地获取缺失的租约，或为同一持有者续租。绝不能替换另一个
 // 存活持有者的 token。Owner ID 必须在每个 Cache 实例内唯一。这是刷新协调，
 // 不是数据库栅栏。
-type LeaseRemote interface {
+type LeaseStore interface {
 	// AcquireLease acquires a missing lease or renews the owner's own lease | 获取缺失的租约，或为 owner 续租.
-	AcquireLease(context.Context, string, string, time.Duration) (expiresAt time.Time, acquired bool, err error)
+	AcquireLease(ctx context.Context, key, owner string, ttl time.Duration) (expiresAt time.Time, acquired bool, err error)
 }
 
-// BatchRemote is optional. Returned maps contain only successful snapshots or
+// BatchStore is optional. Returned maps contain only successful snapshots or
 // writes; partial successes may accompany an error. Implementations may pipeline
 // per-key commands; no cross-key transaction is implied.
-// BatchRemote 可选。返回的映射只含成功的快照或写入；部分成功可伴随错误出现。
+// BatchStore 可选。返回的映射只含成功的快照或写入；部分成功可伴随错误出现。
 // 实现可按 key 管道化命令；不隐含跨 key 事务。
-type BatchRemote interface {
-	// MGet reads multiple remote snapshots | 批量读取远端快照.
-	MGet(context.Context, []string) (map[string]RemoteEntry, error)
-	// MSet writes multiple values and returns their deadlines | 批量写入值并返回各自的截止时间.
-	MSet(context.Context, map[string][]byte, time.Duration) (map[string]time.Time, error)
+type BatchStore interface {
+	// GetMany reads multiple remote snapshots | 批量读取远端快照.
+	GetMany(ctx context.Context, keys []string) (map[string]Entry, error)
+	// SetMany writes multiple values and returns their deadlines | 批量写入值并返回各自的截止时间.
+	SetMany(ctx context.Context, values map[string][]byte, ttl time.Duration) (map[string]time.Time, error)
 }
 
 // DoFunc is the origin-load callback | DoFunc 是回源加载回调.
@@ -212,7 +221,10 @@ type OpError struct {
 }
 
 // Error implements the error interface | 实现 error 接口.
-func (e *OpError) Error() string { return fmt.Sprintf("layercache: %s %q: %v", e.Op, e.Key, e.Err) }
+func (e *OpError) Error() string {
+	detail := strings.TrimPrefix(fmt.Sprint(e.Err), "layercache: ")
+	return fmt.Sprintf("layercache: %s %q: %s", e.Op, e.Key, detail)
+}
 
 // Unwrap returns the underlying error | 返回底层错误.
 func (e *OpError) Unwrap() error { return e.Err }

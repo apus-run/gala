@@ -4,7 +4,6 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"errors"
-	"fmt"
 	"hash/fnv"
 	"os"
 )
@@ -40,7 +39,7 @@ func ReadMachineID() []byte {
 		// fall back to a random number when no machine ID can be collected
 		// 如果无法收集机器 ID，则回退到生成随机数
 		if _, randErr := rand.Reader.Read(id); randErr != nil {
-			panic(errors.Join(fmt.Errorf("id: cannot get hostname nor generate a random number"), err, randErr))
+			panic(errors.Join(errors.New("rid: cannot get hostname nor generate a random number"), err, randErr))
 		}
 	}
 	return id

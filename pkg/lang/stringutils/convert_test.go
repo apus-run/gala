@@ -1,6 +1,8 @@
 package stringutils
 
 import (
+	"fmt"
+	"math"
 	"reflect"
 	"testing"
 	"time"
@@ -47,6 +49,8 @@ func Test_ToString(t *testing.T) {
 		{name: "uint16", input: uint16(100), expected: "100"},
 		{name: "uint32", input: uint32(100), expected: "100"},
 		{name: "uint64", input: uint64(100), expected: "100"},
+		{name: "max uint", input: uint(math.MaxUint), expected: fmt.Sprint(uint(math.MaxUint))},
+		{name: "max uint64", input: uint64(math.MaxUint64), expected: "18446744073709551615"},
 		{name: "string", input: "test string", expected: "test string"},
 		{name: "[]byte", input: []byte("Hello, World!"), expected: "Hello, World!"},
 		{name: "bool", input: true, expected: "true"},

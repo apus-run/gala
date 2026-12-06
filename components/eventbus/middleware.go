@@ -139,7 +139,7 @@ type PanicError struct {
 
 // Error implements the error interface | Error 实现 error 接口。
 func (e *PanicError) Error() string {
-	return "panic in event handler: " + fmt.Sprint(e.Value)
+	return "eventbus: panic in event handler: " + fmt.Sprint(e.Value)
 }
 
 // TimeoutError represents a timeout during event handling | TimeoutError 表示事件处理期间发生的超时。
@@ -154,5 +154,5 @@ type TimeoutError struct {
 
 // Error implements the error interface | Error 实现 error 接口。
 func (e *TimeoutError) Error() string {
-	return "event handling timeout"
+	return "eventbus: event handling timeout"
 }

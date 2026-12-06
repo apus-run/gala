@@ -56,7 +56,7 @@ type Watcher struct {
 // 重载对账策略。
 func NewWatcher(ctx context.Context, client WatcherClient, channel string) (*Watcher, error) {
 	if ctx == nil || nilClient(client) || channel == "" {
-		return nil, errors.New("redis watcher: context, client and channel are required")
+		return nil, errors.New("authz/redis: watcher: context, client and channel are required")
 	}
 	sub := client.Subscribe(ctx, channel)
 	if _, err := sub.Receive(ctx); err != nil {
@@ -91,12 +91,12 @@ func NewWatcher(ctx context.Context, client WatcherClient, channel string) (*Wat
 // | SetUpdateCallback 注册收到失效提示时调用的回调.
 func (w *Watcher) SetUpdateCallback(cb func(string)) error {
 	if cb == nil {
-		return errors.New("redis watcher: nil callback")
+		return errors.New("authz/redis: watcher: nil callback")
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.closed {
-		return errors.New("redis watcher: closed")
+		return errors.New("authz/redis: watcher: closed")
 	}
 	w.callback = cb
 	return nil
@@ -112,7 +112,7 @@ func (w *Watcher) Update() error {
 	closed := w.closed
 	w.mu.RUnlock()
 	if closed {
-		return errors.New("redis watcher: closed")
+		return errors.New("authz/redis: watcher: closed")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()

@@ -44,7 +44,7 @@ func (c *Consumer) Stats(ctx context.Context) (Stats, error) {
 		}
 	}
 	if !found {
-		return Stats{}, fmt.Errorf("redisstream: consumer group %q does not exist", c.group)
+		return Stats{}, fmt.Errorf("mq/rds: consumer group %q does not exist", c.group)
 	}
 	result.Delayed, err = c.client.ZCard(ctx, DelayKey(c.topic)).Result()
 	if err != nil {

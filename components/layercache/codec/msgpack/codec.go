@@ -23,7 +23,7 @@ type Codec struct{ MaxDecodedBytes int }
 
 func (c Codec) limit() (int, error) {
 	if c.MaxDecodedBytes < 0 {
-		return 0, errors.New("msgpack: invalid decoded size limit")
+		return 0, errors.New("layercache/msgpack: invalid decoded size limit")
 	}
 	if c.MaxDecodedBytes == 0 {
 		return 16 << 20, nil
@@ -42,7 +42,7 @@ func (c Codec) Marshal(v any) ([]byte, error) {
 		return nil, err
 	}
 	if len(b) > limit {
-		return nil, errors.New("msgpack: payload exceeds decoded size limit")
+		return nil, errors.New("layercache/msgpack: payload exceeds decoded size limit")
 	}
 	if err := validate(b); err != nil {
 		return nil, err
@@ -57,7 +57,7 @@ func (c Codec) Marshal(v any) ([]byte, error) {
 func (c Codec) Unmarshal(b []byte, v any) (err error) {
 	defer func() {
 		if p := recover(); p != nil {
-			err = fmt.Errorf("msgpack: decoder panic: %v", p)
+			err = fmt.Errorf("layercache/msgpack: decoder panic: %v", p)
 		}
 	}()
 	limit, err := c.limit()
@@ -65,14 +65,14 @@ func (c Codec) Unmarshal(b []byte, v any) (err error) {
 		return err
 	}
 	if len(b) == 0 {
-		return errors.New("msgpack: empty payload")
+		return errors.New("layercache/msgpack: empty payload")
 	}
 	kind := b[len(b)-1]
 	b = b[:len(b)-1]
 	switch kind {
 	case 0:
 		if len(b) > limit {
-			return errors.New("msgpack: payload exceeds decoded size limit")
+			return errors.New("layercache/msgpack: payload exceeds decoded size limit")
 		}
 	case 1:
 		n, err := s2.DecodedLen(b)
@@ -80,14 +80,14 @@ func (c Codec) Unmarshal(b []byte, v any) (err error) {
 			return err
 		}
 		if n > limit {
-			return errors.New("msgpack: decoded payload too large")
+			return errors.New("layercache/msgpack: decoded payload too large")
 		}
 		b, err = s2.Decode(nil, b)
 		if err != nil {
 			return err
 		}
 	default:
-		return errors.New("msgpack: unknown compression")
+		return errors.New("layercache/msgpack: unknown compression")
 	}
 	starts, err := scan(b)
 	if err != nil {
@@ -270,5 +270,5 @@ func (r *extensionReader) ReadByte() (byte, error) {
 	return r.Reader.ReadByte()
 }
 
-var errFraming = errors.New("msgpack: invalid framing or nesting")
-var errExtensionBody = errors.New("msgpack: extension body cannot be decoded as a container")
+var errFraming = errors.New("layercache/msgpack: invalid framing or nesting")
+var errExtensionBody = errors.New("layercache/msgpack: extension body cannot be decoded as a container")

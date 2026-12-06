@@ -97,6 +97,8 @@ docker run -p 8080:8080 -v filedata:/data \
 | `POST /api/uploads/{id}/complete` | ✓ | 校验齐全后合并、登记（含秒传） |
 | `DELETE /api/uploads/{id}` | ✓ | 取消并清理 |
 
+两个列表都按创建时间倒序，同一时刻按记录 ID 倒序。跳到指定页使用 `page`，响应包含 `total`。连续浏览时，首个请求传 `?cursor=&page_size=20`，后续请求将响应里的 `data.next_cursor` 原样作为 `cursor`，并沿用同一列表和目录。空的 `next_cursor` 表示已经读完。翻页期间排在游标之前的新文件可在刷新后看到。每页支持 1 至 50 条，默认 20 条。
+
 ```sh
 curl -H 'X-User-ID: 1' -F "file=@photo.jpg" localhost:8080/api/files
 curl -H 'Range: bytes=0-1023' localhost:8080/api/files/<hash> -o part.bin   # 匿名可下载

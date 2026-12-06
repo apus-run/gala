@@ -14,6 +14,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/apus-run/gala/components/plugin"
 )
@@ -26,7 +27,11 @@ func run(ctx context.Context, a *App) (err error) {
 	// AfterStop runs unconditionally — even if startup fails halfway, the
 	// flush below still happens.
 	// AfterStop 无条件执行：即使启动中途失败，下面的冲刷也会发生。
-	defer func() { err = errors.Join(err, a.Life.RunAfterStop(ctx)) }()
+	defer func() {
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		err = errors.Join(err, a.Life.RunAfterStop(cleanup))
+	}()
 
 	if err := a.Life.RunBeforeStart(ctx); err != nil {
 		return err

@@ -10,7 +10,7 @@ import (
 
 // ErrTooLarge means the payload exceeds Codec.MaxBytes.
 // ErrTooLarge 表示载荷超过 Codec.MaxBytes。
-var ErrTooLarge = errors.New("sonic: payload exceeds size limit")
+var ErrTooLarge = errors.New("layercache/sonic: payload exceeds size limit")
 
 // defaultMaxBytes matches the msgpack codec's default decode limit.
 // defaultMaxBytes 与 msgpack codec 的默认解码上限一致。
@@ -28,7 +28,7 @@ type Codec struct{ MaxBytes int }
 
 func (c Codec) limit() (int, error) {
 	if c.MaxBytes < 0 {
-		return 0, errors.New("sonic: invalid size limit")
+		return 0, errors.New("layercache/sonic: invalid size limit")
 	}
 	if c.MaxBytes == 0 {
 		return defaultMaxBytes, nil

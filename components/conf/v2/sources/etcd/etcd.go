@@ -49,7 +49,7 @@ func (s *Source) Load(ctx context.Context) (map[string]any, error) {
 		return nil, err
 	}
 	if !s.valid() {
-		return nil, errors.New("invalid etcd source")
+		return nil, errors.New("conf/etcd: invalid etcd source")
 	}
 	var opts []clientv3.OpOption
 	if s.prefix {
@@ -60,25 +60,25 @@ func (s *Source) Load(ctx context.Context) (map[string]any, error) {
 		return nil, err
 	}
 	if r == nil || r.More {
-		return nil, errors.New("incomplete etcd response")
+		return nil, errors.New("conf/etcd: incomplete etcd response")
 	}
 	if len(r.Kvs) == 0 {
 		return nil, fs.ErrNotExist
 	}
 	if !s.prefix {
 		if len(r.Kvs) != 1 || r.Kvs[0] == nil || string(r.Kvs[0].Key) != s.key {
-			return nil, errors.New("invalid etcd response")
+			return nil, errors.New("conf/etcd: invalid etcd response")
 		}
 		return document.Decode(r.Kvs[0].Value, s.decode)
 	}
 	tree := map[string]any{}
 	for _, kv := range r.Kvs {
 		if kv == nil {
-			return nil, errors.New("invalid etcd response")
+			return nil, errors.New("conf/etcd: invalid etcd response")
 		}
 		path, ok := strings.CutPrefix(string(kv.Key), s.key)
 		if !ok {
-			return nil, errors.New("key outside prefix")
+			return nil, errors.New("conf/etcd: key outside prefix")
 		}
 		if err := keypath.Put(tree, path, "/", string(kv.Value)); err != nil {
 			return nil, err

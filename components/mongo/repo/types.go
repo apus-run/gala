@@ -22,13 +22,13 @@ import (
 var (
 	// ErrRecordNotFound is returned when a record is not found
 	// | ErrRecordNotFound 在记录不存在时返回。
-	ErrRecordNotFound = errors.New("record not found")
+	ErrRecordNotFound = errors.New("mongo/repo: record not found")
 	// ErrInvalidID is returned when an invalid ID is provided
 	// | ErrInvalidID 在传入非法 ID 时返回。
-	ErrInvalidID = errors.New("invalid id")
+	ErrInvalidID = errors.New("mongo/repo: invalid id")
 	// ErrDuplicateRecord is returned when trying to create a duplicate record
 	// | ErrDuplicateRecord 在创建重复记录时返回。
-	ErrDuplicateRecord = errors.New("duplicate record")
+	ErrDuplicateRecord = errors.New("mongo/repo: duplicate record")
 )
 
 // Repository defines the standard repository interface

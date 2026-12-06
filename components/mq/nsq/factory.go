@@ -14,13 +14,13 @@ import (
 var (
 	// ErrClosed is returned by operations on a closed client
 	// | ErrClosed 由已关闭客户端上的操作返回。
-	ErrClosed = errors.New("nsq: client closed")
+	ErrClosed = errors.New("mq/nsq: client closed")
 	// ErrBusy is returned when another lifecycle call is still in progress
 	// | ErrBusy 表示另一个生命周期调用正在进行。
-	ErrBusy = errors.New("nsq: lifecycle operation in progress")
+	ErrBusy = errors.New("mq/nsq: lifecycle operation in progress")
 	// ErrBackpressure is returned when too many sends are still pending
 	// | ErrBackpressure 表示未完成的发送过多。
-	ErrBackpressure = errors.New("nsq: too many pending sends")
+	ErrBackpressure = errors.New("mq/nsq: too many pending sends")
 )
 
 // Factory creates NSQ producers and consumers | Factory 创建 NSQ 生产者与消费者。
@@ -31,12 +31,12 @@ func NewFactory() mq.Factory { return &Factory{} }
 
 func validateAddresses(addrs []string) error {
 	if len(addrs) == 0 {
-		return errors.New("nsq: addr is empty")
+		return errors.New("mq/nsq: addr is empty")
 	}
 	for _, addr := range addrs {
 		host, port, err := net.SplitHostPort(addr)
 		if err != nil || host == "" || port == "" {
-			return fmt.Errorf("nsq: invalid nsqd TCP address %q", addr)
+			return fmt.Errorf("mq/nsq: invalid nsqd TCP address %q", addr)
 		}
 	}
 	return nil
@@ -51,10 +51,10 @@ func (f *Factory) NewProducer(cfg mq.ProducerConfig) (mq.Producer, error) {
 		return nil, err
 	}
 	if cfg.RetryTimes < 0 || cfg.ProduceTimeout < 0 {
-		return nil, errors.New("nsq: negative retry count or timeout")
+		return nil, errors.New("mq/nsq: negative retry count or timeout")
 	}
 	if cfg.RetryTimes != 0 || cfg.Compression != mq.CompressionNone {
-		return nil, fmt.Errorf("nsq: publish retries or compression: %w", mq.ErrUnsupported)
+		return nil, fmt.Errorf("mq/nsq: publish retries or compression: %w", mq.ErrUnsupported)
 	}
 	config := nsqclient.NewConfig()
 	if cfg.ProduceTimeout > 0 {
@@ -91,13 +91,13 @@ func consumerConfig(cfg mq.ConsumerConfig) (*nsqclient.Config, error) {
 		return nil, err
 	}
 	if !nsqclient.IsValidTopicName(cfg.Topic) || !nsqclient.IsValidChannelName(cfg.ConsumerGroup) {
-		return nil, errors.New("nsq: invalid topic or consumer group (channel)")
+		return nil, errors.New("mq/nsq: invalid topic or consumer group (channel)")
 	}
 	if cfg.Orderly || cfg.TagExpression != "" {
-		return nil, fmt.Errorf("nsq: orderly consumption or tag filtering: %w", mq.ErrUnsupported)
+		return nil, fmt.Errorf("mq/nsq: orderly consumption or tag filtering: %w", mq.ErrUnsupported)
 	}
 	if cfg.ConsumeTimeout < 0 || cfg.ConsumeGoroutineNums < 0 {
-		return nil, errors.New("nsq: negative timeout or concurrency")
+		return nil, errors.New("mq/nsq: negative timeout or concurrency")
 	}
 	config := nsqclient.NewConfig()
 	// The SDK's default MaxAttempts=5 would FIN a repeatedly failing message.

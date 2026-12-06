@@ -33,7 +33,7 @@ type Tables struct {
 // 派生索引名不超过 PostgreSQL 的 63 字节标识符限制（MySQL 为 64）。
 func For(prefix string) (Tables, error) {
 	if prefix != "" && (len(prefix) > 24 || !prefixPattern.MatchString(prefix)) {
-		return Tables{}, fmt.Errorf("table prefix %q must match [a-z_][a-z0-9_]{0,23}", prefix)
+		return Tables{}, fmt.Errorf("authn/store: table prefix %q must match [a-z_][a-z0-9_]{0,23}", prefix)
 	}
 	return Tables{
 		Sessions:    prefix + "login_sessions",

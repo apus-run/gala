@@ -8,8 +8,8 @@
 
 ## ✨ 特性
 
-- ✅ **符合 AIP-193 标准**：严格遵循 Google API 错误处理规范
-- ✅ **gRPC 集成**：自动生成 ErrorInfo 详情，支持 LocalizedMessage 和 Help
+- ✅ **符合 AIP-193 标准**：遵循 Google API 错误处理规范
+- ✅ **gRPC 集成**：自动生成与解析 `errdetails.ErrorInfo` 详情
 - ✅ **结构化错误**：清晰的 Code、Status、Message、Details 字段
 - ✅ **错误链支持**：支持 cause 和 stack 跟踪
 - ✅ **预定义错误类型**：常用 HTTP 和业务错误类型
@@ -39,8 +39,8 @@ func main() {
     err := errorsx.New(404, "USER_NOT_FOUND").
         WithMessage("User not found")
 
-    fmt.Println(err)
-    // Output: error: code = 404, status = USER_NOT_FOUND, message = User not found
+    fmt.Println(err.Error())
+    // Output: errorsx: code = 404, status = USER_NOT_FOUND, message = User not found
 
     // 创建带详情的错误
     err = errorsx.New(400, "INVALID_PARAMS").
@@ -150,7 +150,7 @@ if errorsx.Code(err) == 404 {
 }
 
 // 获取错误状态
-status := errorsx.GetStatus(err)
+status := errorsx.Status(err)
 if status == "RESOURCE_NOT_FOUND" {
     // 处理特定状态
 }
@@ -340,14 +340,15 @@ func (b *Builder) Build() gin.HandlerFunc {
 			return
 		}
 
-		if appErr.Code < 100 || appErr.Code > 599 {
-			appErr.Code = http.StatusInternalServerError
+		code := appErr.Code
+		if code < 100 || code > 599 {
+			code = http.StatusInternalServerError
 		}
 
 		log.Printf("[GIN][ERROR] %+v", appErr)
 
 		resp := gin.H{
-			"code":    appErr.Code,
+			"code":    code,
 			"status":  appErr.Status,
 			"message": appErr.Message,
 		}
@@ -355,7 +356,7 @@ func (b *Builder) Build() gin.HandlerFunc {
 			resp["details"] = appErr.Details
 		}
 
-		c.AbortWithStatusJSON(appErr.Code, resp)
+		c.AbortWithStatusJSON(code, resp)
 	}
 }
 

@@ -239,3 +239,33 @@ func (repeatingReader) Read(p []byte) (int, error) {
 	}
 	return len(p), nil
 }
+
+func TestRunCLIRunID(t *testing.T) {
+	r := NewRegistry()
+	var got Invocation
+	if err := r.Register("report", func(ctx context.Context) error {
+		got, _ = FromContext(ctx)
+		return nil
+	}); err != nil {
+		t.Fatalf("register: %v", err)
+	}
+
+	if err := r.RunCLI(context.Background(), []string{"--job", "report", "--job-run-id", "run-99"}, nil); err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if got.RunID != "run-99" {
+		t.Fatalf("runID %q, want run-99", got.RunID)
+	}
+}
+
+func TestRunCLIUnexpectedArgs(t *testing.T) {
+	r := NewRegistry()
+	if err := r.Register("report", func(context.Context) error { return nil }); err != nil {
+		t.Fatalf("register: %v", err)
+	}
+
+	err := r.RunCLI(context.Background(), []string{"--job", "report", "extra"}, nil)
+	if err == nil || !strings.Contains(err.Error(), "unexpected arguments") {
+		t.Fatalf("RunCLI() error = %v, want unexpected arguments error", err)
+	}
+}

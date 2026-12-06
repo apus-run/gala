@@ -129,7 +129,7 @@ func (jm *JwtManager[T]) ParseClaims(tokenStr string, claims jwt.Claims, opts ..
 		jwtx.WithSigningMethod(signingMethod),
 		jwtx.WithParserOptions(parserOptions...),
 	); err != nil {
-		return fmt.Errorf("failed to parse jwt token: %w", err)
+		return fmt.Errorf("token: failed to parse jwt token: %w", err)
 	}
 	return nil
 }

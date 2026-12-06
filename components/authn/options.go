@@ -56,10 +56,10 @@ func NewOptions(opts ...Option) *Options {
 // JwtAuth 不使用这些值，所以只有 NewSessionAuth 调用它。
 func (o *Options) Validate() error {
 	if o.accessTTL < time.Second || o.refreshTTL < o.accessTTL {
-		return errors.New("session TTLs must satisfy 1s <= access <= refresh")
+		return errors.New("authn: session TTLs must satisfy 1s <= access <= refresh")
 	}
 	if o.absoluteTTL != 0 && o.absoluteTTL < time.Second {
-		return errors.New("absolute session TTL must be 0 (disabled) or at least 1s")
+		return errors.New("authn: absolute session TTL must be 0 (disabled) or at least 1s")
 	}
 	return nil
 }

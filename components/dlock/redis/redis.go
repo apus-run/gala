@@ -34,6 +34,7 @@ package redis
 import (
 	"context"
 	_ "embed"
+	"errors"
 	"fmt"
 	"reflect"
 	"time"
@@ -72,7 +73,7 @@ var _ dlock.Locker = (*Lock)(nil)
 // NewLock creates a new Lock instance | NewLock 创建新的 Lock 实例。
 func NewLock(_ context.Context, client redis.Cmdable, opts ...dlock.Option) (*Lock, error) {
 	if isNilClient(client) {
-		return nil, fmt.Errorf("dlock/redis: nil redis client")
+		return nil, errors.New("dlock/redis: nil redis client")
 	}
 
 	o := dlock.ApplyOptions(opts...)

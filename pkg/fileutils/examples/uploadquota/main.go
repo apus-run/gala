@@ -19,7 +19,7 @@ import (
 
 const quota = 1 << 20 // 1 MiB per tenant, for the example
 
-var errQuota = errors.New("quota exceeded")
+var errQuota = errors.New("uploadquota: quota exceeded")
 
 func main() {
 	if err := run(); err != nil {

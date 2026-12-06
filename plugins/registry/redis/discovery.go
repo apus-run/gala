@@ -3,6 +3,7 @@ package redis
 import (
 	"context"
 	json "encoding/json/v2"
+	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -76,7 +77,7 @@ func WithPollInterval(d time.Duration) DiscoveryOption {
 // 一样是 rdb.Cmdable；其生命周期仍归调用方.
 func NewDiscovery(client rdb.Cmdable, opts ...DiscoveryOption) (*Discovery, error) {
 	if client == nil {
-		return nil, fmt.Errorf("redis discovery: nil client")
+		return nil, errors.New("registry/redis: nil client")
 	}
 	d := &Discovery{
 		client: client,
@@ -115,19 +116,26 @@ func (d *Discovery) read(ctx context.Context, serviceName string) ([]*registry.S
 	zset, data := serviceKeys(serviceName) // same layout Registry writes | 与 Registry 写入的布局一致
 	res, err := liveScript.Run(ctx, d.client, []string{zset, data}).Result()
 	if err != nil {
-		return nil, fmt.Errorf("redis discovery: list %q: %w", zset, err)
+		return nil, fmt.Errorf("registry/redis: list %q: %w", zset, err)
 	}
 	ids, _ := res.([]any)
 	if len(ids) == 0 {
 		return nil, nil
 	}
-	fields := make([]string, len(ids))
-	for i, id := range ids {
-		fields[i] = id.(string)
+	fields := make([]string, 0, len(ids))
+	for _, id := range ids {
+		s, ok := id.(string)
+		if !ok || s == "" {
+			continue
+		}
+		fields = append(fields, s)
+	}
+	if len(fields) == 0 {
+		return nil, nil
 	}
 	values, err := d.client.HMGet(ctx, data, fields...).Result()
 	if err != nil {
-		return nil, fmt.Errorf("redis discovery: read %q: %w", data, err)
+		return nil, fmt.Errorf("registry/redis: read %q: %w", data, err)
 	}
 	out := make([]*registry.ServiceInstance, 0, len(values))
 	for _, v := range values {
@@ -139,6 +147,11 @@ func (d *Discovery) read(ctx context.Context, serviceName string) ([]*registry.S
 		if err := json.Unmarshal([]byte(s), ins); err != nil {
 			// A foreign field under our key: skip it, do not fail the read.
 			// key 下混入的外部字段：跳过，不让读取失败。
+			continue
+		}
+		if ins.ID == "" || ins.Validate() != nil {
+			// Skip malformed or foreign JSON payloads that lack a valid instance identity.
+			// 跳过缺少有效实例标识的外部或异常 JSON 载荷。
 			continue
 		}
 		out = append(out, ins)

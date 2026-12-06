@@ -162,7 +162,8 @@ func (s *Schedule) Next(after time.Time) time.Time {
 		// t differs from w when w falls into a DST gap;
 		// t is not after `after` when w is the repeated pass of a fall-back hour.
 		// w 落在 DST 空档时 t 与 w 不同；w 是回拨小时的第二次经过时 t 不会晚于 after。
-		if t.Hour() == w.Hour() && t.Minute() == w.Minute() && t.After(after) {
+		if t.Year() == w.Year() && t.Month() == w.Month() && t.Day() == w.Day() &&
+			t.Hour() == w.Hour() && t.Minute() == w.Minute() && t.After(after) {
 			return t
 		}
 
@@ -197,6 +198,20 @@ func (s *Schedule) nextWall(w time.Time, limitYear int) time.Time {
 func has(set map[int]struct{}, v int) bool {
 	_, ok := set[v]
 	return ok
+}
+
+// DailyAt returns a five-field cron expression for the given time every day.
+// [Cron.Add] and [NewSchedule] validate hour (0–23) and minute (0–59).
+// DailyAt 返回每天指定时刻的五字段表达式，小时和分钟在解析或注册时校验。
+func DailyAt(hour, minute int) string {
+	return fmt.Sprintf("%d %d * * *", minute, hour)
+}
+
+// WeekdaysAt returns a five-field cron expression for the given time Monday through Friday.
+// [Cron.Add] and [NewSchedule] validate hour (0–23) and minute (0–59).
+// WeekdaysAt 返回周一至周五指定时刻的五字段表达式，小时和分钟在解析或注册时校验。
+func WeekdaysAt(hour, minute int) string {
+	return fmt.Sprintf("%d %d * * MON-FRI", minute, hour)
 }
 
 var macros = map[string]string{
@@ -282,18 +297,18 @@ func NewSchedule(cronExpr string) (*Schedule, error) {
 	if strings.HasPrefix(expr, "CRON_TZ=") || strings.HasPrefix(expr, "TZ=") {
 		end := strings.IndexFunc(expr, unicode.IsSpace)
 		if end < 0 {
-			return nil, errors.New("invalid cron expression - missing schedule after the timezone prefix")
+			return nil, errors.New("cron: invalid cron expression - missing schedule after the timezone prefix")
 		}
 
 		name := expr[strings.Index(expr, "=")+1 : end]
 		if name == "" {
-			return nil, errors.New("invalid cron expression - empty timezone name")
+			return nil, errors.New("cron: invalid cron expression - empty timezone name")
 		}
 
 		var err error
 		loc, err = time.LoadLocation(name)
 		if err != nil {
-			return nil, fmt.Errorf("invalid cron expression - unknown timezone %q: %w", name, err)
+			return nil, fmt.Errorf("cron: invalid cron expression - unknown timezone %q: %w", name, err)
 		}
 
 		expr = strings.TrimSpace(expr[end:])
@@ -305,7 +320,7 @@ func NewSchedule(cronExpr string) (*Schedule, error) {
 
 	segments := strings.Fields(expr)
 	if len(segments) != 5 {
-		return nil, errors.New("invalid cron expression - must be a valid macro or to have exactly 5 whitespace separated segments")
+		return nil, errors.New("cron: invalid cron expression - must be a valid macro or to have exactly 5 whitespace separated segments")
 	}
 
 	minutes, _, err := parseCronSegment(segments[0], minuteSpec)
@@ -363,7 +378,7 @@ func parseCronSegment(segment string, f fieldSpec) (map[int]struct{}, bool, erro
 	for _, part := range strings.Split(segment, ",") {
 		lo, hi, step, isWildcard, err := parseCronTerm(part, f)
 		if err != nil {
-			return nil, false, fmt.Errorf("invalid %s segment %q: %w", f.name, segment, err)
+			return nil, false, fmt.Errorf("cron: invalid %s segment %q: %w", f.name, segment, err)
 		}
 
 		wildcard = wildcard || isWildcard

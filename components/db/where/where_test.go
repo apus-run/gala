@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"reflect"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
@@ -393,6 +395,69 @@ func TestOptions_WithFilter(t *testing.T) {
 	}
 }
 
+func TestWithFilterIsolatesRequestOptions(t *testing.T) {
+	type tenantKey struct{}
+	RegisterTenant("tenant_id", func(ctx context.Context) string { return ctx.Value(tenantKey{}).(string) })
+	t.Cleanup(func() { RegisterTenant("", nil) })
+	template := map[any]any{"active": true}
+	option := WithFilter(template)
+	first := NewWhere(option).T(context.WithValue(t.Context(), tenantKey{}, "a"))
+	second := NewWhere(option).T(context.WithValue(t.Context(), tenantKey{}, "b"))
+	template["active"] = false
+	if first.Filters["tenant_id"] != "a" || second.Filters["tenant_id"] != "b" || first.Filters["active"] != true || len(template) != 1 {
+		t.Fatalf("first = %v, second = %v, template = %v", first.Filters, second.Filters, template)
+	}
+	for _, opts := range []*Options{NewWhere(WithFilter(nil)), {}} {
+		if opts.F("active", true).Filters["active"] != true {
+			t.Fatal("failed to add a filter to empty options")
+		}
+	}
+}
+
+func TestPaginationOptionsConcurrentReuse(t *testing.T) {
+	opts := []Option{WithLimit(0), WithOffset(-1)}
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() {
+			<-start
+			for range 16 {
+				got := NewWhere(opts...)
+				if got.Limit != defaultLimit || got.Offset != 0 {
+					t.Errorf("limit = %d, offset = %d", got.Limit, got.Offset)
+				}
+			}
+		})
+	}
+	close(start)
+	wg.Wait()
+}
+
+func TestPaginationMergesOnlyExplicitOptions(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		opts          *Options
+		offset, limit int
+	}{
+		{"filter only", F("active", true), 3, 5},
+		{"zero value options", (&Options{}).F("active", true), 3, 5},
+		{"restart", NewWhere(WithOffset(0)), 0, 5},
+		{"other offset", O(2), 2, 5},
+		{"remove limit", L(0), 3, -1},
+		{"other limit", NewWhere(WithLimit(1)), 3, 1},
+		{"first page", P(1, 2), 0, 2},
+		{"largest options", NewWhere(WithOffset(math.MaxInt64), WithLimit(math.MaxInt64)), math.MaxInt, math.MaxInt},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			q := newDryRunDB(t).Offset(3).Limit(5)
+			w := tc.opts.Where(q).Statement.Clauses["LIMIT"].Expression.(clause.Limit)
+			if w.Offset != tc.offset || w.Limit == nil || *w.Limit != tc.limit {
+				t.Fatalf("got window %+v, want offset %d and limit %d", w, tc.offset, tc.limit)
+			}
+		})
+	}
+}
+
 type testRow struct {
 	ID   uint
 	Name string
@@ -529,6 +594,26 @@ func TestTenant_PackageT(t *testing.T) {
 	}
 }
 
+func TestTenant_EmptyValueStopsQuery(t *testing.T) {
+	RegisterTenant("tenant_id", func(context.Context) string { return "" })
+	t.Cleanup(func() { RegisterTenant("", nil) })
+	for _, tt := range []struct {
+		name    string
+		options *Options
+		wantErr error
+	}{
+		{"unresolved tenant", T(t.Context()), ErrEmptyTenant},
+		{"earlier invalid filter", F("id").T(t.Context()), ErrInvalidFilter},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			res := tt.options.Where(newDryRunDB(t)).Find(&[]testRow{})
+			if !errors.Is(res.Error, tt.wantErr) || res.Statement.SQL.Len() != 0 {
+				t.Fatalf("Find error = %v, want %v without SQL, got %q", res.Error, tt.wantErr, res.Statement.SQL.String())
+			}
+		})
+	}
+}
+
 // 奇数个参数：不 panic、不添加任何过滤条件，错误在执行时返回，查询不会执行。
 func TestOptions_F_OddArgsReturnsError(t *testing.T) {
 	for _, kvs := range [][]any{{"k"}, {"a", 1, "b"}} {
@@ -568,6 +653,19 @@ func TestOptions_F_ErrorIsSticky(t *testing.T) {
 	}
 }
 
+func TestOptions_F_InvalidKeyRejectsWholeCall(t *testing.T) {
+	for _, key := range []any{[]string{"name"}, struct{ Column any }{[]string{"name"}}, nil, 123, ""} {
+		o := F("active", true).F("id", 1, key, "bob")
+		if !reflect.DeepEqual(o.Filters, map[any]any{"active": true}) {
+			t.Fatalf("partially applied filters for key %T: %v", key, o.Filters)
+		}
+		res := o.Where(newDryRunDB(t)).Find(&[]testRow{})
+		if !errors.Is(res.Error, ErrInvalidFilter) || res.Statement.SQL.Len() != 0 {
+			t.Fatalf("key %T: error = %v, SQL = %q", key, res.Error, res.Statement.SQL.String())
+		}
+	}
+}
+
 func didNotPanic(fn func()) (ok bool) {
 	defer func() { ok = recover() == nil }()
 	fn()
@@ -603,4 +701,34 @@ func TestTenant_ConcurrentRegisterAndRead(t *testing.T) {
 		}()
 	}
 	wg.Wait()
+}
+
+func TestTenantRegistrationWhileResolving(t *testing.T) {
+	t.Cleanup(func() { RegisterTenant("", nil) })
+	started, release := make(chan struct{}), make(chan struct{})
+	RegisterTenant("old_id", func(context.Context) string {
+		close(started)
+		<-release
+		return "old"
+	})
+	resolved := make(chan *Options, 1)
+	go func() { resolved <- T(t.Context()) }()
+	<-started
+	registered := make(chan struct{})
+	go func() {
+		RegisterTenant("new_id", func(context.Context) string { return "new" })
+		close(registered)
+	}()
+	select {
+	case <-registered:
+	case <-time.After(2 * time.Second):
+		t.Error("registration waited for an in-flight tenant resolver")
+	}
+	close(release)
+	old := <-resolved
+	<-registered
+	if !reflect.DeepEqual(old.Filters, map[any]any{"old_id": "old"}) ||
+		!reflect.DeepEqual(T(t.Context()).Filters, map[any]any{"new_id": "new"}) {
+		t.Fatal("tenant key and resolver must come from the same registration")
+	}
 }

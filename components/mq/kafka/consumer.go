@@ -5,11 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"runtime/debug"
 	"sync"
 	"time"
 
 	"github.com/apus-run/gala/components/mq"
-	"github.com/apus-run/gala/pkg/lang/safego"
 	"github.com/twmb/franz-go/pkg/kgo"
 )
 
@@ -66,7 +66,7 @@ func (c *Consumer) Start() error {
 		return nil
 	}
 	if c.handler == nil {
-		return errors.New("kafka: handler not set")
+		return errors.New("mq/kafka: handler not set")
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	c.cancel, c.done = cancel, make(chan struct{})
@@ -190,7 +190,13 @@ func (c *Consumer) skip(ctx context.Context, record *kgo.Record, cause error) bo
 func (c *Consumer) process(ctx context.Context, handler mq.ConsumerHandler, record *kgo.Record) (err error) {
 	ctx, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
-	defer safego.Recover(ctx, &err)
+	// skip persists this diagnostic in dlq-error. Keep its wire spelling stable.
+	defer func() {
+		if v := recover(); v != nil {
+			err = fmt.Errorf("panic occurred, reason=%v", v)
+			slog.ErrorContext(ctx, "kafka handler panicked", "error", err, "stacktrace", string(debug.Stack()))
+		}
+	}()
 	if err := ctx.Err(); err != nil {
 		return err
 	}

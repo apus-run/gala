@@ -91,6 +91,97 @@ func TestScan(t *testing.T) {
 	}
 }
 
+func TestScanSeqDepthFirstAndScanGlobalOrder(t *testing.T) {
+	root := t.TempDir()
+	put(t, root, "a.part", "")
+	put(t, root, "a/z.part", "")
+	put(t, root, "a/b.part", "")
+	t.Chdir(root)
+	opt := ScanOptions{Recursive: true}
+
+	var paths []string
+	for path, err := range ScanSeq(".", opt) {
+		if err != nil {
+			t.Fatal(err)
+		}
+		paths = append(paths, path)
+	}
+	if got, want := rel(t, root, paths), []string{"a", "a/b.part", "a/z.part", "a.part"}; !slices.Equal(got, want) {
+		t.Fatalf("ScanSeq = %q, want %q", got, want)
+	}
+
+	paths, err := Scan(".", opt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := rel(t, root, paths), []string{"a", "a.part", "a/b.part", "a/z.part"}; !slices.Equal(got, want) {
+		t.Fatalf("Scan = %q, want %q", got, want)
+	}
+}
+
+func TestScanSeqBreakStopsFilter(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	early := put(t, root, "a.part", "")
+	late := put(t, root, "z/late.part", "")
+	calls := make(map[string]int)
+	opt := ScanOptions{
+		Recursive: true,
+		FilesOnly: true,
+		Patterns:  []string{"*.part"},
+		Filter: func(path string, _ fs.DirEntry) bool {
+			calls[path]++
+			return true
+		},
+	}
+
+	var first string
+	for path, err := range ScanSeq(root, opt) {
+		if err != nil {
+			t.Fatal(err)
+		}
+		first = path
+		break
+	}
+	if first != early || calls[early] != 1 || calls[late] != 0 {
+		t.Fatalf("first = %q, Filter calls = %v, want only %q once", first, calls, early)
+	}
+}
+
+func TestScanSeqStopsAtFirstTraversalError(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	dir := filepath.Join(root, "a")
+	if err := os.Mkdir(dir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	put(t, root, "z.part", "")
+
+	calls := 0
+	for path, err := range ScanSeq(root, ScanOptions{Recursive: true}) {
+		calls++
+		switch calls {
+		case 1:
+			if path != dir || err != nil {
+				t.Fatalf("first entry = (%q, %v), want (%q, nil)", path, err, dir)
+			}
+			// Remove the directory before the iterator descends into it.
+			if err := os.Remove(dir); err != nil {
+				t.Fatal(err)
+			}
+		case 2:
+			if path != "" || !errors.Is(err, fs.ErrNotExist) {
+				t.Fatalf("second entry = (%q, %v), want an empty path and ErrNotExist", path, err)
+			}
+		default:
+			t.Fatalf("unexpected entry after the error: (%q, %v)", path, err)
+		}
+	}
+	if calls != 2 {
+		t.Fatalf("yielded %d times, want one directory and one error", calls)
+	}
+}
+
 func TestScanFilter(t *testing.T) {
 	t.Parallel()
 	root := tree(t)

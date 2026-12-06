@@ -25,6 +25,8 @@ import (
 	"log/slog"
 	"net"
 	"net/url"
+	"sync"
+	"time"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
@@ -43,6 +45,7 @@ var _ server.Endpointer = (*Server)(nil)
 type Server struct {
 	*grpc.Server
 
+	mu   sync.Mutex
 	opts *ServerOptions
 }
 
@@ -81,11 +84,14 @@ func (s *Server) Start(ctx context.Context) error {
 	if err := s.listenAndEndpoint(); err != nil {
 		return err
 	}
+	s.mu.Lock()
 	s.opts.baseCtx = ctx
+	lis := s.opts.lis
+	s.mu.Unlock()
 
 	slog.Info("[gRPC] server listen on", "address", s.opts.addr)
 
-	return s.Serve(s.opts.lis)
+	return s.Serve(lis)
 }
 
 // Stop stops the gRPC server: graceful first, forced close as the fallback | Stop 停止 gRPC 服务：先优雅停止，超时则强制关闭.
@@ -102,15 +108,18 @@ func (s *Server) Stop(ctx context.Context) error {
 
 // Health reports whether the listener accepts connections | Health 报告监听器是否可接受连接.
 func (s *Server) Health() bool {
-	if s.opts.lis == nil {
+	s.mu.Lock()
+	lis := s.opts.lis
+	s.mu.Unlock()
+	if lis == nil {
 		return false
 	}
-	conn, err := s.opts.lis.Accept()
+	addr := lis.Addr()
+	conn, err := net.DialTimeout(addr.Network(), addr.String(), time.Second)
 	if err != nil {
 		return false
 	}
-	e := conn.Close()
-	return e == nil
+	return conn.Close() == nil
 }
 
 // Endpoint return a real address to registry endpoint.
@@ -123,12 +132,17 @@ func (s *Server) Health() bool {
 //	grpc://127.0.0.1:9000?isSecure=false
 func (s *Server) Endpoint() (*url.URL, error) {
 	if err := s.listenAndEndpoint(); err != nil {
-		return nil, s.opts.err
+		return nil, err
 	}
-	return s.opts.endpoint, nil
+	s.mu.Lock()
+	ep := s.opts.endpoint
+	s.mu.Unlock()
+	return ep, nil
 }
 
 func (s *Server) listenAndEndpoint() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if s.opts.lis == nil {
 		lis, err := net.Listen(s.opts.network, s.opts.addr)
 		if err != nil {

@@ -81,8 +81,8 @@ func (ctx *Context) JSON(httpStatus int, resp Result) {
 }
 
 // JSONOK returns JSON response with successful business code and data
-// e.x. {"code": 200, "msg":"成功", "data":<data>}
-// JSONOK 返回业务成功码与数据的 JSON 响应，例如 {"code": 200, "msg":"成功", "data":<data>}。
+// e.x. {"code": 0, "msg":"成功", "data":<data>}
+// JSONOK 返回业务成功码与数据的 JSON 响应，例如 {"code": 0, "msg":"成功", "data":<data>}。
 func (ctx *Context) JSONOK(msg string, data any) {
 	j := new(Result)
 	j.Code = CodeOK
@@ -152,7 +152,7 @@ func (ctx *Context) GetClientLocale() string {
 // GetClientTimezoneOffset returns the client timezone offset
 // GetClientTimezoneOffset 返回客户端时区偏移。
 func (ctx *Context) GetClientTimezoneOffset() (int16, error) {
-	offset, err := strconv.Atoi(ctx.GetHeader(ClientTimezoneOffsetHeaderName))
+	offset, err := strconv.ParseInt(ctx.GetHeader(ClientTimezoneOffsetHeaderName), 10, 16)
 	if err != nil {
 		return 0, err
 	}

@@ -12,7 +12,9 @@ func Must[T any](val T, err error) T {
 }
 
 // MustRuntime is a runtime version of errorsx.Must().
-// MustRuntime 是 errorsx.Must() 的运行时版本。
+//
+// Deprecated: use the generic Must function instead.
+// Deprecated: 请改用泛型版本的 Must。
 func MustRuntime(val any, err error) any {
 	if err != nil {
 		panic(err)

@@ -2057,6 +2057,7 @@ func TestDistributedShutdownRetriesFailedRelease(t *testing.T) {
 		return backend.ownerOf(fakeJobID) == "A"
 	})
 
+<<<<<<< HEAD
 	if err := c.Shutdown(context.Background()); !errors.Is(err, errFakeUnlock) {
 		t.Fatalf("Shutdown() error = %v, want %v", err, errFakeUnlock)
 	}
@@ -2132,5 +2133,270 @@ func TestDistributedShutdownSharesReleaseError(t *testing.T) {
 	}
 	if _, _, unlocks := backend.counts(); unlocks != 1 {
 		t.Errorf("Unlock called %d times, want 1 shared release", unlocks)
+||||||| parent of f632535 (feat: update error messages in registry plugins to include module prefixes)
+	err := c.Shutdown(context.Background())
+	if err == nil {
+		t.Fatalf("Shutdown() error = nil, want the failed release error (failUnlocks=%d owner=%q)", locker.failUnlocks.Load(), backend.ownerOf(fakeJobID))
+=======
+	if err := c.Shutdown(context.Background()); !errors.Is(err, errFakeUnlock) {
+		t.Fatalf("Shutdown() error = %v, want %v", err, errFakeUnlock)
+	}
+	if owner := backend.ownerOf(fakeJobID); owner != "A" {
+		t.Fatalf("failed Shutdown changed the lease owner to %q, want A", owner)
+	}
+	locker.failUnlock.Store(false)
+	if err := c.Shutdown(context.Background()); err != nil {
+		t.Fatalf("Shutdown() retry error = %v", err)
+	}
+	if owner := backend.ownerOf(fakeJobID); owner != "" {
+		t.Fatalf("Shutdown retry did not release the lease: owner %q", owner)
+	}
+}
+
+// shutdownWaitContext signals when a caller reaches the wait on its selected cycle.
+type shutdownWaitContext struct {
+	context.Context
+	waiting chan struct{}
+}
+
+func (c shutdownWaitContext) Done() <-chan struct{} {
+	select {
+	case c.waiting <- struct{}{}:
+	default:
+	}
+	return c.Context.Done()
+}
+
+func TestDistributedShutdownSharesReleaseError(t *testing.T) {
+	t.Parallel()
+
+	backend := newFakeBackend()
+	locker := newFakeLocker(backend, "A", fakeJobID)
+	unlock := make(chan struct{})
+	allowUnlock := sync.OnceFunc(func() { close(unlock) })
+	t.Cleanup(allowUnlock)
+	locker.unlockRelease = unlock
+	locker.blockUnlock.Store(true)
+	locker.failUnlock.Store(true)
+
+	c := New(WithLockerProvider(fixedProvider(locker), WithLockAcquireTimeout(5*time.Second)))
+	c.MustAdd(fakeJobID, "* * * * *", func() {})
+	c.runDue(time.Date(2026, 6, 1, 10, 0, 0, 0, time.UTC))
+	waitInflight(t, c)
+	if owner := backend.ownerOf(fakeJobID); owner != "A" {
+		t.Fatalf("lease owner before Shutdown = %q, want A", owner)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	results := make(chan error, 2)
+	for range 2 {
+		waiter := shutdownWaitContext{Context: ctx, waiting: make(chan struct{}, 1)}
+		go func() { results <- c.Shutdown(waiter) }()
+		select {
+		case <-waiter.waiting:
+		case <-ctx.Done():
+			t.Fatal("Shutdown did not reach the shared wait")
+		}
+	}
+
+	allowUnlock()
+	for range 2 {
+		select {
+		case err := <-results:
+			if !errors.Is(err, errFakeUnlock) {
+				t.Errorf("Shutdown() error = %v, want %v", err, errFakeUnlock)
+			}
+		case <-ctx.Done():
+			t.Fatal("Shutdown did not return after Unlock")
+		}
+	}
+	if _, _, unlocks := backend.counts(); unlocks != 1 {
+		t.Errorf("Unlock called %d times, want 1 shared release", unlocks)
+	}
+}
+
+type panicLocker struct {
+	panicRefresh bool
+	panicUnlock  bool
+}
+
+func (l *panicLocker) Lock(context.Context) error { return nil }
+func (l *panicLocker) Refresh(context.Context) error {
+	if l.panicRefresh {
+		panic("refresh boom")
+	}
+	return nil
+}
+func (l *panicLocker) Unlock(context.Context) error {
+	if l.panicUnlock {
+		panic("unlock boom")
+	}
+	return nil
+}
+
+func TestDistributedRefresherPanicIsRecovered(t *testing.T) {
+	t.Parallel()
+
+	lost := make(chan error, 1)
+	c := New(WithLockerProvider(
+		func(context.Context, string) (taskcontract.Locker, error) {
+			return &panicLocker{panicRefresh: true}, nil
+		},
+		WithLockRefreshInterval(5*time.Millisecond),
+		WithLockEventHandler(func(_ string, ev LockEvent, err error) {
+			if ev == LockLost {
+				select {
+				case lost <- err:
+				default:
+				}
+			}
+		}),
+	))
+
+	c.MustAdd("j", "* * * * *", func() {})
+	c.runDue(time.Date(2026, 6, 1, 10, 0, 0, 0, time.UTC))
+
+	select {
+	case err := <-lost:
+		if err == nil || err.Error() != "cron: locker panic: refresh boom" {
+			t.Fatalf("LockLost error = %v, want panic error", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("LockLost event was not emitted after Refresh panic")
+	}
+
+	if err := c.Shutdown(context.Background()); err != nil {
+		t.Fatalf("Shutdown() = %v, want nil", err)
+	}
+}
+
+func TestDistributedReleasePanicIsRecovered(t *testing.T) {
+	t.Parallel()
+
+	relFailed := make(chan error, 1)
+	c := New(WithLockerProvider(
+		func(context.Context, string) (taskcontract.Locker, error) {
+			return &panicLocker{panicUnlock: true}, nil
+		},
+		WithLockRefreshInterval(time.Hour),
+		WithLockEventHandler(func(_ string, ev LockEvent, err error) {
+			if ev == LockReleaseFailed {
+				select {
+				case relFailed <- err:
+				default:
+				}
+			}
+		}),
+	))
+
+	ran := make(chan struct{}, 1)
+	c.MustAdd("j", "* * * * *", func() { ran <- struct{}{} })
+	c.runDue(time.Date(2026, 6, 1, 10, 0, 0, 0, time.UTC))
+	select {
+	case <-ran:
+	case <-time.After(2 * time.Second):
+		t.Fatal("job did not run")
+	}
+
+	err := c.Shutdown(context.Background())
+	if err == nil {
+		t.Fatal("Shutdown() = nil, want unlock panic error")
+	}
+	select {
+	case evErr := <-relFailed:
+		if evErr == nil || evErr.Error() != "cron: locker panic: unlock boom" {
+			t.Fatalf("LockReleaseFailed error = %v, want panic error", evErr)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("LockReleaseFailed event was not emitted after Unlock panic")
+	}
+}
+
+type slowLockOnceLocker struct {
+	lockEntered chan struct{}
+	allowLock   chan struct{}
+	unlockDelay time.Duration
+	unlocks     atomic.Int32
+	firstLock   atomic.Bool
+}
+
+func (l *slowLockOnceLocker) Lock(ctx context.Context) error {
+	if l.firstLock.CompareAndSwap(false, true) {
+		close(l.lockEntered)
+		select {
+		case <-l.allowLock:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return nil
+}
+
+func (l *slowLockOnceLocker) Refresh(context.Context) error { return nil }
+func (l *slowLockOnceLocker) Unlock(ctx context.Context) error {
+	if l.unlocks.Add(1) == 1 && l.unlockDelay > 0 {
+		select {
+		case <-time.After(l.unlockDelay):
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return nil
+}
+
+// TestDistributedRemoveTombstoneSettledAfterSlowAcquire verifies that when
+// ensureLeader holds opMu longer than acquireTimeout (causing Remove's
+// background releaseRemoved to time out waiting for opMu), ensureLeader
+// settles the tombstone once its fenced Unlock succeeds so a re-added job is
+// not permanently skipped.
+func TestDistributedRemoveTombstoneSettledAfterSlowAcquire(t *testing.T) {
+	t.Parallel()
+
+	const acquireTimeout = 50 * time.Millisecond
+	locker := &slowLockOnceLocker{
+		lockEntered: make(chan struct{}),
+		allowLock:   make(chan struct{}),
+		unlockDelay: acquireTimeout * 6 / 10,
+	}
+
+	c := New(WithLockerProvider(
+		func(context.Context, string) (taskcontract.Locker, error) {
+			return locker, nil
+		},
+		WithLockAcquireTimeout(acquireTimeout),
+		WithLockRefreshInterval(time.Hour),
+	))
+
+	base := time.Date(2026, 6, 1, 10, 0, 0, 0, time.UTC)
+	c.MustAdd("j", "* * * * *", func() {})
+	c.runDue(base)
+
+	<-locker.lockEntered
+	// Remove while Lock holds opMu; releaseRemoved starts its 1x timeout.
+	c.Remove("j")
+	// Lock takes 0.6x timeout + fenced Unlock takes 0.6x timeout = 1.2x total:
+	// neither times out individually, but opMu is held > 1x acquireTimeout so
+	// releaseRemoved times out waiting for opMu.
+	time.Sleep(acquireTimeout * 6 / 10)
+	close(locker.allowLock)
+
+	// Wait for the first fire goroutine to finish its fenced Unlock and settle.
+	c.inflight.Wait()
+
+	// Re-add the job: the tombstone must be settled, so the next due fire runs.
+	ran := make(chan struct{}, 1)
+	c.MustAdd("j", "* * * * *", func() { ran <- struct{}{} })
+	c.runDue(base.Add(time.Minute))
+
+	select {
+	case <-ran:
+	case <-time.After(2 * time.Second):
+		t.Fatal("re-added job was permanently skipped by an unsettled tombstone")
+	}
+
+	if err := c.Shutdown(context.Background()); err != nil {
+		t.Fatalf("Shutdown() = %v, want nil", err)
+>>>>>>> f632535 (feat: update error messages in registry plugins to include module prefixes)
 	}
 }

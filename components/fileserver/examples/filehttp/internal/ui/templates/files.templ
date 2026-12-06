@@ -60,11 +60,11 @@ templ appBody(cfg AppConfig) {
 				<div class="stats">
 					<div class="stat">
 						<div class="ico" style="background: #eef2ff">🗂️</div>
-						<div><div class="num" id="stat-count">—</div><div class="lbl">当前文件夹文件</div></div>
+						<div><div class="num" id="stat-count">—</div><div class="lbl">已加载的文件</div></div>
 					</div>
 					<div class="stat">
 						<div class="ico" style="background: #e8f8f1">💾</div>
-						<div><div class="num" id="stat-size">—</div><div class="lbl">当前文件夹占用（去重后）</div></div>
+						<div><div class="num" id="stat-size">—</div><div class="lbl">已加载文件大小</div></div>
 					</div>
 					<div class="stat">
 						<div class="ico" style="background: #fff4e5">⚡</div>
@@ -129,8 +129,9 @@ templ appBody(cfg AppConfig) {
 					</table>
 					<div class="empty" id="empty" hidden>
 						<div class="big">🗂️</div>
-						当前文件夹还没有文件，拖一个上来试试
+						暂无匹配的文件
 					</div>
+					<button type="button" id="load-more" hidden>加载更多</button>
 				</section>
 			</div>
 		</div>

@@ -68,17 +68,20 @@ func (b *Builder) SetLevel(level int) *Builder {
 
 type gzipWriter struct {
 	gin.ResponseWriter
-	writer *gzip.Writer
+	writer    *gzip.Writer
+	wroteBody bool
 }
 
 // WriteString writes through the gzip writer | WriteString 经 gzip writer 写出.
 func (g *gzipWriter) WriteString(s string) (int, error) {
+	g.wroteBody = true
 	g.Header().Del("Content-Length")
 	return g.writer.Write([]byte(s))
 }
 
 // Write writes through the gzip writer | Write 经 gzip writer 写出.
 func (g *gzipWriter) Write(data []byte) (int, error) {
+	g.wroteBody = true
 	g.Header().Del("Content-Length")
 	return g.writer.Write(data)
 }
@@ -99,6 +102,13 @@ func newGzipHandler(level int, options ...GzipOption) *gzipHandler {
 	// directly would let multiple Build calls overwrite each other.
 	// 复制一份：setter 会就地修改，直接用全局 DefaultOptions 会让多个 Build 互相覆盖
 	opts := *DefaultOptions
+	if opts.ExcludedExtensions != nil {
+		copied := make(ExcludedExtensions, len(opts.ExcludedExtensions))
+		for k, v := range opts.ExcludedExtensions {
+			copied[k] = v
+		}
+		opts.ExcludedExtensions = copied
+	}
 	handler := &gzipHandler{
 		GzipOptions: &opts,
 		gzPool: sync.Pool{
@@ -121,9 +131,13 @@ func newGzipHandler(level int, options ...GzipOption) *gzipHandler {
 func (g *gzipHandler) Handle(c *gin.Context) {
 	if fn := g.DecompressFn; fn != nil && c.Request.Header.Get("Content-Encoding") == "gzip" {
 		fn(c)
+		if c.IsAborted() {
+			return
+		}
 	}
 
 	if !g.shouldCompress(c.Request) {
+		c.Next()
 		return
 	}
 
@@ -132,11 +146,17 @@ func (g *gzipHandler) Handle(c *gin.Context) {
 	defer gz.Reset(io.Discard)
 	gz.Reset(c.Writer)
 
+	origWriter := c.Writer
+	gw := &gzipWriter{ResponseWriter: origWriter, writer: gz}
 	c.Header("Content-Encoding", "gzip")
 	c.Header("Vary", "Accept-Encoding")
-	c.Writer = &gzipWriter{c.Writer, gz}
+	c.Writer = gw
 	defer func() {
-		gz.Close()
+		if !gw.wroteBody {
+			origWriter.Header().Del("Content-Encoding")
+			return
+		}
+		_ = gz.Close()
 		c.Header("Content-Length", fmt.Sprint(c.Writer.Size()))
 	}()
 	c.Next()
@@ -290,6 +310,30 @@ func (e ExcludedPathesRegexs) Contains(requestURI string) bool {
 	return false
 }
 
+// DefaultMaxDecompressBytes caps the decompressed request body read by
+// DefaultDecompressHandle (32 MiB) to mitigate gzip bombs.
+// DefaultMaxDecompressBytes 限制 DefaultDecompressHandle 解压后的最大字节数（32 MiB），防范解压放大攻击。
+const DefaultMaxDecompressBytes int64 = 32 << 20
+
+type decompressReadCloser struct {
+	reader io.Reader
+	gz     *gzip.Reader
+	body   io.Closer
+}
+
+func (d *decompressReadCloser) Read(p []byte) (int, error) {
+	return d.reader.Read(p)
+}
+
+func (d *decompressReadCloser) Close() error {
+	gzErr := d.gz.Close()
+	bodyErr := d.body.Close()
+	if gzErr != nil {
+		return gzErr
+	}
+	return bodyErr
+}
+
 // DefaultDecompressHandle gunzips the request body and clears the encoding
 // headers, aborting with 400 on bad input | DefaultDecompressHandle 解压请求体
 // 并清除编码相关头，输入非法时以 400 中止。
@@ -297,12 +341,17 @@ func DefaultDecompressHandle(c *gin.Context) {
 	if c.Request.Body == nil {
 		return
 	}
-	r, err := gzip.NewReader(c.Request.Body)
+	origBody := c.Request.Body
+	r, err := gzip.NewReader(origBody)
 	if err != nil {
 		_ = c.AbortWithError(http.StatusBadRequest, err)
 		return
 	}
 	c.Request.Header.Del("Content-Encoding")
 	c.Request.Header.Del("Content-Length")
-	c.Request.Body = r
+	c.Request.Body = &decompressReadCloser{
+		reader: http.MaxBytesReader(c.Writer, r, DefaultMaxDecompressBytes),
+		gz:     r,
+		body:   origBody,
+	}
 }

@@ -2,14 +2,15 @@ package fileutils
 
 import (
 	"io/fs"
+	"iter"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 )
 
-// ScanOptions controls Scan. The zero value lists every direct child.
-// ScanOptions 控制 Scan 的行为。零值列出所有直接子项。
+// ScanOptions controls [Scan] and [ScanSeq]. The zero value lists every direct child.
+// ScanOptions 控制 Scan 和 ScanSeq 的行为。零值列出所有直接子项。
 type ScanOptions struct {
 	// Patterns are base-name globs in filepath.Match syntax, for example
 	// "*.go". An entry is kept if it matches any of them; empty keeps all.
@@ -40,7 +41,7 @@ func (o *ScanOptions) accept(path string, d fs.DirEntry) bool {
 		return false
 	}
 	if len(o.Patterns) > 0 && !slices.ContainsFunc(o.Patterns, func(p string) bool {
-		ok, _ := filepath.Match(p, d.Name()) // patterns are validated by Scan | 模式已由 Scan 校验
+		ok, _ := filepath.Match(p, d.Name()) // patterns are validated before walking | 遍历前已校验模式
 		return ok
 	}) {
 		return false
@@ -54,45 +55,59 @@ func (o *ScanOptions) accept(path string, d fs.DirEntry) bool {
 // Scan 按字典序列出 root 下的条目（绝对路径），root 本身不在结果里。
 // 遇到的第一个错误——如目录不可读或模式非法——会中止扫描。
 func Scan(root string, opt ...ScanOptions) ([]string, error) {
+	var list []string
+	for path, err := range ScanSeq(root, opt...) {
+		if err != nil {
+			return nil, err
+		}
+		list = append(list, path)
+	}
+	slices.Sort(list)
+	return list, nil
+}
+
+// ScanSeq yields matching entries below root as absolute paths, depth-first
+// and in name order within each directory. Breaking stops the walk. The first
+// error is yielded once with an empty path and ends the iteration.
+// ScanSeq 按目录内名称顺序深度优先地返回匹配条目的绝对路径。提前退出循环即停止遍历。
+// 遇到首个错误时，以空路径交付该错误一次并结束迭代。
+func ScanSeq(root string, opt ...ScanOptions) iter.Seq2[string, error] {
 	var o ScanOptions
 	if len(opt) > 0 {
 		o = opt[0]
 	}
-	for _, p := range o.Patterns {
-		if _, err := filepath.Match(p, ""); err != nil {
-			return nil, err
+	return func(yield func(string, error) bool) {
+		for _, pattern := range o.Patterns {
+			if _, err := filepath.Match(pattern, ""); err != nil {
+				yield("", err)
+				return
+			}
 		}
-	}
-	root, err := filepath.Abs(root)
-	if err != nil {
-		return nil, err
-	}
-
-	var list []string
-	var walk func(dir string) error
-	walk = func(dir string) error {
-		entries, err := os.ReadDir(dir)
+		absRoot, err := filepath.Abs(root)
 		if err != nil {
-			return err
+			yield("", err)
+			return
 		}
-		for _, e := range entries {
-			p := filepath.Join(dir, e.Name())
-			if o.accept(p, e) {
-				list = append(list, p)
-			}
-			if o.Recursive && e.IsDir() {
-				if err := walk(p); err != nil {
-					return err
-				}
-			}
+		o.walk(absRoot, yield)
+	}
+}
+
+func (o *ScanOptions) walk(dir string, yield func(string, error) bool) bool {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		yield("", err)
+		return false
+	}
+	for _, entry := range entries {
+		path := filepath.Join(dir, entry.Name())
+		if o.accept(path, entry) && !yield(path, nil) {
+			return false
 		}
-		return nil
+		if o.Recursive && entry.IsDir() && !o.walk(path, yield) {
+			return false
+		}
 	}
-	if err := walk(root); err != nil {
-		return nil, err
-	}
-	slices.Sort(list)
-	return list, nil
+	return true
 }
 
 // SortFiles sorts paths in place: directories first, then files, each group in

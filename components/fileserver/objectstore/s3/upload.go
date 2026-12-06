@@ -229,7 +229,7 @@ func (u *uploadRun) begin() error {
 	}
 	id := aws.ToString(out.UploadId)
 	if id == "" {
-		return errors.New("s3: CreateMultipartUpload returned no upload ID")
+		return errors.New("fileserver/s3: CreateMultipartUpload returned no upload ID")
 	}
 	u.uploadID = id
 	return nil
@@ -400,7 +400,7 @@ func (s *Store) uploadPart(ctx context.Context, objKey, uploadID string, partNum
 	}
 	etag := aws.ToString(out.ETag)
 	if etag == "" {
-		return "", "", errors.New("s3: UploadPart returned no ETag")
+		return "", "", errors.New("fileserver/s3: UploadPart returned no ETag")
 	}
 	got := aws.ToString(out.ChecksumSHA256)
 	if got != "" && got != sum {

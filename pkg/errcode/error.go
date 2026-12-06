@@ -12,14 +12,14 @@ import (
 
 // AppError 用 HTTP 状态码和稳定的 Reason 标识业务错误。消息和元数据可以公开，底层原因供日志和错误链检查使用。
 //
-// 预定义错误可跨请求共享。WithMessage、KV 和 Wrap 均返回副本，Metadata 返回可独立修改的 map。
+// 预定义错误可跨请求共享。WithMessage、KV、WithMetadata 和 Wrap 均返回副本，Metadata 返回可独立修改的 map。
 // 调用方应避免覆写共享实例或重新赋值预定义变量。底层原因的并发安全由其实现负责。
 //
-// 成功时返回 nil。AppError 的零值按内部服务错误（HTTP 500）响应。
+// 成功时返回 nil。AppError 的零值状态码回退为 HTTP 500，但 Reason 和 Detail 为空。
 //
-// Error、Unwrap、Is 和 LogValue 接受 nil 接收者，因为标准库遍历错误链时会调用它们。
-// 其余方法与普通指针方法一样，在 nil 接收者上会 panic。[Normalize] 对 nil 输入返回 nil，
-// 链式调用 Normalize(err).KV(...) 前需先确认 err 非 nil。
+// Error、Unwrap、Is、LogValue 和 HTTPStatus 接受 nil 接收者（前四个会在标准库遍历或记录错误链时调用，
+// HTTPStatus 对 nil 返回 200）。其余方法与普通指针方法一样，在 nil 接收者上会 panic。
+// [Normalize] 对 nil 输入返回 nil，链式调用 Normalize(err).KV(...) 前需先确认 err 非 nil。
 type AppError struct {
 	code     int               // HTTP 状态码；在响应边界校验。
 	reason   string            // 稳定的机器可读标识，如 "NotFound.User"。
@@ -53,7 +53,7 @@ func (e *AppError) Error() string {
 	if e == nil {
 		return "<nil>"
 	}
-	s := fmt.Sprintf("code=%d reason=%s message=%s", e.code, e.reason, e.message)
+	s := fmt.Sprintf("errcode: code=%d reason=%s message=%s", e.code, e.reason, e.message)
 	if len(e.metadata) > 0 {
 		s += fmt.Sprintf(" metadata=%v", e.metadata)
 	}
@@ -122,7 +122,11 @@ func (e *AppError) KV(key, value string) *AppError {
 // 一次写入多对公开信息时用它，按键逐个添加时用 [AppError.KV]。
 func (e *AppError) WithMetadata(m map[string]string) *AppError {
 	c := *e
-	c.metadata = maps.Clone(m)
+	if len(m) == 0 {
+		c.metadata = nil
+	} else {
+		c.metadata = maps.Clone(m)
+	}
 	return &c
 }
 

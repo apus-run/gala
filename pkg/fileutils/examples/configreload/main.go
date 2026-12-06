@@ -1,8 +1,6 @@
-// Command configreload is a service that reloads its YAML config when ops edits
-// the file in place. The config is re-read through fileutils.Cache, so requests
-// that happen between edits do not touch the disk.
-// configreload 演示一个在运维原地修改文件时重载 YAML 配置的服务。
-// 配置经 fileutils.Cache 重读，编辑间隙到来的请求不会触碰磁盘。
+// Command configreload reads its YAML config through fileutils.Cache while
+// the writer publishes each version with WriteFileAtomic.
+// configreload 演示写者整体发布 YAML 配置，读者通过 fileutils.Cache 重载。
 package main
 
 import (
@@ -11,7 +9,6 @@ import (
 	"log"
 	"os"
 	"path/filepath"
-	"strings"
 
 	"github.com/apus-run/gala/pkg/fileutils"
 )
@@ -34,7 +31,8 @@ func run() error {
 	// 生产环境中配置随二进制放在 /etc/gala 或工作目录；
 	// Search 无需硬编码安装路径即可找到它。
 	cfgPath := filepath.Join(dir, "gateway.yaml")
-	if err := fileutils.WriteFile(cfgPath, "rate_limit: 100\nupstream: http://10.0.0.5:8080\n"); err != nil {
+	const upstream = "upstream: http://10.0.0.5:8080\n"
+	if err := fileutils.WriteFileAtomic(cfgPath, "rate_limit: 100\n"+upstream); err != nil {
 		return err
 	}
 	path, err := fileutils.Search("gateway.yaml", dir)
@@ -56,9 +54,7 @@ func run() error {
 
 	// Ops raises the rate limit. The size changes, so the next read sees it.
 	// 运维调高限流值。文件大小变化，下一次读取即可看到。
-	if err := fileutils.ReplaceFile(path, func(_, s string) string {
-		return strings.Replace(s, "rate_limit: 100", "rate_limit: 500", 1)
-	}); err != nil {
+	if err := fileutils.WriteFileAtomic(path, "rate_limit: 1000\n"+upstream); err != nil {
 		return err
 	}
 	b, err := cfg.ReadFile(path)

@@ -15,7 +15,7 @@ func (s *Source) Watch(ctx context.Context) (<-chan struct{}, error) {
 		return nil, err
 	}
 	if !s.valid() {
-		return nil, errors.New("invalid consul source")
+		return nil, errors.New("conf/consul: invalid consul source")
 	}
 	ch := make(chan struct{}, 1)
 	go func() {

@@ -57,7 +57,7 @@ func (s *Source) WithMaxBytes(n int64) *Source {
 }
 
 // ErrTooLarge means the bounded reader encountered an extra byte.
-var ErrTooLarge = errors.New("file exceeds configured byte limit")
+var ErrTooLarge = errors.New("conf/file: file exceeds configured byte limit")
 
 // SyntaxError identifies a JSON syntax error without retaining input text.
 type SyntaxError = document.SyntaxError
@@ -74,7 +74,7 @@ func JSON(data []byte, v any) error {
 		case errors.Is(err, io.ErrUnexpectedEOF), errors.Is(err, io.EOF):
 			return location(data, len(data))
 		default:
-			return errors.New("decode failed")
+			return errors.New("conf/file: decode failed")
 		}
 	}
 	for i := int(d.InputOffset()); i < len(data); i++ {
@@ -122,7 +122,7 @@ func (s *Source) Load(ctx context.Context) (map[string]any, error) {
 		return nil, err
 	}
 	if s.read == nil || s.decode == nil || s.name == "" || s.maxBytes < 0 {
-		return nil, errors.New("invalid file source")
+		return nil, errors.New("conf/file: invalid file source")
 	}
 	raw, err := s.readFile()
 	if cause := ctx.Err(); cause != nil {
@@ -142,6 +142,6 @@ func (s *Source) Load(ctx context.Context) (map[string]any, error) {
 	case errors.Is(err, fs.ErrPermission):
 		return nil, fs.ErrPermission
 	default:
-		return nil, errors.New("read failed")
+		return nil, errors.New("conf/file: read failed")
 	}
 }

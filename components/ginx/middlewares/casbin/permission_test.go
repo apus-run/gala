@@ -194,9 +194,9 @@ func TestOptionsValidateFinalConfiguration(t *testing.T) {
 	}{
 		{name: "defaults"},
 		{name: "any", opts: []Option{WithValidationRule(AtLeastOneRule)}},
-		{name: "negative rule", opts: []Option{WithValidationRule(-1)}, want: "casbin middleware: invalid ValidationRule -1"},
-		{name: "unknown rule", opts: []Option{WithValidationRule(2)}, want: "casbin middleware: invalid ValidationRule 2"},
-		{name: "nil parser", opts: []Option{WithValidationRule(AtLeastOneRule), WithPermissionParser(nil)}, want: "casbin middleware: nil PermissionParser"},
+		{name: "negative rule", opts: []Option{WithValidationRule(-1)}, want: "ginx/casbin: invalid ValidationRule -1"},
+		{name: "unknown rule", opts: []Option{WithValidationRule(2)}, want: "ginx/casbin: invalid ValidationRule 2"},
+		{name: "nil parser", opts: []Option{WithValidationRule(AtLeastOneRule), WithPermissionParser(nil)}, want: "ginx/casbin: nil PermissionParser"},
 		{name: "overridden rule", opts: []Option{WithValidationRule(-1), WithValidationRule(MatchAllRule)}},
 		{name: "overridden parser", opts: []Option{WithPermissionParser(nil), WithPermissionParser(PermissionParserWithSeparator("/"))}},
 	} {

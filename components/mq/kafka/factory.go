@@ -65,10 +65,10 @@ func NewFactory(opts ...Option) mq.Factory {
 // 压缩为不压缩或 ZSTD。
 func (f *Factory) NewProducer(cfg mq.ProducerConfig) (mq.Producer, error) {
 	if len(cfg.Addr) == 0 {
-		return nil, errors.New("kafka: addr is empty")
+		return nil, errors.New("mq/kafka: addr is empty")
 	}
 	if cfg.RetryTimes < 0 || cfg.ProduceTimeout < 0 {
-		return nil, errors.New("kafka: negative retry count or timeout")
+		return nil, errors.New("mq/kafka: negative retry count or timeout")
 	}
 	codec := kgo.NoCompression()
 	switch cfg.Compression {
@@ -76,7 +76,7 @@ func (f *Factory) NewProducer(cfg mq.ProducerConfig) (mq.Producer, error) {
 	case mq.CompressionZSTD:
 		codec = kgo.ZstdCompression()
 	default:
-		return nil, fmt.Errorf("kafka: compression: %w", mq.ErrUnsupported)
+		return nil, fmt.Errorf("mq/kafka: compression: %w", mq.ErrUnsupported)
 	}
 	opts := []kgo.Opt{
 		kgo.SeedBrokers(cfg.Addr...),
@@ -102,15 +102,15 @@ func (f *Factory) NewProducer(cfg mq.ProducerConfig) (mq.Producer, error) {
 // ConsumeTimeout 为 0 时默认 30 秒。
 func (f *Factory) NewConsumer(cfg mq.ConsumerConfig) (mq.Consumer, error) {
 	if len(cfg.Addr) == 0 || cfg.Topic == "" || cfg.ConsumerGroup == "" {
-		return nil, errors.New("kafka: addr, topic and consumer group are required")
+		return nil, errors.New("mq/kafka: addr, topic and consumer group are required")
 	}
 	if cfg.ConsumeTimeout < 0 || cfg.ConsumeGoroutineNums < 0 {
-		return nil, errors.New("kafka: negative consume timeout or concurrency")
+		return nil, errors.New("mq/kafka: negative consume timeout or concurrency")
 	}
 	// Serial processing keeps commit ordering explicit; scale with group members.
 	// 串行处理让提交顺序保持显式；需要扩容时增加消费组成员。
 	if cfg.ConsumeGoroutineNums > 1 || cfg.TagExpression != "" {
-		return nil, fmt.Errorf("kafka: concurrent handlers or tag filtering: %w", mq.ErrUnsupported)
+		return nil, fmt.Errorf("mq/kafka: concurrent handlers or tag filtering: %w", mq.ErrUnsupported)
 	}
 	timeout := cfg.ConsumeTimeout
 	if timeout == 0 {

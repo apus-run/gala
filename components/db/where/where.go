@@ -9,6 +9,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"math"
 	"sync"
 
 	"gorm.io/gorm"
@@ -28,8 +30,8 @@ const (
 var ErrEmptyTenant = errors.New("where: tenant value is empty")
 
 // ErrInvalidFilter is returned when F receives arguments that are not key/value
-// pairs.
-// ErrInvalidFilter 表示 F 的参数不是成对的 key/value。
+// pairs with non-nil, comparable keys.
+// ErrInvalidFilter 表示 F 的键值未配对，或键为空、不可比较。
 var ErrInvalidFilter = errors.New("where: invalid filter")
 
 // Tenant represents a tenant with a key and a function to retrieve its value | Tenant 表示一个租户：一个键和一个取值函数。
@@ -91,10 +93,13 @@ type Options struct {
 	// +optional
 	Orders []clause.OrderByColumn
 
-	// err records parameter errors made while building (currently only F).
+	// An explicit O(0) or L(0) clears a window inherited from the session.
+	offsetSet, limitSet bool
+
+	// err records the first parameter or tenant resolution error.
 	// Chainable methods have no error return, so the error is held until Where
 	// attaches it to the query and it surfaces with the execution result.
-	// err 记录构造过程中的参数错误（目前只有 F）。链式方法没有 error 返回值，
+	// err 记录首个参数或租户解析错误。链式方法没有 error 返回值，
 	// 错误留到 Where 时挂到查询上，随执行结果返回。
 	err error
 }
@@ -119,7 +124,9 @@ func NewOptions(opts ...Option) *Options {
 // Apply applies opts in place in order, without resetting defaults or validating | Apply 按顺序原地应用 opts，不重置默认值、不做校验。
 func (o *Options) Apply(opts ...Option) {
 	for _, opt := range opts {
-		opt.apply(o)
+		if opt != nil {
+			opt.apply(o)
+		}
 	}
 }
 
@@ -132,21 +139,17 @@ func NewWhere(opts ...Option) *Options {
 
 // WithOffset initializes the Offset field in Options with the given offset value | WithOffset 用给定的 offset 值初始化 Options 的 Offset 字段。
 func WithOffset(offset int64) Option {
+	n := int(min(max(0, offset), int64(math.MaxInt)))
 	return OptionFunc(func(whr *Options) {
-		if offset < 0 {
-			offset = 0
-		}
-		whr.Offset = int(offset)
+		whr.O(n)
 	})
 }
 
 // WithLimit initializes the Limit field in Options with the given limit value | WithLimit 用给定的 limit 值初始化 Options 的 Limit 字段。
 func WithLimit(limit int64) Option {
+	n := int(min(max(0, limit), int64(math.MaxInt)))
 	return OptionFunc(func(whr *Options) {
-		if limit <= 0 {
-			limit = defaultLimit
-		}
-		whr.Limit = int(limit)
+		whr.L(n)
 	})
 }
 
@@ -164,10 +167,13 @@ func WithPage(pg int, size int) Option {
 	})
 }
 
-// WithFilter initializes the Filters field in Options with the given filter criteria | WithFilter 用给定的过滤条件初始化 Options 的 Filters 字段。
+// WithFilter snapshots the filter entries. Each Options gets its own writable map.
+// WithFilter 保存过滤条件的快照，每份 Options 都可独立添加条件。
 func WithFilter(filter map[any]any) Option {
+	template := maps.Clone(filter)
 	return OptionFunc(func(whr *Options) {
-		whr.Filters = filter
+		whr.Filters = make(map[any]any, len(template))
+		maps.Copy(whr.Filters, template)
 	})
 }
 
@@ -199,10 +205,8 @@ func WithOptions(fn func(options *Options)) Option {
 
 // O sets the offset for the query | O 设置查询的 offset。
 func (whr *Options) O(offset int) *Options {
-	if offset < 0 {
-		offset = 0
-	}
-	whr.Offset = offset
+	whr.Offset = max(0, offset)
+	whr.offsetSet = true
 	return whr
 }
 
@@ -212,6 +216,7 @@ func (whr *Options) L(limit int) *Options {
 		limit = defaultLimit // Negative means no limit | 负数表示不限制
 	}
 	whr.Limit = limit
+	whr.limitSet = true
 	return whr
 }
 
@@ -224,9 +229,8 @@ func (whr *Options) L(limit int) *Options {
 // 规则在 page.Params 里：pg<1 归一为 1，size<1 取 page.DefaultSize，
 // size>page.MaxSize 截断到上限。要不限条数地查询就用 WithLimit(0)。
 func (whr *Options) P(pg int, size int) *Options {
-	params := page.Params{Page: pg, Size: size}
-	whr.Offset, whr.Limit = params.Offset(), params.Limit()
-	return whr
+	p := (page.Params{Page: pg, Size: size}).Pagination()
+	return whr.O(p.Offset).L(p.Limit)
 }
 
 // S appends ORDER BY columns, typically the result of Sortable.Parse | S 追加 ORDER BY 列，通常来自 Sortable.Parse。
@@ -253,10 +257,11 @@ func (whr *Options) Q(query any, args ...any) *Options {
 // T retrieves the value associated with the registered tenant using the provided context | T 用传入的 ctx 取已注册租户对应的值。
 func (whr *Options) T(ctx context.Context) *Options {
 	tenantMutex.RLock()
-	defer tenantMutex.RUnlock()
+	tenant := registeredTenant
+	tenantMutex.RUnlock()
 
-	if registeredTenant.Key != "" && registeredTenant.ValueFunc != nil {
-		v := registeredTenant.ValueFunc(ctx)
+	if tenant.Key != "" && tenant.ValueFunc != nil {
+		v := tenant.ValueFunc(ctx)
 		if v == "" {
 			// When the tenant cannot be resolved (e.g. an anonymous request), tenant = ''
 			// must not be generated: it would match rows of the empty tenant, or silently
@@ -270,33 +275,36 @@ func (whr *Options) T(ctx context.Context) *Options {
 			}
 			return whr
 		}
-		whr.F(registeredTenant.Key, v)
+		whr.F(tenant.Key, v)
 	}
 	return whr
 }
 
 // F adds filters to the query.
 //
-// kvs must come in pairs. With an odd number of arguments, no filter is added
-// and ErrInvalidFilter is recorded: that error is returned as a plain error
-// when the query executes (List/Get/Count/Delete and friends) and the query
-// does not run. It must not be silently ignored: if the dropped filter was the
-// tenant filter, the query would return rows it should not; nor should it
-// panic: a bad argument should not crash the whole process.
+// Pass key/value pairs with non-empty string keys. An invalid call leaves
+// the filters intact and causes execution to return ErrInvalidFilter.
 // F 为查询添加过滤条件。
 //
-// kvs 必须成对出现。奇数个参数时不添加任何过滤条件，并记录 ErrInvalidFilter：
-// 该错误会在查询执行时（List/Get/Count/Delete 等）作为普通 error 返回，查询不会执行。
-// 不能静默忽略：丢掉的若是租户过滤，查询会返回不该返回的行；也不 panic：参数错误
-// 不该让整个进程崩溃。
+// 键值须成对，键须为非空字符串。参数有误时保留原有条件，执行查询时返回 ErrInvalidFilter。
 func (whr *Options) F(kvs ...any) *Options {
-	if len(kvs)%2 != 0 {
-		if whr.err == nil {
-			whr.err = fmt.Errorf("%w: need key/value pairs, got %d arguments", ErrInvalidFilter, len(kvs))
-		}
+	if whr.err != nil {
 		return whr
 	}
-
+	if len(kvs)%2 != 0 {
+		whr.err = fmt.Errorf("%w: need key/value pairs, got %d arguments", ErrInvalidFilter, len(kvs))
+		return whr
+	}
+	for i := 0; i < len(kvs); i += 2 {
+		key, ok := kvs[i].(string)
+		if !ok || key == "" {
+			whr.err = fmt.Errorf("%w: invalid key at argument %d (%T)", ErrInvalidFilter, i+1, kvs[i])
+			return whr
+		}
+	}
+	if whr.Filters == nil {
+		whr.Filters = make(map[any]any)
+	}
 	for i := 0; i < len(kvs); i += 2 {
 		key := kvs[i]
 		value := kvs[i+1]
@@ -340,7 +348,27 @@ func (whr *Options) Where(db *gorm.DB) *gorm.DB {
 		conditions = append(conditions, clause.OrderBy{Columns: whr.Orders})
 	}
 
-	return db.Where(whr.Filters).Clauses(conditions...).Offset(whr.Offset).Limit(whr.Limit)
+	return whr.ApplyPagination(db.Where(whr.Filters).Clauses(conditions...))
+}
+
+// ApplyPagination applies just the requested offset and limit. Filters alone
+// preserve the session's window. O(0) restarts at the first row and L(0) clears the limit.
+// ApplyPagination 应用显式指定的分页参数。仅设置过滤条件时沿用会话已有的范围。
+func (whr *Options) ApplyPagination(db *gorm.DB) *gorm.DB {
+	if whr == nil {
+		return db
+	}
+	if whr.offsetSet || whr.Offset != 0 {
+		offset := whr.Offset
+		if offset == 0 {
+			offset = -1 // GORM merges Offset(0) with the previous offset.
+		}
+		db = db.Offset(offset)
+	}
+	if whr.limitSet || whr.Limit > 0 {
+		db = db.Limit(whr.Limit)
+	}
+	return db
 }
 
 // O is a convenience function to create a new Options with offset | O 是创建带 offset 的新 Options 的便捷函数。

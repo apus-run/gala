@@ -13,3 +13,15 @@ func Encrypt(source string) (string, error) {
 func Compare(hashedPassword, password string) error {
 	return bcrypt.CompareHashAndPassword([]byte(hashedPassword), []byte(password))
 }
+
+// NeedsRehash reports whether hashedPassword has a bcrypt cost below [bcrypt.DefaultCost].
+// Call it after [Compare] succeeds. If [bcrypt.Cost] cannot read the cost,
+// NeedsRehash returns false and the parsing error.
+// NeedsRehash 在 Compare 验证通过后判断 bcrypt 工作因子是否低于默认值。
+func NeedsRehash(hashedPassword string) (bool, error) {
+	cost, err := bcrypt.Cost([]byte(hashedPassword))
+	if err != nil {
+		return false, err
+	}
+	return cost < bcrypt.DefaultCost, nil
+}

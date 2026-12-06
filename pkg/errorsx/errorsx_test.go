@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
@@ -11,195 +12,205 @@ import (
 	"google.golang.org/grpc/status"
 )
 
-func TestNew(t *testing.T) {
-	e := A()
-
-	fmt.Printf("%+v", e)
-	fmt.Println()
-	fmt.Println(e.Error())
+func TestNewAndStack(t *testing.T) {
+	e := callA()
+	var target *Error
+	if !errors.As(e, &target) {
+		t.Fatalf("expected *Error, got %T", e)
+	}
+	if target.Code != http.StatusInternalServerError || target.Status != "INTERNAL_SERVER" {
+		t.Fatalf("unexpected error: %+v", target)
+	}
+	if len(target.Stack()) == 0 {
+		t.Fatal("expected captured stack frames")
+	}
+	if !strings.Contains(target.Error(), "db connection error") {
+		t.Fatalf("expected cause in Error(), got %q", target.Error())
+	}
 }
 
-func A() error {
-	return B()
-}
-
-func B() error {
-	return C()
-}
-
-func C() error {
-	return InternalServer("InternalServer").
+func callA() error { return callB() }
+func callB() error { return callC() }
+func callC() error {
+	return InternalServer(StatusInternalServer).
 		WithCause(fmt.Errorf("db connection error")).
 		WithStack()
 }
 
-func TestError(t *testing.T) {
-	e := New(400, "InvalidParams").
+func TestErrorBuilders(t *testing.T) {
+	e := New(400, "INVALID_PARAMS").
 		WithMessage("Invalid username format").
 		WithDetails(map[string]string{
 			"field":  "username",
 			"format": "letters followed by 6 digits",
 		})
 
-	if e.Code != 400 || e.Status != "InvalidParams" || e.Message != "Invalid username format" {
-		t.Errorf("unexpected error: %+v", e)
+	if e.Code != 400 || e.HTTPStatus() != 400 || e.Status != "INVALID_PARAMS" || e.Message != "Invalid username format" {
+		t.Fatalf("unexpected error: %+v", e)
 	}
-
-	if e.Details.(map[string]string)["field"] != "username" || e.Details.(map[string]string)["format"] != "letters followed by 6 digits" {
-		t.Errorf("unexpected metadata: %+v", e.Details)
+	details := e.Details.(map[string]string)
+	if details["field"] != "username" || details["format"] != "letters followed by 6 digits" {
+		t.Fatalf("unexpected details: %+v", e.Details)
 	}
 }
 
-func TestWithMessage(t *testing.T) {
-	e := New(400, "InvalidParams").
-		WithMessage("Invalid username format").
-		WithDetails(map[string]string{
-			"field":  "username",
-			"format": "letters followed by 6 digits",
-		})
-
-	if e.Code != 400 || e.Status != "InvalidParams" || e.Message != "Invalid username format" {
-		t.Errorf("unexpected error: %+v", e)
-	}
-
-	if e.Details.(map[string]string)["field"] != "username" || e.Details.(map[string]string)["format"] != "letters followed by 6 digits" {
-		t.Errorf("unexpected metadata: %+v", e.Details)
-	}
-}
-
-func TestWithDetails(t *testing.T) {
-	e := New(400, "InvalidParams").
-		WithMessage("Invalid username format").
-		WithDetails(map[string]string{
-			"field":  "username",
-			"format": "letters followed by 6 digits",
-		})
-
-	if e.Code != 400 || e.Status != "InvalidParams" || e.Message != "Invalid username format" {
-		t.Errorf("unexpected error: %+v", e)
-	}
-
-	if e.Details.(map[string]string)["field"] != "username" || e.Details.(map[string]string)["format"] != "letters followed by 6 digits" {
-		t.Errorf("unexpected metadata: %+v", e.Details)
+func TestWithRequestIDAndUserID(t *testing.T) {
+	e := BadRequest(StatusBadRequest).WithRequestID("req-1").WithUserID("usr-2")
+	details := e.Details.(map[string]string)
+	if details["X-Request-ID"] != "req-1" || details["X-User-ID"] != "usr-2" {
+		t.Fatalf("unexpected details: %+v", details)
 	}
 }
 
 func TestWithCause(t *testing.T) {
 	originalErr := fmt.Errorf("db connection error")
-	e := New(500, "DBError").
+	e := New(500, "DB_ERROR").
 		WithCause(originalErr).
 		WithStack()
 
 	if e.cause != originalErr {
 		t.Errorf("unexpected cause: %+v", e.cause)
 	}
-
 	if len(e.stack) == 0 {
 		t.Error("stack trace should not be empty")
 	}
 }
 
 func TestKV(t *testing.T) {
-	e := New(400, "ParseError").
+	e := New(400, "PARSE_ERROR").
 		WithMessage("JSON parsing failed").
 		KV("input", "{invalid: json}").
 		KV("service", "user-api")
 
-	if e.Details.(map[string]string)["input"] != "{invalid: json}" || e.Details.(map[string]string)["service"] != "user-api" {
+	details := e.Details.(map[string]string)
+	if details["input"] != "{invalid: json}" || details["service"] != "user-api" {
 		t.Errorf("unexpected metadata: %+v", e.Details)
 	}
 }
 
-func TestKVOddPairsDoesNothing(t *testing.T) {
-	e := New(400, "ParseError").KV("input")
-
+func TestKVOddPairsAndEmptyDoesNothing(t *testing.T) {
+	e := New(400, "PARSE_ERROR").KV("input").KV()
 	if e.Details != nil {
-		t.Fatalf("expected odd key-value pairs to leave details unchanged, got %+v", e.Details)
+		t.Fatalf("expected odd/empty key-value pairs to leave details unchanged, got %+v", e.Details)
 	}
 }
 
-func TestGRPCStatus(t *testing.T) {
-	e := New(500, "InternalError").
-		WithMessage("Something went wrong")
+func TestKVWithTypedNilMapDoesNotPanic(t *testing.T) {
+	var nilMap map[string]string
+	e := New(400, "PARSE_ERROR").WithDetails(nilMap).KV("k", "v")
+	details, ok := e.Details.(map[string]string)
+	if !ok || details["k"] != "v" {
+		t.Fatalf("expected KV to initialize nil map, got %#v", e.Details)
+	}
+}
 
+func TestKVWithNonMapDetailsDoesNotPanic(t *testing.T) {
+	e := New(400, "X").WithDetails([]string{"a"}).KV("k", "v")
+	if got, ok := e.Details.([]string); !ok || len(got) != 1 {
+		t.Fatalf("details were overwritten: %#v", e.Details)
+	}
+}
+
+func TestFormat(t *testing.T) {
+	cause := errors.New("root cause")
+	e := NotFound("USER_NOT_FOUND").
+		WithMessage("user not found").
+		KV("user_id", "42").
+		WithCause(cause)
+
+	concise := fmt.Sprintf("%v", e)
+	if concise != e.Error() {
+		t.Fatalf("%%v = %q, want %q", concise, e.Error())
+	}
+	if strings.Contains(concise, "stack:") {
+		t.Fatalf("%%v should not include stack, got %q", concise)
+	}
+
+	if got := fmt.Sprintf("%s", e); got != e.Error() {
+		t.Fatalf("%%s = %q, want %q", got, e.Error())
+	}
+
+	if got := fmt.Sprintf("%q", e); got != fmt.Sprintf("%q", e.Error()) {
+		t.Fatalf("%%q = %q, want quoted error", got)
+	}
+
+	verbose := fmt.Sprintf("%+v", e)
+	for _, want := range []string{"code: 404", "status: USER_NOT_FOUND", "message: user not found", "details:", "cause: root cause", "stack:"} {
+		if !strings.Contains(verbose, want) {
+			t.Fatalf("%%+v missing %q in %q", want, verbose)
+		}
+	}
+
+	var nilErr *Error
+	if got := fmt.Sprintf("%v", nilErr); got != "<nil>" {
+		t.Fatalf("nil %%v = %q, want <nil>", got)
+	}
+	if got := fmt.Sprintf("%+v", nilErr); got != "<nil>" {
+		t.Fatalf("nil %%+v = %q, want <nil>", got)
+	}
+	if got := fmt.Sprintf("%s", nilErr); got != "<nil>" {
+		t.Fatalf("nil %%s = %q, want <nil>", got)
+	}
+	if got := fmt.Sprintf("%q", nilErr); got != `"<nil>"` {
+		t.Fatalf("nil %%q = %q, want \"<nil>\"", got)
+	}
+}
+
+func TestGRPCStatusAndRoundTrip(t *testing.T) {
+	// Without Details: Status must still survive round-trip via ErrorInfo.
+	e := New(404, "USER_NOT_FOUND").WithMessage("User not found")
 	st := e.GRPCStatus()
-	if st.Message() != "InternalError: Something went wrong" {
-		t.Errorf("unexpected gRPC status message: %s", st.Message())
+	if st.Code() != codes.NotFound {
+		t.Fatalf("expected codes.NotFound, got %v", st.Code())
+	}
+	if st.Message() != "User not found" {
+		t.Fatalf("expected clean message without status prefix, got %q", st.Message())
 	}
 
-	// 验证 ErrorInfo 详情
-	details := st.Details()
-	if len(details) != 0 {
-		t.Errorf("unexpected gRPC status details: %+v", details)
+	roundTripped := FromError(st.Err())
+	if roundTripped.Code != http.StatusNotFound || roundTripped.Status != "USER_NOT_FOUND" || roundTripped.Message != "User not found" {
+		t.Fatalf("unexpected round-trip error: %+v", roundTripped)
+	}
+	if roundTripped.Details != nil {
+		t.Fatalf("expected nil details after round-trip with empty metadata, got %#v", roundTripped.Details)
+	}
+	if roundTripped.Unwrap() == nil {
+		t.Fatal("expected FromError on gRPC error to preserve cause")
+	}
+	// Calling KV on round-tripped error with empty metadata must not panic.
+	roundTripped.KV("retry", "true")
+	if roundTripped.Details.(map[string]string)["retry"] != "true" {
+		t.Fatalf("unexpected details after KV: %#v", roundTripped.Details)
 	}
 
-	// 测试带元数据的错误
-	e2 := New(404, "USER_NOT_FOUND").
-		WithMessage("User not found").
+	// With metadata Details.
+	e2 := New(429, "RESOURCE_AVAILABILITY").
+		WithMessage("Rate limited").
 		WithDetails(map[string]string{
-			"user_id": "12345",
-			"domain":  "user-service",
+			"zone":  "us-east1-a",
+			"limit": "100/m",
 		})
-
 	st2 := e2.GRPCStatus()
 	details2 := st2.Details()
 	if len(details2) != 1 {
-		t.Errorf("expected 1 detail, got %d", len(details2))
+		t.Fatalf("expected 1 detail, got %d", len(details2))
+	}
+	info := details2[0].(*errdetails.ErrorInfo)
+	if info.Reason != "RESOURCE_AVAILABILITY" || info.Metadata["zone"] != "us-east1-a" {
+		t.Fatalf("unexpected ErrorInfo: %+v", info)
 	}
 
-	if info, ok := details2[0].(*errdetails.ErrorInfo); ok {
-		if info.Reason != "USER_NOT_FOUND" {
-			t.Errorf("unexpected reason: %s", info.Reason)
-		}
-		if info.Metadata["user_id"] != "12345" {
-			t.Errorf("unexpected metadata: %+v", info.Metadata)
-		}
-	}
-}
-
-func TestComplexDetails(t *testing.T) {
-	// 创建一个带复杂详情的错误（符合 AIP-193 标准）
-	err := New(429, "RESOURCE_AVAILABILITY").
-		WithMessage("The zone 'us-east1-a' does not have enough resources available to fulfill the request. Try a different zone, or try again later.").
-		WithDetails(map[string]string{
-			"zone":              "us-east1-a",
-			"vmType":            "e2-medium",
-			"attachment":        "local-ssd=3,nvidia-t4=2",
-			"zonesWithCapacity": "us-central1-f,us-central1-c",
-		})
-
-	// 验证基本信息
-	if err.Code != 429 {
-		t.Errorf("expected code 429, got %d", err.Code)
-	}
-	if err.Status != "RESOURCE_AVAILABILITY" {
-		t.Errorf("expected status RESOURCE_AVAILABILITY, got %s", err.Status)
+	// codes.OK with Details must NOT return nil status.
+	okErr := Success(StatusOK).KV("trace", "abc")
+	okStatus := okErr.GRPCStatus()
+	if okStatus == nil || okStatus.Code() != codes.OK {
+		t.Fatalf("expected non-nil OK status, got %v", okStatus)
 	}
 
-	// 验证详情
-	details, ok := err.Details.(map[string]string)
-	if !ok {
-		t.Errorf("expected details to be map[string]string")
-	}
-	if details["zone"] != "us-east1-a" {
-		t.Errorf("expected zone us-east1-a, got %s", details["zone"])
-	}
-
-	// 验证 gRPC 状态
-	st := err.GRPCStatus()
-	grpcDetails := st.Details()
-	if len(grpcDetails) != 1 {
-		t.Errorf("expected 1 gRPC detail, got %d", len(grpcDetails))
-	}
-
-	// 验证 ErrorInfo
-	if info, ok := grpcDetails[0].(*errdetails.ErrorInfo); ok {
-		if info.Reason != "RESOURCE_AVAILABILITY" {
-			t.Errorf("expected reason RESOURCE_AVAILABILITY, got %s", info.Reason)
-		}
-		if info.Metadata["zone"] != "us-east1-a" {
-			t.Errorf("expected metadata zone us-east1-a, got %s", info.Metadata["zone"])
-		}
+	// Nil receiver must not panic.
+	var nilErr *Error
+	if nilSt := nilErr.GRPCStatus(); nilSt == nil || nilSt.Code() != codes.OK {
+		t.Fatalf("expected nil receiver GRPCStatus to return codes.OK, got %v", nilSt)
 	}
 }
 
@@ -207,12 +218,37 @@ func TestFromError(t *testing.T) {
 	originalErr := fmt.Errorf("standard error")
 	e := FromError(originalErr)
 
-	if e.Code != 500 || e.Status != "InternalError" || e.Message != "standard error" {
+	if e.Code != http.StatusInternalServerError || e.Status != StatusInternalServer || e.Message != "standard error" {
 		t.Errorf("unexpected error: %+v", e)
 	}
-
 	if e.cause != originalErr {
 		t.Errorf("unexpected cause: %+v", e.cause)
+	}
+}
+
+func TestFromErrorRespectsStackConfig(t *testing.T) {
+	origEnable, origDepth := EnableStackCapture, StackDepth
+	defer func() {
+		EnableStackCapture, StackDepth = origEnable, origDepth
+	}()
+
+	EnableStackCapture = false
+	e := FromError(errors.New("plain"))
+	if len(e.Stack()) != 0 {
+		t.Fatalf("expected no stack when EnableStackCapture=false, got %v", e.Stack())
+	}
+
+	EnableStackCapture = true
+	StackDepth = 0 // unlimited
+	eUnlimited := FromError(errors.New("plain"))
+	if len(eUnlimited.Stack()) == 0 {
+		t.Fatal("expected unlimited stack when StackDepth=0")
+	}
+
+	StackDepth = -1 // negative must not panic
+	eNeg := FromError(errors.New("plain"))
+	if len(eNeg.Stack()) != 0 {
+		t.Fatalf("expected nil stack when StackDepth<0, got %v", eNeg.Stack())
 	}
 }
 
@@ -227,7 +263,7 @@ func TestFromErrorWithCustomError(t *testing.T) {
 }
 
 func TestFromErrorWithGRPCError(t *testing.T) {
-	st := status.New(codes.NotFound, "USER_NOT_FOUND: user not found")
+	st := status.New(codes.NotFound, "user not found")
 	st, err := st.WithDetails(&errdetails.ErrorInfo{
 		Reason: "USER_NOT_FOUND",
 		Metadata: map[string]string{
@@ -265,6 +301,22 @@ func TestCodeAndStatus(t *testing.T) {
 	if Status(err) != StatusForbidden {
 		t.Fatalf("expected forbidden status, got %s", Status(err))
 	}
+
+	stdErr := errors.New("boom")
+	if Code(stdErr) != http.StatusInternalServerError {
+		t.Fatalf("expected 500 for standard error, got %d", Code(stdErr))
+	}
+	if Status(stdErr) != StatusInternalServer {
+		t.Fatalf("expected %s for standard error, got %s", StatusInternalServer, Status(stdErr))
+	}
+
+	grpcErr := status.Error(codes.Unavailable, "down")
+	if Code(grpcErr) != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503 for gRPC Unavailable, got %d", Code(grpcErr))
+	}
+	if Status(grpcErr) != StatusGRPCError {
+		t.Fatalf("expected %s for gRPC error without ErrorInfo, got %s", StatusGRPCError, Status(grpcErr))
+	}
 }
 
 func TestErrorsIsAndUnwrap(t *testing.T) {
@@ -279,6 +331,63 @@ func TestErrorsIsAndUnwrap(t *testing.T) {
 	}
 	if errors.Is(err, ErrDBWriteError) {
 		t.Fatal("did not expect DB read error to match DB write template")
+	}
+
+	wrapped := fmt.Errorf("layer: %w", err)
+	if !errors.Is(wrapped, ErrDBReadError) {
+		t.Fatal("expected errors.Is to match through fmt.Errorf wrap")
+	}
+}
+
+func TestIsPredicatesWithCustomMessageAndWrap(t *testing.T) {
+	tests := []struct {
+		name string
+		err  error
+		pred func(error) bool
+	}{
+		{"Success", Success(StatusOK).WithMessage("custom"), IsSuccess},
+		{"BadRequest", BadRequest("CUSTOM_BAD").WithMessage("custom"), IsBadRequest},
+		{"Unauthorized", Unauthorized("CUSTOM_UNAUTH").WithMessage("custom"), IsUnauthorized},
+		{"Forbidden", Forbidden("CUSTOM_FORBIDDEN").WithMessage("custom"), IsForbidden},
+		{"NotFound", NotFound("USER_NOT_FOUND").WithMessage("user 1 missing"), IsNotFound},
+		{"Conflict", Conflict("DUP").WithMessage("already exists"), IsConflict},
+		{"InternalServer", InternalServer("BOOM").WithMessage("oops"), IsInternalServer},
+		{"ServiceUnavailable", ServiceUnavailable("DOWN").WithMessage("maintenance"), IsServiceUnavailable},
+		{"GatewayTimeout", GatewayTimeout("SLOW").WithMessage("upstream timeout"), IsGatewayTimeout},
+		{"ClientClosed", ClientClosed(StatusClientClosed).WithMessage("cancelled"), IsClientClosed},
+		{"TooManyRequests", TooManyRequests("LIMIT").WithMessage("slow down"), IsTooManyRequests},
+		{"TokenInvalid", TokenInvalid(StatusTokenInvalid).WithMessage("bad jwt"), IsTokenInvalid},
+		{"TokenExpired", TokenExpired(StatusTokenExpired).WithMessage("jwt expired"), IsTokenExpired},
+		{"TokenInvalidSignature", TokenInvalidSignature(StatusTokenInvalidSig).WithMessage("bad sig"), IsTokenInvalidSignature},
+		{"BindError", BindError(StatusBindError).WithMessage("json err"), IsBindError},
+		{"InvalidArguments", InvalidArguments(StatusInvalidArgs).WithMessage("bad arg"), IsInvalidArguments},
+		{"InvalidParams", InvalidParams(StatusInvalidParams).WithMessage("bad param"), IsInvalidParams},
+		{"PanicError", PanicError(StatusPanicError).WithMessage("recovered"), IsPanicError},
+		{"PageNotFound", PageNotFound(StatusPageNotFound).WithMessage("no page"), IsPageNotFound},
+		{"DBReadError", DBReadError(StatusDBReadError).WithMessage("select failed"), IsDBReadError},
+		{"DBWriteError", DBWriteError(StatusDBWriteError).WithMessage("insert failed"), IsDBWriteError},
+		{"DBTransactionError", DBTransactionError(StatusDBTransactionError).WithMessage("commit failed"), IsDBTransactionError},
+		{"PermissionDenied", PermissionDenied(StatusPermissionDenied).WithMessage("no access"), IsPermissionDenied},
+		{"OperationFailed", OperationFailed(StatusOperationFailed).WithMessage("op failed"), IsOperationFailed},
+		{"Unauthenticated", Unauthenticated(StatusUnauthenticated).WithMessage("login required"), IsUnauthenticated},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if !tt.pred(tt.err) {
+				t.Fatalf("predicate failed on %v", tt.err)
+			}
+			wrapped := fmt.Errorf("wrap: %w", tt.err)
+			if !tt.pred(wrapped) {
+				t.Fatalf("predicate failed on wrapped %v", wrapped)
+			}
+			if tt.pred(nil) {
+				t.Fatal("predicate must return false for nil")
+			}
+			if tt.pred(errors.New("plain")) {
+				t.Fatal("predicate must return false for plain error")
+			}
+		})
 	}
 }
 
@@ -402,44 +511,75 @@ func TestStatusConstantsBackTemplates(t *testing.T) {
 }
 
 func TestEnableStackCapture(t *testing.T) {
-	// Save the original value of EnableStackCapture to restore it later
 	originalValue := EnableStackCapture
 	defer func() { EnableStackCapture = originalValue }()
 
-	// Test when EnableStackCapture is true
 	EnableStackCapture = true
-	e := New(500, "TestError").WithStack()
+	e := New(500, "TEST_ERROR").WithStack()
 	if len(e.stack) == 0 {
 		t.Error("stack trace should not be empty when EnableStackCapture is true")
 	}
 
-	// Test when EnableStackCapture is false
 	EnableStackCapture = false
-	e = New(500, "TestError").WithStack()
+	e = New(500, "TEST_ERROR").WithStack()
 	if len(e.stack) != 0 {
 		t.Error("stack trace should be empty when EnableStackCapture is false")
 	}
 }
 
-// Details 已被设置成非 map 类型时，KV 不能因为类型断言 panic。
-func TestKVWithNonMapDetailsDoesNotPanic(t *testing.T) {
-	e := New(400, "X").WithDetails([]string{"a"}).KV("k", "v")
-	if got, ok := e.Details.([]string); !ok || len(got) != 1 {
-		t.Fatalf("details were overwritten: %#v", e.Details)
-	}
-}
-
-// 接口里装着 (*Error)(nil) 时，Code/Status 不能解引用 nil。
 func TestTypedNilErrorDoesNotPanic(t *testing.T) {
 	var typedNil *Error
 	var err error = typedNil
+
 	if got := Code(err); got != http.StatusInternalServerError {
 		t.Fatalf("Code(typed nil) = %d, want 500", got)
 	}
-	if got := Status(err); got == "" {
-		t.Fatal("Status(typed nil) is empty")
+	if got := Status(err); got != StatusInternalServer {
+		t.Fatalf("Status(typed nil) = %q, want %q", got, StatusInternalServer)
 	}
-	if errors.Is(err, New(404, "NotFound")) {
+	if errors.Is(err, New(404, "NOT_FOUND")) {
 		t.Fatal("typed nil must not match a real error")
+	}
+	if typedNil.WithMessage("x").WithDetails("d").KV("k", "v").WithCause(errors.New("c")).WithStack().Stack() != nil {
+		t.Fatal("nil receiver chain should stay nil")
+	}
+}
+
+func TestResultMustAndIgnore(t *testing.T) {
+	okRes := Wrap(42, nil)
+	if okRes.Err() != nil || okRes.Error() != nil || okRes.Value() != 42 || okRes.ValueOr(0) != 42 || okRes.Must() != 42 {
+		t.Fatalf("unexpected ok Result: %+v", okRes)
+	}
+	var thenVal int
+	okRes.Then(func(v int) { thenVal = v }).Then(nil).Catch(func(error) { t.Fatal("Catch should not run") })
+	if thenVal != 42 {
+		t.Fatalf("Then got %d, want 42", thenVal)
+	}
+
+	boom := errors.New("boom")
+	errRes := Wrap(0, boom)
+	if errRes.Err() != boom || errRes.ValueOr(7) != 7 {
+		t.Fatalf("unexpected err Result: %+v", errRes)
+	}
+	var caught error
+	errRes.Then(func(int) { t.Fatal("Then should not run") }).Catch(func(err error) { caught = err }).Catch(nil)
+	if caught != boom {
+		t.Fatalf("Catch got %v, want %v", caught, boom)
+	}
+
+	func() {
+		defer func() {
+			if r := recover(); r != boom {
+				t.Fatalf("Must panic = %v, want %v", r, boom)
+			}
+		}()
+		_ = errRes.Must()
+	}()
+
+	if Ignore("ok", boom) != "ok" {
+		t.Fatal("Ignore should return value even when err != nil")
+	}
+	if Must("ok", nil) != "ok" {
+		t.Fatal("Must should return value when err == nil")
 	}
 }

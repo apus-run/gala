@@ -23,7 +23,7 @@ var (
 	ErrSignToken              = jwtx.ErrSignToken
 	ErrGetKey                 = jwtx.ErrGetKey
 	ErrMissingClaims          = jwtx.ErrMissingClaims
-	ErrEmptySessionStore      = errors.New("session store is empty")
+	ErrEmptySessionStore      = errors.New("authn: session store is empty")
 	// ErrTokenRevoked wraps ErrTokenInvalid, so StatusOf and existing errors.Is
 	// checks are unchanged; it only lets logs tell revocation from forgery.
 	// ErrTokenRevoked 包装 ErrTokenInvalid，StatusOf 与现有 errors.Is 检查不受影响，
@@ -118,9 +118,15 @@ func (j *JwtAuth) Destroy(ctx context.Context, accessToken string) error {
 	}
 
 	// align the revocation record's expiry with the token's own exp so it
-	// disappears naturally once expired
-	// 吊销记录的过期时间对齐 token 自己的 exp，过期后让它自然消失。
-	return j.store.Set(ctx, accessToken, "1", time.Until(exp.Time))
+	// disappears naturally once expired; skip writing if already expired so
+	// stores never receive a non-positive TTL.
+	// 吊销记录的过期时间对齐 token 自己的 exp，过期后让它自然消失；
+	// 若此时已过期则跳过写入，避免向存储传入非正 TTL。
+	ttl := time.Until(exp.Time)
+	if ttl <= 0 {
+		return nil
+	}
+	return j.store.Set(ctx, accessToken, "1", ttl)
 }
 
 // ParseClaims verifies the token and checks the revocation list, returning the
@@ -161,12 +167,12 @@ func (j *JwtAuth) ParseClaims(ctx context.Context, accessToken string) (jwt.Clai
 
 // GenerateToken is a shortcut when only the token string is needed (Sign also
 // returns the type and expiry) | GenerateToken 只要 token 串时的快捷方式（Sign 会额外给出类型和过期时间）.
-func (j *JwtAuth) GenerateToken(_ context.Context) (string, error) {
-	claims := j.options.claims()
-	if claims == nil {
-		return "", ErrMissingClaims
+func (j *JwtAuth) GenerateToken(ctx context.Context) (string, error) {
+	tok, err := j.Sign(ctx)
+	if err != nil {
+		return "", err
 	}
-	return j.manager.GenerateClaims(claims)
+	return tok.GetToken(), nil
 }
 
 // newClaims has been inlined at its call sites; the store nil-check is also

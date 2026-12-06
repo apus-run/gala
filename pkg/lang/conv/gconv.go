@@ -15,7 +15,7 @@ import (
 	"github.com/apus-run/gala/pkg/lang/value"
 )
 
-var errUnsupported = errors.New("unsupported type conversion")
+var errUnsupported = errors.New("conv: unsupported type conversion")
 
 type convertible interface {
 	~bool | constraints.Number | ~string

@@ -100,6 +100,7 @@ func NewClient(url string, opts ...ClientOption) (*Client, error) {
 
 	err := c.connect()
 	if err != nil {
+		cancel()
 		return nil, err
 	}
 

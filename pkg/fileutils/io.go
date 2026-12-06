@@ -2,7 +2,10 @@ package fileutils
 
 import (
 	"bufio"
+	"bytes"
+	"errors"
 	"io"
+	"io/fs"
 	"iter"
 	"os"
 	"path/filepath"
@@ -35,6 +38,53 @@ func Create(path string) (*os.File, error) {
 // 已存在文件的权限保持不变。
 func WriteFile[T Content](path string, data T) error {
 	return write(path, data, os.O_WRONLY|os.O_CREATE|os.O_TRUNC)
+}
+
+// WriteFileAtomic publishes complete content by renaming a closed temporary
+// file in the same directory. Missing parents are created. New files are
+// private (0600 before umask). Replacing a regular file copies its permission
+// bits to a new inode. A symlink at path is rejected.
+// Atomic visibility depends on the platform's rename semantics. This function
+// does not sync the file or directory for crash durability.
+// WriteFileAtomic 在目标目录写完临时文件后以 rename 发布，适合整体更新配置。
+func WriteFileAtomic[T Content](path string, data T) error {
+	return WriteFileAtomicFrom(path, bytes.NewReader([]byte(data)))
+}
+
+// WriteFileAtomicFrom streams src into a temporary file and publishes it at path
+// with the same permissions and rename semantics as [WriteFileAtomic].
+// A read error is returned unchanged and the temporary file is discarded.
+// The caller owns src and is responsible for closing it if needed.
+// WriteFileAtomicFrom 流式写入，写完并关闭临时文件后再发布。源流由调用方关闭。
+func WriteFileAtomicFrom(path string, src io.Reader) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, dirPerm); err != nil {
+		return err
+	}
+	info, err := os.Lstat(path)
+	switch {
+	case err == nil && !info.Mode().IsRegular():
+		return &os.PathError{Op: "fileutils: replace", Path: path, Err: fs.ErrInvalid}
+	case err != nil && !errors.Is(err, fs.ErrNotExist):
+		return err
+	}
+
+	tmp, err := os.CreateTemp(dir, ".fileutils-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	_, err = io.Copy(tmp, src)
+	if err == nil && info != nil {
+		err = tmp.Chmod(info.Mode().Perm())
+	}
+	if closeErr := tmp.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), path)
 }
 
 // AppendFile appends data to path, creating the file and any missing parent

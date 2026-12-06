@@ -20,9 +20,9 @@ func Recover(ctx context.Context, errPtr *error) {
 
 	var tmpErr error
 	if errPtr != nil && *errPtr != nil {
-		tmpErr = fmt.Errorf("panic occured, originErr=%v, reason=%v", *errPtr, e)
+		tmpErr = fmt.Errorf("safego: panic occurred, originErr=%v, reason=%v", *errPtr, e)
 	} else {
-		tmpErr = fmt.Errorf("panic occurred, reason=%v", e)
+		tmpErr = fmt.Errorf("safego: panic occurred, reason=%v", e)
 	}
 
 	if errPtr != nil {

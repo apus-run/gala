@@ -93,12 +93,12 @@ func (c codec) Unmarshal(data []byte, v any) error {
 
 	rv := reflect.ValueOf(v)
 	if !rv.IsValid() {
-		return errors.New("form: unmarshal target is nil")
+		return errors.New("encoding/form: unmarshal target is nil")
 	}
 	for rv.Kind() == reflect.Pointer {
 		if rv.IsNil() {
 			if !rv.CanSet() {
-				return errors.New("form: unmarshal target is nil pointer")
+				return errors.New("encoding/form: unmarshal target is nil pointer")
 			}
 			rv.Set(reflect.New(rv.Type().Elem()))
 		}

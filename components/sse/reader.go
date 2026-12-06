@@ -3,8 +3,13 @@ package sse
 import (
 	"bufio"
 	"bytes"
+	"errors"
+	"fmt"
 	"io"
+	"iter"
 	"math"
+	"mime"
+	"net/http"
 	"strconv"
 	"time"
 )
@@ -27,14 +32,36 @@ type Reader struct {
 	retry   time.Duration
 }
 
-// NewReader returns a Reader over r, typically an http.Response.Body.
-// NewReader 返回读取 r 的 Reader，r 通常是 http.Response.Body。
+// NewReader returns a Reader over r. For HTTP responses, [NewResponseReader]
+// also checks the status and media type.
+// NewReader 解析 r 中的事件流。读取 HTTP 响应时可用 [NewResponseReader] 校验状态码和媒体类型。
 func NewReader(r io.Reader) *Reader {
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 0, 4096), maxLineSize)
 	var skipLF bool
 	sc.Split(func(data []byte, atEOF bool) (int, []byte, error) { return splitLines(data, atEOF, &skipLF) })
 	return &Reader{sc: sc}
+}
+
+// NewResponseReader returns a [Reader] for an HTTP 200 response with media type
+// text/event-stream. It checks only the status and headers. The caller owns
+// resp.Body and must close it even when validation fails.
+// NewResponseReader 校验 HTTP 状态码和媒体类型，正文留给调用方读取和关闭。
+func NewResponseReader(resp *http.Response) (*Reader, error) {
+	if resp == nil || resp.Body == nil {
+		return nil, errors.New("sse: missing HTTP response body")
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("sse: unexpected HTTP status %d", resp.StatusCode)
+	}
+	mediaType, _, err := mime.ParseMediaType(resp.Header.Get("Content-Type"))
+	if err != nil {
+		return nil, fmt.Errorf("sse: invalid Content-Type: %w", err)
+	}
+	if mediaType != "text/event-stream" {
+		return nil, fmt.Errorf("sse: expected text/event-stream, got %q", mediaType)
+	}
+	return NewReader(resp.Body), nil
 }
 
 // Next returns the next event. It returns io.EOF when the stream ends
@@ -110,6 +137,25 @@ func (r *Reader) Next() (Event, error) {
 		return Event{}, err
 	}
 	return Event{}, io.EOF
+}
+
+// Events yields the remaining events in order. A normal EOF ends the sequence.
+// Any other read error is yielded once, with a zero Event, and ends the sequence.
+// After an early break, [Reader.Next] continues from the same position.
+// Events 按顺序交付剩余事件。正常 EOF 结束迭代，其他读取错误交付一次后结束。
+// 提前退出循环后，可用同一个 Reader 的 Next 继续读取。
+func (r *Reader) Events() iter.Seq2[Event, error] {
+	return func(yield func(Event, error) bool) {
+		for {
+			event, err := r.Next()
+			if err == io.EOF {
+				return
+			}
+			if !yield(event, err) || err != nil {
+				return
+			}
+		}
+	}
 }
 
 // LastEventID returns the most recent valid id from a completed block,

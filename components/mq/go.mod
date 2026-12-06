@@ -4,6 +4,7 @@ go 1.27
 
 require (
 	github.com/apus-run/gala/pkg/lang v0.17.1
+	github.com/apus-run/gala/pkg/scope v0.18.0
 	go.uber.org/mock v0.6.0
 )
 
@@ -14,3 +15,5 @@ require (
 )
 
 replace github.com/apus-run/gala/components/mq => ../mq
+
+replace github.com/apus-run/gala/pkg/scope => ../../pkg/scope

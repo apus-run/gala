@@ -1,6 +1,6 @@
 # jwtx
 
-`jwt/v5` 的薄封装：签发、解析、验签、密钥生成，外加两个 bcrypt 口令哈希函数。claims 类型由调用方定义（如 `CustomClaims`），组件不内置，只保证两件事：**签出的 token 一定有 exp**，**解析时先按配置的算法卡住** —— 非预期 `alg` 的 token 连调用方的 keyFunc 都进不去。另有两个与 JWT 无关、只是常一起用的 bcrypt 函数。
+`jwt/v5` 的薄封装：签发、解析、验签、密钥生成，外加 bcrypt 口令哈希工具。claims 类型由调用方定义（如 `CustomClaims`），组件不内置，只保证两件事：**签出的 token 一定有 exp**，**解析时先按配置的算法卡住** —— 非预期 `alg` 的 token 连调用方的 keyFunc 都进不去。
 
 ## 安装
 
@@ -22,12 +22,15 @@ func GenerateJWTSecret(length int) []byte
 
 func Encrypt(source string) (string, error)
 func Compare(hashedPassword, password string) error
+func NeedsRehash(hashedPassword string) (bool, error)
 
 type ClaimsFunc func() jwt.Claims
 
 func DefaultOptions() *Options
 func Apply(opts ...Option) *Options
 ```
+
+口令通过 `Compare` 验证后，可用 `NeedsRehash` 检查已存哈希的工作因子。只有低于 `bcrypt.DefaultCost` 时才需要用 `Encrypt` 重新生成哈希。无法读取工作因子时，`NeedsRehash` 返回 `false` 和解析错误。
 
 `keyProvider` / `keyFunc` 都是 `jwt.Keyfunc`，拿到的是已解出 header 和 claims 的 `*jwt.Token`，可以按 `token.Header["kid"]` 选密钥。`DefaultOptions` 和 `Apply` 是选项装配的内部入口，正常用不到。
 

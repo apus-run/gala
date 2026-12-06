@@ -74,20 +74,20 @@ func run(ctx context.Context) error {
 	loginCookies := loginResp.Result().Cookies()
 	csrf := cookieValue(loginCookies, token.XSRFCookieName)
 	if csrf == "" {
-		return errors.New("login response carried no XSRF cookie")
+		return errors.New("browser: login response carried no XSRF cookie")
 	}
 
 	// 2. A page load with the cookie shows the console.
 	// 2. 带 cookie 的页面加载能打开控制台。
 	if err := do(console, http.MethodGet, "/console", loginCookies, nil); err != nil {
-		return fmt.Errorf("page load: %w", err)
+		return fmt.Errorf("browser: page load: %w", err)
 	}
 
 	// 3. A state-changing request from the console echoes the XSRF value.
 	// 3. 控制台发起的改状态请求回填 XSRF 值。
 	if err := do(console, http.MethodPost, "/console/disable-user", loginCookies,
 		map[string]string{token.XSRFHeaderKey: csrf}); err != nil {
-		return fmt.Errorf("console action with csrf: %w", err)
+		return fmt.Errorf("browser: console action with csrf: %w", err)
 	}
 
 	// 4. A cross-site form post made by another page: the browser attaches the
@@ -97,7 +97,7 @@ func run(ctx context.Context) error {
 	// XSRF cookie 也就无法复制进请求头，请求缺少头令牌而被拒绝。
 	err = do(console, http.MethodPost, "/console/disable-user", loginCookies, nil)
 	if !errors.Is(err, errForbidden) {
-		return fmt.Errorf("cross-site post was not refused: %v", err)
+		return fmt.Errorf("browser: cross-site post was not refused: %v", err)
 	}
 	fmt.Println("csrf: cross-site post without token refused")
 
@@ -107,7 +107,7 @@ func run(ctx context.Context) error {
 	// 头路径不需要 CSRF 令牌，因为浏览器不会自动带上它。
 	if err := do(console, http.MethodPost, "/console/disable-user", nil,
 		map[string]string{"Authorization": "Bearer " + pair.AccessToken}); err != nil {
-		return fmt.Errorf("api client with header: %w", err)
+		return fmt.Errorf("browser: api client with header: %w", err)
 	}
 	fmt.Println("api: header client disabled user without cookies")
 	return nil

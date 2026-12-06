@@ -47,7 +47,7 @@ func client(cfg *Config) (*Client, error) {
 	// 因此这里传 context.Background() 即可。
 	mc, err := mongo.Connect(context.Background(), option)
 	if err != nil {
-		return nil, fmt.Errorf("can't create mongo client: %w", err)
+		return nil, fmt.Errorf("mongo: can't create mongo client: %w", err)
 	}
 
 	return &Client{

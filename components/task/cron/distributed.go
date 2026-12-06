@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	taskcontract "github.com/apus-run/gala/components/task"
@@ -406,6 +407,17 @@ func (c *Cron) ensureLeader(j *job, epoch uint64) bool {
 		emit  bool
 	)
 	defer func() {
+		// If this state was tombstoned while we held opMu and we no longer
+		// hold the lease, settle the tombstone here: a background
+		// releaseRemoved may have timed out waiting for opMu.
+		// 若持锁期间本状态已被写墓碑且不再持有租约，则在此结算墓碑：
+		// 后台的 releaseRemoved 可能在等待 opMu 时已超时退出。
+		l.mu.Lock()
+		settle := l.removed && !l.mayHold
+		l.mu.Unlock()
+		if settle {
+			c.finishRemoval(jobID, l)
+		}
 		// Report after releasing opMu so a slow handler cannot block other
 		// fires and a handler calling back into this lease cannot deadlock.
 		// 先释放 opMu 再上报，慢处理器不会阻塞其它触发，回调本租约也不会死锁。
@@ -609,6 +621,9 @@ func (c *Cron) gateFenced(l *jobLease, epoch uint64) bool {
 // Refresh call fails.
 // refresher 每隔 refreshInterval 续期租约，直到被停止或某次 Refresh 失败。
 func (c *Cron) refresher(l *jobLease, jobID string, locker taskcontract.Locker, ctx context.Context, cancel context.CancelFunc, done chan struct{}) {
+	var closeOnce sync.Once
+	closeDone := func() { closeOnce.Do(func() { close(done) }) }
+	defer closeDone()
 	defer cancel()
 
 	ticker := time.NewTicker(c.lockCfg.refreshInterval)
@@ -617,7 +632,6 @@ func (c *Cron) refresher(l *jobLease, jobID string, locker taskcontract.Locker, 
 	for {
 		select {
 		case <-ctx.Done():
-			close(done)
 			return
 		case <-ticker.C:
 		}
@@ -627,13 +641,12 @@ func (c *Cron) refresher(l *jobLease, jobID string, locker taskcontract.Locker, 
 		// 续期派生自续期器 context，Stop/Shutdown/release 会立即中止慢后端，
 		// 而不是等超时。
 		rctx, rcancel := context.WithTimeout(ctx, c.lockCfg.acquireTimeout)
-		err := locker.Refresh(rctx)
+		err := callLocker(func() error { return locker.Refresh(rctx) })
 		rcancel()
 		if err != nil {
 			if ctx.Err() != nil {
 				// Aborted by Stop/Shutdown/release: not a lost lease.
 				// 由 Stop/Shutdown/release 中止：不是丢锁。
-				close(done)
 				return
 			}
 
@@ -649,7 +662,7 @@ func (c *Cron) refresher(l *jobLease, jobID string, locker taskcontract.Locker, 
 			// call back into Cron, and release must not wait on it.
 			// 先关闭 done 再调用处理器：处理器可能阻塞或回调 Cron，
 			// release 不应等它。
-			close(done)
+			closeDone()
 			c.emitLockEvent(jobID, LockLost, err)
 			return
 		}
@@ -807,23 +820,27 @@ func (c *Cron) releaseLease(ctx context.Context, ref leaseRef, markRemoved bool)
 	// and turn a retry into an instant failure.
 	// 在不超出整批预算的前提下等待该状态的并发释放：无界等待可能把已过期的
 	// context 交给 Unlock，使重试瞬间失败。
+	var timedOut atomic.Bool
 	waited := make(chan struct{})
 	go func() {
 		l.opMu.Lock()
+		if timedOut.Swap(true) {
+			// Caller timed out before we acquired opMu: release immediately.
+			// 调用方在拿到 opMu 前已超时：立即释放。
+			l.opMu.Unlock()
+			return
+		}
 		close(waited)
 	}()
 	select {
 	case <-waited:
 	case <-ctx.Done():
-		go func() {
-			// The acquire eventually lands; release it so the state is usable
-			// after this batch. The goroutine itself is bounded by the
-			// in-flight release.
-			// 获取最终会成功；随即释放，使该状态在本批结束后仍可用。该 goroutine
-			// 的生命周期受在途释放约束。
+		if timedOut.Swap(true) {
+			// The waiter won the race and handed opMu to us; release it.
+			// 等待 goroutine 已先拿到 opMu 并交给了我们；在此释放。
 			<-waited
 			l.opMu.Unlock()
-		}()
+		}
 		return fmt.Errorf("cron: wait for lease release %q: %w", jobID, ctx.Err())
 	}
 
@@ -896,7 +913,7 @@ func (c *Cron) releaseLease(ctx context.Context, ref leaseRef, markRemoved bool)
 		return fmt.Errorf("cron: release lease %q: %w", jobID, err)
 	}
 
-	if err := locker.Unlock(ctx); err != nil {
+	if err := callLocker(func() error { return locker.Unlock(ctx) }); err != nil {
 		// The lease may still be held: keep mayHold (and a tombstone) so a
 		// later release retries.
 		// 租约可能仍被持有：保留 mayHold（与墓碑），让之后的释放重试。
@@ -908,4 +925,17 @@ func (c *Cron) releaseLease(ctx context.Context, ref leaseRef, markRemoved bool)
 	l.mayHold = false
 	l.mu.Unlock()
 	return nil
+}
+
+// callLocker invokes a Locker method and converts any panic into an error so
+// background refresher and release goroutines cannot crash the process.
+// callLocker 调用 Locker 方法并把 panic 转为错误，避免后台续期与释放 goroutine
+// 崩溃整个进程。
+func callLocker(fn func() error) (err error) {
+	defer func() {
+		if v := recover(); v != nil {
+			err = fmt.Errorf("cron: locker panic: %v", v)
+		}
+	}()
+	return fn()
 }

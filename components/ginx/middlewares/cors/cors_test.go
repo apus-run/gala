@@ -163,3 +163,31 @@ func TestCORS(t *testing.T) {
 		}
 	}
 }
+
+func TestCORSCredentialsNeverReflectWildcardOrigin(t *testing.T) {
+	// Default allowOrigins=["*"] combined with WithAllowCredentials(true) must NOT
+	// reflect an arbitrary Origin with Access-Control-Allow-Credentials: true.
+	r := httptest.NewRequest(http.MethodGet, "http://localhost", nil)
+	r.Header.Set(originHeader, "https://evil.example.com")
+	w := httptest.NewRecorder()
+	ctx, _ := gin.CreateTestContext(w)
+	ctx.Request = r
+
+	NewCORS(WithAllowCredentials(true)).Build()(ctx)
+	assert.Empty(t, ctx.Writer.Header().Get(allowOrigin))
+	assert.Empty(t, ctx.Writer.Header().Get(allowCredentials))
+
+	// Explicit origin with credentials still works as expected.
+	r2 := httptest.NewRequest(http.MethodGet, "http://localhost", nil)
+	r2.Header.Set(originHeader, "https://app.example.com")
+	w2 := httptest.NewRecorder()
+	ctx2, _ := gin.CreateTestContext(w2)
+	ctx2.Request = r2
+
+	NewCORS(
+		WithAllowOrigins([]string{"https://app.example.com"}),
+		WithAllowCredentials(true),
+	).Build()(ctx2)
+	assert.Equal(t, "https://app.example.com", ctx2.Writer.Header().Get(allowOrigin))
+	assert.Equal(t, "true", ctx2.Writer.Header().Get(allowCredentials))
+}

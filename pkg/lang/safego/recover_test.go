@@ -33,7 +33,7 @@ func TestRecover(t *testing.T) {
 		}()
 
 		assert.Error(t, err)
-		assert.Contains(t, err.Error(), "panic occured")
+		assert.Contains(t, err.Error(), "panic occurred")
 		assert.Contains(t, err.Error(), originalErr.Error())
 	})
 }

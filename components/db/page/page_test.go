@@ -3,7 +3,9 @@ package page
 import (
 	"encoding/json"
 	"math"
+	"reflect"
 	"slices"
+	"strconv"
 	"testing"
 )
 
@@ -92,14 +94,15 @@ func TestFromPage(t *testing.T) {
 			// The existing API shares normalization but keeps its saturation contract.
 			// 旧 API 共用归一规则，但保留偏移溢出时饱和的兼容行为。
 			legacy := Params{Page: tt.page, Size: tt.size}
+			want := tt.want
 			if tt.wantErr {
-				if legacy.Offset() != math.MaxInt {
-					t.Fatal("legacy offset must saturate on overflow")
-				}
-				return
+				want = Pagination{Offset: math.MaxInt, Limit: legacy.Limit()}
 			}
-			if legacy.Offset() != got.Offset || legacy.Limit() != got.Limit {
-				t.Fatal("legacy pagination disagrees with FromPage")
+			if window := legacy.Pagination(); window != want {
+				t.Fatalf("Params.Pagination() = %+v, want %+v", window, want)
+			}
+			if legacy.Offset() != want.Offset || legacy.Limit() != want.Limit {
+				t.Fatalf("Params accessors disagree with %+v", want)
 			}
 		})
 	}
@@ -150,6 +153,185 @@ func TestNewPageJSON(t *testing.T) {
 	const want = `{"items":[],"total":5,"offset":15,"limit":10}`
 	if string(encoded) != want {
 		t.Fatalf("JSON = %s, want %s", encoded, want)
+	}
+}
+
+func TestNewSimplePage(t *testing.T) {
+	window := Pagination{Offset: 10, Limit: 2}
+	tests := []struct {
+		name    string
+		rows    []int
+		want    []int
+		hasMore bool
+	}{
+		{"empty", nil, []int{}, false},
+		{"exact page", []int{11, 12}, []int{11, 12}, false},
+		{"one extra row", []int{11, 12, 13}, []int{11, 12}, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := NewSimplePage(tt.rows, window)
+			if got.Items == nil || !slices.Equal(got.Items, tt.want) || got.HasMore != tt.hasMore {
+				t.Fatalf("got items %v, hasMore %v, want %v, %v", got.Items, got.HasMore, tt.want, tt.hasMore)
+			}
+			if got.Offset != window.Offset || got.Limit != window.Limit {
+				t.Fatalf("offset and limit = %d, %d, want %d, %d", got.Offset, got.Limit, window.Offset, window.Limit)
+			}
+		})
+	}
+}
+
+func TestNewSimplePageJSON(t *testing.T) {
+	encoded, err := json.Marshal(NewSimplePage[int](nil, Pagination{Offset: 10, Limit: 2}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const want = `{"items":[],"offset":10,"limit":2,"has_more":false}`
+	if string(encoded) != want {
+		t.Fatalf("JSON = %s, want %s", encoded, want)
+	}
+}
+
+func TestSimplePageNextCursor(t *testing.T) {
+	window := Pagination{Limit: 2}
+	for _, tt := range []struct {
+		name      string
+		page      SimplePage[int]
+		want      uint64
+		wantOK    bool
+		wantCalls []int
+	}{
+		{"one extra row", NewSimplePage([]int{105, 104, 103}, window), 104, true, []int{104}},
+		{"full final page", NewSimplePage([]int{105, 104}, window), 0, false, nil},
+		{"empty page", NewSimplePage[int](nil, window), 0, false, nil},
+		{"empty page with HasMore", SimplePage[int]{Limit: 2, HasMore: true}, 0, false, nil},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var calls []int
+			got, ok := tt.page.NextCursor(func(id int) uint64 {
+				calls = append(calls, id)
+				return uint64(id)
+			})
+			if got != tt.want || ok != tt.wantOK {
+				t.Errorf("NextCursor() = (%d, %t), want (%d, %t)", got, ok, tt.want, tt.wantOK)
+			}
+			if !slices.Equal(calls, tt.wantCalls) {
+				t.Errorf("position called with %v, want %v", calls, tt.wantCalls)
+			}
+		})
+	}
+}
+
+func TestPageMap(t *testing.T) {
+	const total int64 = 1<<32 + 7
+	window := Pagination{Offset: 11, Limit: 200}
+	var visited []int
+	got := NewPage([]int{8, 3}, total, window).Map(func(id int) string {
+		visited = append(visited, id)
+		return strconv.Itoa(id)
+	})
+	if !slices.Equal(visited, []int{8, 3}) || !slices.Equal(got.Items, []string{"8", "3"}) {
+		t.Fatalf("Map visited %v and returned %v, want [8 3] in that order", visited, got.Items)
+	}
+	if got.Total != total || got.Offset != window.Offset || got.Limit != window.Limit {
+		t.Fatalf("mapped metadata = (total %d, offset %d, limit %d), want (%d, %d, %d)",
+			got.Total, got.Offset, got.Limit, total, window.Offset, window.Limit)
+	}
+}
+
+func TestSimplePageMap(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		rows    []int
+		limit   int
+		hasMore bool
+	}{
+		{"one extra row", []int{8, 3, 5}, 2, true},
+		{"full final page", []int{8, 3}, 2, false},
+		{"partial final page", []int{8, 3}, 200, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			window := Pagination{Offset: 11, Limit: tc.limit}
+			var visited []int
+			got := NewSimplePage(tc.rows, window).Map(func(id int) string {
+				visited = append(visited, id)
+				return strconv.Itoa(id)
+			})
+			if !slices.Equal(visited, []int{8, 3}) || !slices.Equal(got.Items, []string{"8", "3"}) {
+				t.Fatalf("Map visited %v and returned %v, want [8 3] in that order", visited, got.Items)
+			}
+			if got.HasMore != tc.hasMore || got.Offset != window.Offset || got.Limit != window.Limit {
+				t.Fatalf("mapped metadata = (hasMore %t, offset %d, limit %d), want (%t, %d, %d)",
+					got.HasMore, got.Offset, got.Limit, tc.hasMore, window.Offset, window.Limit)
+			}
+		})
+	}
+}
+
+func TestMapEmptyItemsJSON(t *testing.T) {
+	convert := func(id int) string {
+		t.Fatalf("Map called the converter with %d on an empty page", id)
+		return ""
+	}
+	window := Pagination{Offset: 11, Limit: 200}
+	for _, tc := range []struct {
+		name   string
+		mapped any
+		want   string
+	}{
+		{"counted", NewPage[int](nil, 5, window).Map(convert),
+			`{"items":[],"total":5,"offset":11,"limit":200}`},
+		{"counted with nil items", Page[int]{Items: nil, Total: 5, Offset: 11, Limit: 200}.Map(convert),
+			`{"items":[],"total":5,"offset":11,"limit":200}`},
+		{"simple", NewSimplePage[int](nil, window).Map(convert),
+			`{"items":[],"offset":11,"limit":200,"has_more":false}`},
+		{"simple with has_more", SimplePage[int]{Offset: 11, Limit: 200, HasMore: true}.Map(convert),
+			`{"items":[],"offset":11,"limit":200,"has_more":true}`},
+		{"zero counted", Page[int]{}.Map(convert),
+			`{"items":[],"total":0,"offset":0,"limit":0}`},
+		{"zero simple", SimplePage[int]{}.Map(convert),
+			`{"items":[],"offset":0,"limit":0,"has_more":false}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assertPageJSON(t, tc.mapped, tc.want)
+		})
+	}
+}
+
+func TestMapByteItemsJSON(t *testing.T) {
+	window := Pagination{Offset: 11, Limit: 200}
+	toByte := func(value int) byte { return byte(value) }
+
+	t.Run("empty", func(t *testing.T) {
+		assertPageJSON(t, NewPage[int](nil, 5, window).Map(toByte),
+			`{"items":"","total":5,"offset":11,"limit":200}`)
+		assertPageJSON(t, NewSimplePage[int](nil, window).Map(toByte),
+			`{"items":"","offset":11,"limit":200,"has_more":false}`)
+	})
+	t.Run("two bytes", func(t *testing.T) {
+		rows := []int{0xfb, 0xff}
+		assertPageJSON(t, NewPage(rows, math.MaxInt32+1, window).Map(toByte),
+			`{"items":"+/8=","total":2147483648,"offset":11,"limit":200}`)
+		assertPageJSON(t, NewSimplePage(rows, window).Map(toByte),
+			`{"items":"+/8=","offset":11,"limit":200,"has_more":false}`)
+	})
+}
+
+func assertPageJSON(t *testing.T, page any, want string) {
+	t.Helper()
+	data, err := json.Marshal(page)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var gotFields, wantFields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &gotFields); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte(want), &wantFields); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(gotFields, wantFields) {
+		t.Errorf("%T JSON = %s, want %s", page, data, want)
 	}
 }
 
@@ -322,7 +504,8 @@ func TestNewMetaLargeTotal(t *testing.T) {
 	if meta.Total != math.MaxInt64 {
 		t.Fatalf("Total = %d, want %d", meta.Total, int64(math.MaxInt64))
 	}
-	if meta.TotalPages <= 0 {
-		t.Fatalf("TotalPages = %d, must stay positive", meta.TotalPages)
+	want := int(min(int64(math.MaxInt), int64(math.MaxInt64/10+1)))
+	if meta.TotalPages != want {
+		t.Fatalf("TotalPages = %d, want %d", meta.TotalPages, want)
 	}
 }

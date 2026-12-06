@@ -118,7 +118,7 @@ func (r *Registry) Register(ctx context.Context, instance *registry.ServiceInsta
 		// The agent may have applied the write before its response was lost.
 		// agent 可能在响应丢失之前已经应用了这次写入。
 		r.deregisterQuiet(payload.ID)
-		return fmt.Errorf("consul registry: register %s: %w", payload.ID, err)
+		return fmt.Errorf("registry/consul: register %s: %w", payload.ID, err)
 	}
 	eCtx, cancel := context.WithCancel(r.life.ctx)
 	e := &entry{svcID: payload.ID, checkID: payload.Check.CheckID,
@@ -154,7 +154,7 @@ func (r *Registry) Deregister(ctx context.Context, instance *registry.ServiceIns
 	if err := r.deregisterService(ctx, id); err != nil {
 		// Retain the stopped entry so Close can retry cleanup.
 		// 保留已停止的 entry，让 Close 还有机会重试清理。
-		return fmt.Errorf("consul registry: deregister %s: %w", id, err)
+		return fmt.Errorf("registry/consul: deregister %s: %w", id, err)
 	}
 	delete(r.entries, id)
 	return nil
@@ -174,7 +174,7 @@ func (r *Registry) Close() error {
 		for _, e := range r.entries {
 			e.halt()
 			if err := r.deregisterService(ctx, e.svcID); err != nil {
-				errs = append(errs, fmt.Errorf("deregister %s: %w", e.svcID, err))
+				errs = append(errs, fmt.Errorf("registry/consul: deregister %s: %w", e.svcID, err))
 			}
 		}
 		clear(r.entries)

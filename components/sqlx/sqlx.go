@@ -36,6 +36,7 @@ package sqlx
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"reflect"
 	"slices"
@@ -59,12 +60,12 @@ func NewDB(opts ...Option) (Provider, error) {
 
 	u, err := dburl.Parse(o.dsn)
 	if err != nil {
-		return nil, fmt.Errorf("unable to parse database URL: %w", err)
+		return nil, fmt.Errorf("sqlx: unable to parse database URL: %w", err)
 	}
 
 	sdb, err := Connect(u.Driver, u.DSN)
 	if err != nil {
-		return nil, fmt.Errorf("unable to connect to database: %w", err)
+		return nil, fmt.Errorf("sqlx: unable to connect to database: %w", err)
 	}
 
 	// Apply supplies defaults; pass explicit non-positive values through to database/sql.
@@ -184,7 +185,7 @@ func (db *DB) Transaction(ctx context.Context, fn func(ctx context.Context, tx *
 
 	if err = fn(ctx, tx); err != nil {
 		if rbErr := tx.Rollback(); rbErr != nil {
-			return fmt.Errorf("tx error: %w; rollback error: %v", err, rbErr)
+			return fmt.Errorf("sqlx: tx error: %w; rollback error: %v", err, rbErr)
 		}
 		return err
 	}
@@ -254,7 +255,7 @@ func insert(ctx context.Context, db mapExecer, m Modeler) (sql.Result, error) {
 	}
 
 	if len(names) == 0 {
-		return nil, fmt.Errorf("model %T has only zero key %q: no column to insert", m, keyName)
+		return nil, fmt.Errorf("sqlx: model %T has only zero key %q: no column to insert", m, keyName)
 	}
 
 	query := "INSERT INTO " + m.TableName() + "(" + strings.Join(names, ",") + ") VALUES (" + strings.Repeat(",?", len(names))[1:] + ")"
@@ -283,7 +284,7 @@ func update(ctx context.Context, db mapExecer, m Modeler) (sql.Result, error) {
 	}
 
 	if len(setClauses) == 0 {
-		return nil, fmt.Errorf("model %T has no non-key column to update", m)
+		return nil, fmt.Errorf("sqlx: model %T has no non-key column to update", m)
 	}
 
 	query := "UPDATE " + m.TableName() + " SET " + strings.Join(setClauses, ",") + " WHERE " + keyName + " = ?"
@@ -294,7 +295,7 @@ func update(ctx context.Context, db mapExecer, m Modeler) (sql.Result, error) {
 
 func bindModeler(mod Modeler, m *reflectx.Mapper) ([]string, []any, error) {
 	if mod == nil {
-		return nil, nil, fmt.Errorf("nil model")
+		return nil, nil, errors.New("sqlx: nil model")
 	}
 
 	// Validate before calling model methods or asking the mapper to inspect the type.
@@ -302,12 +303,12 @@ func bindModeler(mod Modeler, m *reflectx.Mapper) ([]string, []any, error) {
 	v := reflect.ValueOf(mod)
 	for v.Kind() == reflect.Ptr {
 		if v.IsNil() {
-			return nil, nil, fmt.Errorf("nil modeler %T", mod)
+			return nil, nil, fmt.Errorf("sqlx: nil modeler %T", mod)
 		}
 		v = v.Elem()
 	}
 	if v.Kind() != reflect.Struct {
-		return nil, nil, fmt.Errorf("model %T must be a struct or pointer to struct", mod)
+		return nil, nil, fmt.Errorf("sqlx: model %T must be a struct or pointer to struct", mod)
 	}
 
 	names := []string{}
@@ -318,7 +319,7 @@ func bindModeler(mod Modeler, m *reflectx.Mapper) ([]string, []any, error) {
 
 	for _, name := range names {
 		if strings.Contains(name, ".") {
-			return nil, nil, fmt.Errorf("nested struct field %q of %T not supported, use embedded (flattened) fields", name, mod)
+			return nil, nil, fmt.Errorf("sqlx: nested struct field %q of %T not supported, use embedded (flattened) fields", name, mod)
 		}
 	}
 	args, err := bindArgs(names, v, m)
@@ -326,7 +327,7 @@ func bindModeler(mod Modeler, m *reflectx.Mapper) ([]string, []any, error) {
 		return nil, nil, err
 	}
 	if !slices.Contains(names, mod.KeyName()) {
-		return nil, nil, fmt.Errorf("key column %q not found in %T", mod.KeyName(), mod)
+		return nil, nil, fmt.Errorf("sqlx: key column %q not found in %T", mod.KeyName(), mod)
 	}
 
 	return names, args, nil
@@ -337,14 +338,14 @@ func bindArgs(names []string, v reflect.Value, m *reflectx.Mapper) ([]any, error
 
 	err := m.TraversalsByNameFunc(v.Type(), names, func(i int, t []int) error {
 		if len(t) == 0 {
-			return fmt.Errorf("could not find field %q in type %s", names[i], v.Type())
+			return fmt.Errorf("sqlx: could not find field %q in type %s", names[i], v.Type())
 		}
 
 		val := v
 		for _, index := range t {
 			val = reflect.Indirect(val)
 			if !val.IsValid() {
-				return fmt.Errorf("nil embedded pointer for field %q in %s", names[i], v.Type())
+				return fmt.Errorf("sqlx: nil embedded pointer for field %q in %s", names[i], v.Type())
 			}
 			val = val.Field(index)
 		}

@@ -68,13 +68,13 @@ func (p *Producer) Close() error {
 
 func validateMessage(message *mq.Message) error {
 	if message == nil || !nsqclient.IsValidTopicName(message.Topic) {
-		return errors.New("nsq: invalid message or topic")
+		return errors.New("mq/nsq: invalid message or topic")
 	}
 	if message.Tag != "" || message.PartitionKey != "" || len(message.Properties) > 0 {
-		return fmt.Errorf("nsq: tags, properties or partition key: %w", mq.ErrUnsupported)
+		return fmt.Errorf("mq/nsq: tags, properties or partition key: %w", mq.ErrUnsupported)
 	}
 	if message.DeferDuration < 0 {
-		return errors.New("nsq: negative delay")
+		return errors.New("mq/nsq: negative delay")
 	}
 	return nil
 }
@@ -102,7 +102,7 @@ func (p *Producer) SendBatch(ctx context.Context, messages []*mq.Message) (mq.Se
 // | SendAsync 异步发送一条消息，结果经回调报告。
 func (p *Producer) SendAsync(ctx context.Context, callback mq.AsyncSendCallback, message *mq.Message) error {
 	if callback == nil {
-		return errors.New("nsq: callback is nil")
+		return errors.New("mq/nsq: callback is nil")
 	}
 	_, err := p.send(ctx, []*mq.Message{message}, callback)
 	return err
@@ -113,7 +113,7 @@ func (p *Producer) send(ctx context.Context, messages []*mq.Message, callback mq
 		return nil, err
 	}
 	if len(messages) == 0 {
-		return nil, errors.New("nsq: empty batch")
+		return nil, errors.New("mq/nsq: empty batch")
 	}
 	bodies := make([][]byte, len(messages))
 	for i, message := range messages {
@@ -121,10 +121,10 @@ func (p *Producer) send(ctx context.Context, messages []*mq.Message, callback mq
 			return nil, err
 		}
 		if message.Topic != messages[0].Topic {
-			return nil, errors.New("nsq: batch topics differ")
+			return nil, errors.New("mq/nsq: batch topics differ")
 		}
 		if len(messages) > 1 && message.DeferDuration != 0 {
-			return nil, fmt.Errorf("nsq: delayed batch: %w", mq.ErrUnsupported)
+			return nil, fmt.Errorf("mq/nsq: delayed batch: %w", mq.ErrUnsupported)
 		}
 		bodies[i] = bytes.Clone(message.Body)
 	}
@@ -158,7 +158,7 @@ func (p *Producer) send(ctx context.Context, messages []*mq.Message, callback mq
 				// Saturate the conversion rather than overflowing time.Duration.
 				// 饱和转换，而不是让 time.Duration 溢出。
 				if delay > time.Duration(1<<63-1)-(time.Millisecond-remainder) {
-					err = errors.New("nsq: delay overflows millisecond precision")
+					err = errors.New("mq/nsq: delay overflows millisecond precision")
 					break
 				}
 				delay += time.Millisecond - remainder

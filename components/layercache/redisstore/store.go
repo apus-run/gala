@@ -29,17 +29,17 @@ type Client interface {
 	Process(context.Context, redis.Cmder) error
 }
 
-// Store implements layercache.Remote over an application-owned Redis client.
-// Store 基于应用持有的 Redis 客户端实现 layercache.Remote。
+// Store implements layercache.Store over an application-owned Redis client.
+// Store 基于应用持有的 Redis 客户端实现 layercache.Store。
 type Store struct{ client Client }
 
-var _ layercache.Remote = (*Store)(nil)
+var _ layercache.Store = (*Store)(nil)
 
 // New validates the client without opening connections or changing its options.
 // New 校验客户端，不开连接、不改其选项。
 func New(client Client) (*Store, error) {
 	if client == nil {
-		return nil, errors.New("redisstore: client is required")
+		return nil, errors.New("layercache/redisstore: client is required")
 	}
 	// Client may be an application function adapter or another named nilable
 	// type, not only a pointer to a go-redis client.
@@ -49,7 +49,7 @@ func New(client Client) (*Store, error) {
 	switch value.Kind() {
 	case reflect.Chan, reflect.Func, reflect.Interface, reflect.Map, reflect.Pointer, reflect.Slice:
 		if value.IsNil() {
-			return nil, errors.New("redisstore: client is required")
+			return nil, errors.New("layercache/redisstore: client is required")
 		}
 	}
 	return &Store{client: client}, nil
@@ -64,24 +64,28 @@ if not value then return {false, -2} end
 return {value, redis.call('PTTL', KEYS[1])}`
 
 // Get reads the value and TTL of one key as an atomic snapshot | Get 以一次快照读取单个 key 的值与 TTL.
-func (s *Store) Get(ctx context.Context, key string) (layercache.RemoteEntry, error) {
+func (s *Store) Get(ctx context.Context, key string) (layercache.Entry, error) {
 	started := time.Now()
 	result, err := s.eval(ctx, getScript, key, false)
 	if err != nil {
-		return layercache.RemoteEntry{}, err
+		return layercache.Entry{}, err
 	}
-	return parseSnapshot(result, started)
+	entry, err := parseSnapshot(result, started)
+	if errors.Is(err, layercache.ErrCorrupt) {
+		return entry, fmt.Errorf("layercache/redisstore: get %q: %w", key, err)
+	}
+	return entry, err
 }
 
-func parseSnapshot(result any, started time.Time) (layercache.RemoteEntry, error) {
-	var zero layercache.RemoteEntry
+func parseSnapshot(result any, started time.Time) (layercache.Entry, error) {
+	var zero layercache.Entry
 	parts, ok := result.([]any)
 	if !ok || len(parts) != 2 {
-		return zero, fmt.Errorf("redisstore: malformed snapshot: %w", layercache.ErrCorrupt)
+		return zero, fmt.Errorf("malformed snapshot: %w", layercache.ErrCorrupt)
 	}
 	ms, ok := parts[1].(int64)
 	if !ok {
-		return zero, fmt.Errorf("redisstore: malformed PTTL: %w", layercache.ErrCorrupt)
+		return zero, fmt.Errorf("malformed PTTL: %w", layercache.ErrCorrupt)
 	}
 	switch {
 	case ms == -2:
@@ -100,7 +104,7 @@ func parseSnapshot(result any, started time.Time) (layercache.RemoteEntry, error
 	case []byte:
 		data = value
 	default:
-		return zero, fmt.Errorf("redisstore: malformed value: %w", layercache.ErrCorrupt)
+		return zero, fmt.Errorf("malformed value: %w", layercache.ErrCorrupt)
 	}
 	// Use request start, retaining its monotonic clock. Subtract one millisecond
 	// for Redis expiration precision and all response latency, never restarting TTL.
@@ -110,7 +114,7 @@ func parseSnapshot(result any, started time.Time) (layercache.RemoteEntry, error
 	if !time.Now().Before(deadline) {
 		return zero, layercache.ErrMiss
 	}
-	return layercache.RemoteEntry{Data: data, ExpiresAt: deadline}, nil
+	return layercache.Entry{Data: data, ExpiresAt: deadline}, nil
 }
 
 // Set stores data with a TTL and returns the effective expiry deadline | Set 存储 data 与 TTL，并返回实际过期时间点.
@@ -124,15 +128,28 @@ func (s *Store) Set(ctx context.Context, key string, data []byte, ttl time.Durat
 	// Redis 以毫秒精度存储过期时间。即使 TTL 恰好为整毫秒也要减一毫秒，
 	// 并以请求起点计算，让延迟绝不延长 L1 的生命期。
 	deadline := time.Now().Add((ms - 1) * time.Millisecond)
-	if err := s.process(ctx, redis.NewStatusCmd(ctx, "set", key, data, "px", int64(ms))); err != nil {
+	cmd := newSetCmd(ctx, key, data, ms)
+	if err := s.process(ctx, cmd); err != nil {
 		return time.Time{}, err
+	}
+	if cmd.Val() != "OK" {
+		return time.Time{}, layercache.ErrCorrupt
 	}
 	return deadline, nil
 }
 
-// Delete removes one key | Delete 删除单个 key.
+func newSetCmd(ctx context.Context, key string, data []byte, ms time.Duration) *oneShotCmd {
+	cmd := redis.NewCmd(ctx, "set", key, data, "px", int64(ms))
+	cmd.SetFirstKeyPos(1)
+	return &oneShotCmd{cmd}
+}
+
+// Delete removes one key without replaying after an ambiguous network failure.
+// Delete 删除单个 key，网络结果不明时不自动重放。
 func (s *Store) Delete(ctx context.Context, key string) error {
-	return s.process(ctx, redis.NewIntCmd(ctx, "del", key))
+	cmd := redis.NewCmd(ctx, "del", key)
+	cmd.SetFirstKeyPos(1)
+	return s.process(ctx, &oneShotCmd{cmd})
 }
 
 const conditionalScript = `local result = redis.call('SET', KEYS[1], ARGV[1], 'PX', ARGV[2], ARGV[3])
@@ -159,6 +176,10 @@ func (s *Store) SetIf(ctx context.Context, key string, data []byte, ttl time.Dur
 	if err != nil {
 		return time.Time{}, false, err
 	}
+	return conditionalResult(result, deadline)
+}
+
+func conditionalResult(result any, deadline time.Time) (time.Time, bool, error) {
 	n, ok := result.(int64)
 	if !ok || (n != 0 && n != 1) {
 		return time.Time{}, false, layercache.ErrCorrupt
@@ -169,11 +190,51 @@ func (s *Store) SetIf(ctx context.Context, key string, data []byte, ttl time.Dur
 	return deadline, true, nil
 }
 
+// The presence flag distinguishes a missing key from a stored empty string.
+const compareAndSwapScript = `local current = redis.call('GET', KEYS[1])
+if ARGV[1] == 'absent' then
+ if current then return 0 end
+elseif current ~= ARGV[2] then return 0 end
+if ARGV[4] == '0' then
+ redis.call('DEL', KEYS[1])
+else
+ redis.call('SET', KEYS[1], ARGV[3], 'PX', ARGV[4])
+end
+return 1`
+
+// CompareAndSwap compares bytes and publishes a replacement or deletion in a
+// single Redis operation. A lost reply is reported without replaying the CAS.
+func (s *Store) CompareAndSwap(ctx context.Context, key string, expected, replacement []byte, ttl time.Duration) (time.Time, bool, error) {
+	ms := ttl / time.Millisecond
+	var deadline time.Time
+	if replacement == nil {
+		if ttl != 0 {
+			return time.Time{}, false, layercache.ErrInvalidTTL
+		}
+	} else {
+		if ms <= 0 {
+			return time.Time{}, false, layercache.ErrInvalidTTL
+		}
+		deadline = time.Now().Add((ms - 1) * time.Millisecond)
+	}
+	match := "value"
+	if expected == nil {
+		match = "absent"
+	}
+	result, err := s.eval(ctx, compareAndSwapScript, key, true, match, expected, replacement, int64(ms))
+	if err != nil {
+		return time.Time{}, false, err
+	}
+	return conditionalResult(result, deadline)
+}
+
+var _ layercache.CompareAndSwapStore = (*Store)(nil)
+
 type pipeliner interface{ Pipeline() redis.Pipeliner }
 
-// MGet reads many keys, batching through a pipeline when available | MGet 批量读取多个 key，可用时经 pipeline 批处理.
-func (s *Store) MGet(ctx context.Context, keys []string) (map[string]layercache.RemoteEntry, error) {
-	out := make(map[string]layercache.RemoteEntry, len(keys))
+// GetMany reads many keys, batching through a pipeline when available | GetMany 批量读取多个 key，可用时经 pipeline 批处理.
+func (s *Store) GetMany(ctx context.Context, keys []string) (map[string]layercache.Entry, error) {
+	out := make(map[string]layercache.Entry, len(keys))
 	if len(keys) == 0 {
 		return out, nil
 	}
@@ -200,21 +261,25 @@ func (s *Store) MGet(ctx context.Context, keys []string) (map[string]layercache.
 	for key, cmd := range commands {
 		result, err := cmd.Result()
 		if err != nil {
-			errs = errors.Join(errs, fmt.Errorf("redisstore: get %q: %w", key, err))
-			continue
+			errs = errors.Join(errs, fmt.Errorf("layercache/redisstore: get %q: %w", key, err))
+			// A canceled cluster retry can mark the entire pipeline failed
+			// after healthy shards have already returned their snapshots.
+			if result == nil || (!errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, context.Canceled)) {
+				continue
+			}
 		}
 		e, err := parseSnapshot(result, started)
 		if err == nil {
 			out[key] = e
 		} else if !errors.Is(err, layercache.ErrMiss) {
-			errs = errors.Join(errs, fmt.Errorf("redisstore: get %q: %w", key, err))
+			errs = errors.Join(errs, fmt.Errorf("layercache/redisstore: get %q: %w", key, err))
 		}
 	}
 	return out, errs
 }
 
-// MSet writes many keys with one shared TTL, batching when available | MSet 以同一 TTL 批量写入多个 key，可用时经 pipeline 批处理.
-func (s *Store) MSet(ctx context.Context, values map[string][]byte, ttl time.Duration) (map[string]time.Time, error) {
+// SetMany writes many keys with one shared TTL, batching when available | SetMany 以同一 TTL 批量写入多个 key，可用时经 pipeline 批处理.
+func (s *Store) SetMany(ctx context.Context, values map[string][]byte, ttl time.Duration) (map[string]time.Time, error) {
 	out := make(map[string]time.Time, len(values))
 	if len(values) == 0 {
 		return out, nil
@@ -237,24 +302,34 @@ func (s *Store) MSet(ctx context.Context, values map[string][]byte, ttl time.Dur
 		return out, errs
 	}
 	pipe := client.Pipeline()
-	commands := make(map[string]*redis.StatusCmd, len(values))
+	commands := make(map[string]*redis.Cmd, len(values))
 	deadline := time.Now().Add((ms - 1) * time.Millisecond)
 	for key, data := range values {
-		commands[key] = pipe.Set(ctx, key, data, ms*time.Millisecond)
+		// Replaying a SET after a lost reply can replace a newer writer
+		// and restart the TTL. Allow redirects, but never replay on EOF.
+		cmd := newSetCmd(ctx, key, data, ms)
+		commands[key] = cmd.Cmd
+		if err := pipe.Process(ctx, cmd); err != nil {
+			return out, err
+		}
 	}
 	_, errs := pipe.Exec(ctx)
 	for key, cmd := range commands {
-		if err := cmd.Err(); err == nil {
+		reply, err := cmd.Result()
+		if reply == "OK" && (err == nil || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)) {
 			out[key] = deadline
-		} else {
-			errs = errors.Join(errs, fmt.Errorf("redisstore: set %q: %w", key, err))
+		} else if err == nil {
+			err = fmt.Errorf("missing SET acknowledgement: %w", layercache.ErrCorrupt)
+		}
+		if err != nil {
+			errs = errors.Join(errs, fmt.Errorf("layercache/redisstore: set %q: %w", key, err))
 		}
 	}
 	return out, errs
 }
 
-var _ layercache.ConditionalRemote = (*Store)(nil)
-var _ layercache.BatchRemote = (*Store)(nil)
+var _ layercache.ConditionalStore = (*Store)(nil)
+var _ layercache.BatchStore = (*Store)(nil)
 
 const leaseScript = `local owner = redis.call('GET', KEYS[1])
 if not owner or owner == ARGV[1] then
@@ -280,24 +355,13 @@ func (s *Store) AcquireLease(ctx context.Context, key, owner string, ttl time.Du
 	if err != nil {
 		return time.Time{}, false, err
 	}
-	n, ok := value.(int64)
-	if !ok || (n != 0 && n != 1) {
-		return time.Time{}, false, layercache.ErrCorrupt
-	}
-	if n == 0 {
-		return time.Time{}, false, nil
-	}
-	return deadline, true, nil
+	return conditionalResult(value, deadline)
 }
 
-var _ layercache.LeaseRemote = (*Store)(nil)
+var _ layercache.LeaseStore = (*Store)(nil)
 
-// Only commands whose boolean outcome can be changed by a retry use this
-// wrapper. MOVED/ASK routing still works; ambiguous network failures surface to
-// the coordinator so it fences old work instead of claiming a definite rejection.
-// 只有布尔结果可能被重试改变的命令才用此包装。MOVED/ASK 路由仍然有效；
-// 结果不明的网络失败直接暴露给协调器，让它栅栏化旧工作，
-// 而不是谎报一个确定的拒绝。
+// oneShotCmd permits MOVED/ASK routing while disabling retries after an
+// ambiguous network failure on conditional writes and batch publication.
 type oneShotCmd struct{ *redis.Cmd }
 
 // NoRetry forbids automatic retries of this ambiguous command | NoRetry 禁止对该结果不明的命令自动重试.

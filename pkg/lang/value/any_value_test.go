@@ -1800,7 +1800,7 @@ func TestAnyValue_AsString(t *testing.T) {
 					"hhh":  "sss",
 				},
 			},
-			err: errors.New("未兼容类型，暂时无法转换"),
+			err: errors.New("value: 未兼容类型，暂时无法转换"),
 		},
 	}
 

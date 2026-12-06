@@ -3,6 +3,7 @@ package etcd
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -30,7 +31,7 @@ type Discovery struct {
 // 可以独立于 Registry 使用.
 func NewDiscovery(client *clientv3.Client) (*Discovery, error) {
 	if client == nil {
-		return nil, fmt.Errorf("etcd registry: nil client")
+		return nil, errors.New("registry/etcd: nil client")
 	}
 	return &Discovery{client: client, life: newLifetime(client.Ctx())}, nil
 }
@@ -103,7 +104,7 @@ func (d *Discovery) Subscribe(ctx context.Context, serviceName string) (<-chan r
 	case response, ok := <-watch:
 		if !ok {
 			done()
-			return nil, fmt.Errorf("etcd registry: watch closed before creation")
+			return nil, errors.New("registry/etcd: watch closed before creation")
 		}
 		if err := response.Err(); err != nil {
 			done()
@@ -111,7 +112,7 @@ func (d *Discovery) Subscribe(ctx context.Context, serviceName string) (<-chan r
 		}
 		if !response.Created {
 			done()
-			return nil, fmt.Errorf("etcd registry: missing watch creation acknowledgement")
+			return nil, errors.New("registry/etcd: missing watch creation acknowledgement")
 		}
 	}
 
@@ -162,13 +163,13 @@ func (d *Discovery) Subscribe(ctx context.Context, serviceName string) (<-chan r
 func decodeInstance(kv *mvccpb.KeyValue) (*registry.ServiceInstance, error) {
 	var ins registry.ServiceInstance
 	if err := json.Unmarshal(kv.Value, &ins); err != nil {
-		return nil, fmt.Errorf("etcd registry: decode %q: %w", kv.Key, err)
+		return nil, fmt.Errorf("registry/etcd: decode %q: %w", kv.Key, err)
 	}
 	if err := ins.Validate(); err != nil {
 		return nil, err
 	}
 	if ins.ID == "" || string(kv.Key) != defaultPrefix+"/"+ins.Name+"/"+ins.ID {
-		return nil, fmt.Errorf("etcd registry: instance does not match key %q", kv.Key)
+		return nil, fmt.Errorf("registry/etcd: instance does not match key %q", kv.Key)
 	}
 	return &ins, nil
 }
@@ -187,10 +188,10 @@ func decodeEvent(event *clientv3.Event) (registry.Event, error) {
 		name, id, found := strings.Cut(key, "/")
 		ins := &registry.ServiceInstance{Name: name, ID: id}
 		if !ok || !found || id == "" || ins.Validate() != nil {
-			return registry.Event{}, fmt.Errorf("etcd registry: invalid deletion key %q", event.Kv.Key)
+			return registry.Event{}, fmt.Errorf("registry/etcd: invalid deletion key %q", event.Kv.Key)
 		}
 		return registry.Event{Type: registry.EventTypeDelete, Instance: ins}, nil
 	default:
-		return registry.Event{}, fmt.Errorf("etcd registry: unknown event type %v", event.Type)
+		return registry.Event{}, fmt.Errorf("registry/etcd: unknown event type %v", event.Type)
 	}
 }

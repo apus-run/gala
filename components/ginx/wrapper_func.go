@@ -64,61 +64,22 @@ func GetClaims(ctx *gin.Context) (func() jwt.Claims, bool) {
 func W(fn func(ctx *Context) (Result, error)) gin.HandlerFunc {
 	return func(ctx *gin.Context) {
 		res, err := fn(&Context{Context: ctx})
-		if errors.Is(err, ErrNoResponse) {
-			slog.Debug("不需要响应", slog.Any("err", err))
-			return
-		}
-		if errors.Is(err, ErrUnauthorized) {
-			slog.Debug("未授权", slog.Any("err", err))
-			ctx.AbortWithStatus(http.StatusUnauthorized)
-			return
-		}
-		if err != nil {
-			httpStatus := httpStatusFromError(err)
-			slog.Error("执行业务逻辑失败",
-				slog.Any("err", err),
-				slog.Int("http_status", httpStatus))
-			ctx.JSON(httpStatus, res)
-			return
-		}
-		ctx.JSON(http.StatusOK, res)
+		writeResult(ctx, res, err)
 	}
 }
 
 // B binds the request body into Req via ShouldBind, then behaves like W;
-// binding failures abort with 400 | B 先用 ShouldBind 把请求绑定到 Req，
-// 之后行为同 W；绑定失败以 400 中止。
+// binding failures abort with 400 (or 413 when the body exceeds http.MaxBytesReader)
+// | B 先用 ShouldBind 把请求绑定到 Req，之后行为同 W；绑定失败以 400 中止
+// （请求体超出 http.MaxBytesReader 上限时返回 413）。
 func B[Req any](fn func(ctx *Context, req Req) (Result, error)) gin.HandlerFunc {
 	return func(ctx *gin.Context) {
-		var req Req
-		if err := ctx.ShouldBind(&req); err != nil {
-			slog.Debug("绑定参数失败", slog.Any("err", err))
-			ctx.AbortWithStatusJSON(http.StatusBadRequest, Result{
-				Code: http.StatusBadRequest,
-				Msg:  err.Error(),
-				Data: gin.H{},
-			})
+		req, ok := bindRequest[Req](ctx)
+		if !ok {
 			return
 		}
 		res, err := fn(&Context{Context: ctx}, req)
-		if errors.Is(err, ErrNoResponse) {
-			slog.Debug("不需要响应", slog.Any("err", err))
-			return
-		}
-		if errors.Is(err, ErrUnauthorized) {
-			slog.Debug("未授权", slog.Any("err", err))
-			ctx.AbortWithStatus(http.StatusUnauthorized)
-			return
-		}
-		if err != nil {
-			httpStatus := httpStatusFromError(err)
-			slog.Error("执行业务逻辑失败",
-				slog.Any("err", err),
-				slog.Int("http_status", httpStatus))
-			ctx.JSON(httpStatus, res)
-			return
-		}
-		ctx.JSON(http.StatusOK, res)
+		writeResult(ctx, res, err)
 	}
 }
 
@@ -139,24 +100,7 @@ func WC(fn func(*gin.Context, func() jwt.Claims) (Result, error)) gin.HandlerFun
 		// TODO 可以在这里放一些可观测性的中间件
 
 		res, err := fn(ctx, claims)
-		if errors.Is(err, ErrNoResponse) {
-			slog.Debug("不需要响应", slog.Any("err", err))
-			return
-		}
-		if errors.Is(err, ErrUnauthorized) {
-			slog.Debug("未授权", slog.Any("err", err))
-			ctx.AbortWithStatus(http.StatusUnauthorized)
-			return
-		}
-		if err != nil {
-			httpStatus := httpStatusFromError(err)
-			slog.Error("执行业务逻辑失败",
-				slog.Any("err", err),
-				slog.Int("http_status", httpStatus))
-			ctx.JSON(httpStatus, res)
-			return
-		}
-		ctx.JSON(http.StatusOK, res)
+		writeResult(ctx, res, err)
 	}
 }
 
@@ -164,14 +108,8 @@ func WC(fn func(*gin.Context, func() jwt.Claims) (Result, error)) gin.HandlerFun
 // | BC 把请求绑定到 Req 并传入 claims，相当于 B 与 WC 的结合。
 func BC[Req any](fn func(*gin.Context, Req, func() jwt.Claims) (Result, error)) gin.HandlerFunc {
 	return func(ctx *gin.Context) {
-		var req Req
-		if err := ctx.ShouldBind(&req); err != nil {
-			slog.Debug("绑定参数失败", slog.Any("err", err))
-			ctx.AbortWithStatusJSON(http.StatusBadRequest, Result{
-				Code: http.StatusBadRequest,
-				Msg:  err.Error(),
-				Data: gin.H{},
-			})
+		req, ok := bindRequest[Req](ctx)
+		if !ok {
 			return
 		}
 
@@ -187,25 +125,52 @@ func BC[Req any](fn func(*gin.Context, Req, func() jwt.Claims) (Result, error)) 
 		// TODO 可以在这里放一些可观测性的中间件
 
 		res, err := fn(ctx, req, claims)
-		if errors.Is(err, ErrNoResponse) {
-			slog.Debug("不需要响应", slog.Any("err", err))
-			return
-		}
-		if errors.Is(err, ErrUnauthorized) {
-			slog.Debug("未授权", slog.Any("err", err))
-			ctx.AbortWithStatus(http.StatusUnauthorized)
-			return
-		}
-		if err != nil {
-			httpStatus := httpStatusFromError(err)
-			slog.Error("执行业务逻辑失败",
-				slog.Any("err", err),
-				slog.Int("http_status", httpStatus))
-			ctx.JSON(httpStatus, res)
-			return
-		}
-		ctx.JSON(http.StatusOK, res)
+		writeResult(ctx, res, err)
 	}
+}
+
+func bindRequest[Req any](ctx *gin.Context) (Req, bool) {
+	var req Req
+	if err := ctx.ShouldBind(&req); err != nil {
+		slog.Debug("绑定参数失败", slog.Any("err", err))
+		var maxBytesErr *http.MaxBytesError
+		if errors.As(err, &maxBytesErr) {
+			ctx.AbortWithStatusJSON(http.StatusRequestEntityTooLarge, Result{
+				Code: http.StatusRequestEntityTooLarge,
+				Msg:  http.StatusText(http.StatusRequestEntityTooLarge),
+				Data: gin.H{},
+			})
+			return req, false
+		}
+		ctx.AbortWithStatusJSON(http.StatusBadRequest, Result{
+			Code: http.StatusBadRequest,
+			Msg:  err.Error(),
+			Data: gin.H{},
+		})
+		return req, false
+	}
+	return req, true
+}
+
+func writeResult(ctx *gin.Context, res Result, err error) {
+	if errors.Is(err, ErrNoResponse) {
+		slog.Debug("不需要响应", slog.Any("err", err))
+		return
+	}
+	if errors.Is(err, ErrUnauthorized) {
+		slog.Debug("未授权", slog.Any("err", err))
+		ctx.AbortWithStatus(http.StatusUnauthorized)
+		return
+	}
+	if err != nil {
+		httpStatus := httpStatusFromError(err)
+		slog.Error("执行业务逻辑失败",
+			slog.Any("err", err),
+			slog.Int("http_status", httpStatus))
+		ctx.AbortWithStatusJSON(httpStatus, res)
+		return
+	}
+	ctx.JSON(http.StatusOK, res)
 }
 
 type httpStatusError interface {

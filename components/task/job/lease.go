@@ -186,7 +186,7 @@ func (r *Registry) runWithLease(ctx context.Context, inv Invocation, fn Func, pr
 				// 调用。若派生自 base，慢速 Refresh 会让 Run（经 refresher.Wait）在
 				// 任务已返回后最多阻塞一个获取超时。
 				rctx, cancel := context.WithTimeout(refreshCtx, lc.acquireTimeout)
-				err := locker.Refresh(rctx)
+				err := callLocker(func() error { return locker.Refresh(rctx) })
 				cancel()
 				if err != nil {
 					// A canceled refreshCtx means Run is stopping: the abort is

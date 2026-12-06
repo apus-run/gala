@@ -58,7 +58,7 @@ func run(ctx context.Context) error {
 	// 1. 登录。调用方此时已校验过密码。
 	pair, err := auth.Issue(ctx, "user-1001")
 	if err != nil {
-		return fmt.Errorf("login: %w", err)
+		return fmt.Errorf("session: login: %w", err)
 	}
 	fmt.Printf("login: access expires in %ds\n", pair.ExpiresIn)
 
@@ -77,11 +77,11 @@ func run(ctx context.Context) error {
 	// 3. 访问令牌过期。客户端用刷新令牌换新令牌对。
 	time.Sleep(2100 * time.Millisecond)
 	if _, err := auth.ParseAccess(ctx, pair.AccessToken); err == nil {
-		return errors.New("expired access token was accepted")
+		return errors.New("session: expired access token was accepted")
 	}
 	next, err := auth.Refresh(ctx, pair.RefreshToken)
 	if err != nil {
-		return fmt.Errorf("refresh: %w", err)
+		return fmt.Errorf("session: refresh: %w", err)
 	}
 	fmt.Println("refresh: new pair issued, old refresh token consumed")
 
@@ -90,16 +90,16 @@ func run(ctx context.Context) error {
 	if _, err := auth.Refresh(ctx, pair.RefreshToken); errors.Is(err, authn.ErrSessionInvalid) {
 		fmt.Println("replay: old refresh token rejected")
 	} else {
-		return fmt.Errorf("replay of consumed refresh token: got %v", err)
+		return fmt.Errorf("session: replay of consumed refresh token: got %v", err)
 	}
 
 	// 5. Logout revokes the whole session, including the new pair.
 	// 5. 登出吊销整个会话，包括新令牌对。
 	if err := auth.Logout(ctx, next.AccessToken); err != nil {
-		return fmt.Errorf("logout: %w", err)
+		return fmt.Errorf("session: logout: %w", err)
 	}
 	if err := call(handler, next.AccessToken); err == nil {
-		return errors.New("access after logout was accepted")
+		return errors.New("session: access after logout was accepted")
 	}
 	fmt.Println("logout: session revoked, API rejects the token")
 	return nil

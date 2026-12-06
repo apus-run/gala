@@ -90,6 +90,12 @@ func TestCommitOnlyAfterSuccess(t *testing.T) {
 			if (err != nil) != (mode != "success") {
 				t.Fatalf("error=%v", err)
 			}
+			if mode == "panic" && err.Error() != "panic occurred, reason=boom" {
+				t.Fatalf("dead-letter panic reason = %q", err)
+			}
+			if mode == "commit_error" && err.Error() != "kafka: commit: handler failed" {
+				t.Fatalf("dead-letter commit reason = %q", err)
+			}
 			if (mode == "error" || mode == "commit_error") && !errors.Is(err, failure) {
 				t.Fatalf("error lost: %v", err)
 			}

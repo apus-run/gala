@@ -5,17 +5,18 @@
 // NewDB accepts any gorm Dialector and always enables TranslateError, so
 // driver errors surface as gorm.ErrDuplicatedKey and friends regardless of
 // the database in use. DB(ctx) returns a session bound to the caller's
-// context; TX stores the transaction in the context and nested TX calls
-// degrade to savepoints. A transaction context must not be used across
-// goroutines: sql.Tx does not support concurrent queries.
+// context. TX uses GORM transactions and nested savepoints by default.
+// Pass WithMaster to DB when a read needs the latest committed data.
 // NewDB 接受任意 gorm Dialector 并强制开启 TranslateError，驱动错误统一翻译为
 // gorm.ErrDuplicatedKey 等，与具体数据库无关。DB(ctx) 返回绑定调用方 context
-// 的会话；TX 把事务放进 context，嵌套 TX 自动降级为 savepoint。事务 context
-// 不能跨 goroutine 并发使用：sql.Tx 不支持并发查询。
+// 的会话。TX 使用 GORM 事务，嵌套调用默认使用保存点。需要写后读主时，
+// 业务可用 DB(ctx, WithMaster()) 显式选择写库。
 //
-// Query and repository helpers live in subpackages (where, page, repo, ...);
-// this package stays at the session/transaction layer.
-// 查询与仓储辅助在子包中（where、page、repo 等），本包只停留在会话与事务这一层。
+// This module includes store for model CRUD and registry for model migrations.
+// Separate modules provide pagination (page), GORM filters (where) and a
+// chainable repository (repo).
+// store 和 registry 随 db 发布，分别负责模型读写和迁移注册。
+// page、where、repo 是独立模块，分别提供分页、GORM 查询条件和链式仓储接口。
 //
 // # Features | 功能
 //

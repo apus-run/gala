@@ -88,6 +88,25 @@ func UploadTaskFromMultipart(key string, header *multipart.FileHeader, opts ...U
 	}
 }
 
+// UploadTaskFromStorage creates a task that streams srcKey from src to dstKey.
+// Each Open calls src.Read with the task context. UploadAll closes the stream
+// after the upload, and opts apply to the destination object.
+// UploadTaskFromStorage 在任务执行时读取 srcKey，将内容上传到 dstKey。opts 配置目标对象。
+func UploadTaskFromStorage(dstKey string, src Storage, srcKey string, opts ...UploadOpt) UploadTask {
+	return UploadTask{
+		Key: dstKey, Opts: append([]UploadOpt(nil), opts...),
+		Open: func(ctx context.Context) (io.ReadCloser, error) {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			if src == nil {
+				return nil, invalidArgument("source storage is nil")
+			}
+			return src.Read(ctx, srcKey)
+		},
+	}
+}
+
 // sourceError keeps the OS error category without exposing the local absolute
 // path in the error text.
 // sourceError 保留操作系统错误类别，不在错误文本中暴露本地绝对路径。

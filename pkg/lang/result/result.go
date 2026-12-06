@@ -90,7 +90,7 @@ func OK[T any](v T) R[T] {
 // ⚠️ 警告：传入 nil 错误会导致 ❌PANIC❌！
 func Err[T any](e error) R[T] {
 	if value.IsNil(e) {
-		panic(fmt.Errorf("expected a non-nil error, but found nil error with type %T", e))
+		panic(fmt.Errorf("result: expected a non-nil error, but found nil error with type %T", e))
 	}
 	return R[T]{err: e}
 }
@@ -167,7 +167,7 @@ func (r R[T]) IfErr(f func(error)) {
 
 func checkErr(e error) {
 	if e != nil && value.IsNil(e) {
-		panic(fmt.Errorf("error with type %T is nil", e))
+		panic(fmt.Errorf("result: error with type %T is nil", e))
 	}
 }
 

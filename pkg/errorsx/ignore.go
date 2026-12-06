@@ -8,7 +8,9 @@ func Ignore[T any](val T, err error) T {
 }
 
 // IgnoreRuntime is a runtime version of errorsx.Ignore().
-// IgnoreRuntime 是 errorsx.Ignore() 的运行时版本。
+//
+// Deprecated: use the generic Ignore function instead.
+// Deprecated: 请改用泛型版本的 Ignore。
 func IgnoreRuntime(val any, err error) any {
 	return val
 }

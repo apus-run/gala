@@ -48,7 +48,7 @@ func (m *JsonArray[T]) Scan(value any) error {
 	case string:
 		data = []byte(v)
 	default:
-		return fmt.Errorf("failed to unmarshal JsonArray value: %q", value)
+		return fmt.Errorf("types: failed to unmarshal JsonArray value: %q", value)
 	}
 
 	if len(data) == 0 {

@@ -36,11 +36,11 @@ func TestLoadModes(t *testing.T) {
 	if err != nil || m["N"] == nil || r.calls != 1 || r.prefix {
 		t.Fatal(m, err)
 	}
-	if ch, err := doc.Watch(t.Context()); ch != nil || err == nil || err.Error() != "watch unsupported" || r.calls != 1 {
+	if ch, err := doc.Watch(t.Context()); ch != nil || err == nil || err.Error() != "conf/etcd: watch unsupported" || r.calls != 1 {
 		t.Fatal(ch, err)
 	}
 	r.pairs[0].Value = []byte("SECRET")
-	if _, err := doc.Load(t.Context()); err == nil || err.Error() != "decode failed at line 1, column 1" {
+	if _, err := doc.Load(t.Context()); err == nil || err.Error() != "conf/document: decode failed at line 1, column 1" {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct{ prefix, key string }{{"app", "app/"}, {"app/", "app/"}, {"/app", "/app/"}, {"/", "/"}} {
@@ -65,7 +65,7 @@ func TestLoadModes(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.err = errors.New("SECRET")
-	if _, err := doc.Load(t.Context()); err == nil || err.Error() != "read failed" {
+	if _, err := doc.Load(t.Context()); err == nil || err.Error() != "conf/remote: read failed" {
 		t.Fatal(err)
 	}
 }

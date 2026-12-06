@@ -239,14 +239,14 @@ func TestNewDB_Success(t *testing.T) {
 }
 
 func TestNewDB_BadDSN(t *testing.T) {
-	if _, err := NewDB(WithDSN("not a url ::: %%%")); err == nil || !strings.HasPrefix(err.Error(), "unable to parse database URL:") || errors.Unwrap(err) == nil {
+	if _, err := NewDB(WithDSN("not a url ::: %%%")); err == nil || !strings.HasPrefix(err.Error(), "sqlx: unable to parse database URL:") || errors.Unwrap(err) == nil {
 		t.Fatalf("expected wrapped parse error, got %v", err)
 	}
 }
 
 func TestNewDB_UnknownDriver(t *testing.T) {
 	// dburl 解析成功但驱动未注册时应返回连接错误
-	if _, err := NewDB(WithDSN("postgres://localhost/x")); err == nil || !strings.HasPrefix(err.Error(), "unable to connect to database:") || errors.Unwrap(err) == nil || !strings.Contains(err.Error(), "unknown driver") {
+	if _, err := NewDB(WithDSN("postgres://localhost/x")); err == nil || !strings.HasPrefix(err.Error(), "sqlx: unable to connect to database:") || errors.Unwrap(err) == nil || !strings.Contains(err.Error(), "unknown driver") {
 		t.Fatalf("expected wrapped unregistered-driver error after successful URL parsing, got %v", err)
 	}
 }

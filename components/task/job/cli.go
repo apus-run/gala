@@ -15,16 +15,18 @@ import (
 // RunCLI triggers one job from command-line style arguments.
 //
 // Flags: --job names the registered job (required), --job-data is the payload
-// ("-" reads stdin when stdin is non-nil; empty means no payload), and
-// --job-header is a semicolon-separated list of key=value pairs, each split on
-// its first "=" and added to Invocation.Header. The FlagSet is named "job" and
-// its output is discarded: RunCLI never prints, exits or logs, it returns
-// errors for the caller to report.
+// ("-" reads stdin when stdin is non-nil; empty means no payload),
+// --job-run-id sets an optional Invocation.RunID, and --job-header is a
+// semicolon-separated list of key=value pairs, each split on its first "=" and
+// added to Invocation.Header. Extra positional arguments are rejected. The
+// FlagSet is named "job" and its output is discarded: RunCLI never prints,
+// exits or logs, it returns errors for the caller to report.
 // RunCLI 以命令行风格的参数触发一次任务。
 //
 // 参数：--job 指定已注册的任务（必填），--job-data 是 payload（"-" 表示在
-// stdin 非 nil 时读取 stdin；空值表示无 payload），--job-header 是分号分隔的
-// key=value 列表，每项在第一个 "=" 处拆分并加入 Invocation.Header。FlagSet 名为
+// stdin 非 nil 时读取 stdin；空值表示无 payload），--job-run-id 设置可选的
+// Invocation.RunID，--job-header 是分号分隔的 key=value 列表，每项在第一个
+// "=" 处拆分并加入 Invocation.Header。多余的位置参数会被拒绝。FlagSet 名为
 // "job" 且输出被丢弃：RunCLI 不打印、不退出、不记录日志，而是返回错误由调用方
 // 处理。
 func (r *Registry) RunCLI(ctx context.Context, args []string, stdin io.Reader) error {
@@ -33,15 +35,20 @@ func (r *Registry) RunCLI(ctx context.Context, args []string, stdin io.Reader) e
 
 	var (
 		name    string
+		runID   string
 		data    string
 		headers string
 	)
 	fs.StringVar(&name, "job", "", "name of the registered job to run")
+	fs.StringVar(&runID, "job-run-id", "", "optional run id for the invocation")
 	fs.StringVar(&data, "job-data", "", `payload for the job; "-" reads stdin`)
 	fs.StringVar(&headers, "job-header", "", "semicolon-separated key=value invocation headers")
 
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+	if fs.NArg() > 0 {
+		return fmt.Errorf("job: unexpected arguments: %v", fs.Args())
 	}
 
 	if name == "" {
@@ -56,7 +63,7 @@ func (r *Registry) RunCLI(ctx context.Context, args []string, stdin io.Reader) e
 		return fmt.Errorf("%w: %q", ErrNotFound, name)
 	}
 
-	inv := Invocation{Name: name}
+	inv := Invocation{Name: name, RunID: runID}
 
 	switch {
 	case data == "-":

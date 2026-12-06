@@ -34,11 +34,11 @@ import (
 // errors.Is instead of matching message text.
 // ErrInvalidTTL 表示 CreateSession 收到了非正的 TTL。所有后端都返回它（可能被包装），
 // storetest 也这样断言，所以调用方可以依赖 errors.Is，不必匹配错误文本。
-var ErrInvalidTTL = errors.New("session TTL must be positive")
+var ErrInvalidTTL = errors.New("authn/store: session TTL must be positive")
 
 // ErrTTLTooSmall means RotateSession received a TTL below one millisecond.
 // ErrTTLTooSmall 表示 RotateSession 收到了小于一毫秒的 TTL。
-var ErrTTLTooSmall = errors.New("session TTL must be at least one millisecond")
+var ErrTTLTooSmall = errors.New("authn/store: session TTL must be at least one millisecond")
 
 // Storer is the token-revocation storage interface | 令牌吊销存储接口.
 type Storer interface {

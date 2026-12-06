@@ -37,7 +37,7 @@ const (
 
 // sizeUnits maps a lower-case unit to its size in bytes. All units are binary.
 // sizeUnits 把小写单位映射到字节大小，所有单位都是二进制。
-var sizeUnits = map[string]float64{
+var sizeUnits = map[string]uint64{
 	"": 1, "b": 1, "byte": 1, "bytes": 1,
 	"k": kib, "kb": kib, "ki": kib, "kib": kib, "kilobyte": kib,
 	"m": mib, "mb": mib, "mi": mib, "mib": mib, "mebibyte": mib,
@@ -49,7 +49,8 @@ var sizeUnits = map[string]float64{
 
 // ParseSize converts a size such as "10", "1.5K", "64 MB" or "2GiB" to bytes.
 // Units are case-insensitive and binary (1K = 1024). It returns an error for
-// a malformed number, an unknown unit, or a value that overflows int64.
+// a malformed number, an unknown unit, or a byte count that overflows int64.
+// Fractions of a byte are discarded after unit conversion.
 // ParseSize 把 "10"、"1.5K"、"64 MB"、"2GiB" 这类大小转换为字节。
 // 单位不区分大小写，按二进制（1K = 1024）。数字非法、单位未知或
 // 溢出 int64 时返回错误。
@@ -59,16 +60,27 @@ func ParseSize(s string) (int64, error) {
 	if i < 0 {
 		i = len(s)
 	}
-	num, err := strconv.ParseFloat(s[:i], 64)
-	if err != nil {
+	number := s[:i]
+	whole, fraction, _ := strings.Cut(number, ".")
+	if (whole == "" && fraction == "") || strings.Contains(fraction, ".") {
 		return 0, fmt.Errorf("fileutils: invalid size %q", s)
 	}
 	mult, ok := sizeUnits[strings.ToLower(strings.TrimSpace(s[i:]))]
 	if !ok {
 		return 0, fmt.Errorf("fileutils: unknown size unit in %q", s)
 	}
-	if v := num * mult; v < math.MaxInt64 {
-		return int64(v), nil
+	if whole == "" {
+		whole = "0"
 	}
-	return 0, fmt.Errorf("fileutils: size %q overflows int64", s)
+	units, err := strconv.ParseUint(whole, 10, 64)
+	// Decimal multiplication from right to left. Only the carry crosses
+	// the decimal point. Each intermediate is below 10 * EiB, fitting uint64.
+	var extraBytes uint64
+	for j := len(fraction) - 1; j >= 0; j-- {
+		extraBytes = (uint64(fraction[j]-'0')*mult + extraBytes) / 10
+	}
+	if err != nil || units > (math.MaxInt64-extraBytes)/mult {
+		return 0, fmt.Errorf("fileutils: size %q overflows int64", s)
+	}
+	return int64(units*mult + extraBytes), nil
 }

@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"errors"
 	"io"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -32,6 +33,70 @@ func readAll(t *testing.T, r *sse.Reader) []ev {
 			t.Fatalf("Next: %v", err)
 		}
 		out = append(out, ev{e.ID, e.Type, string(e.Data), e.Retry})
+	}
+}
+
+type observedResponseBody struct {
+	source     *strings.Reader
+	readCalls  int
+	closeCalls int
+}
+
+func (b *observedResponseBody) Read(p []byte) (int, error) {
+	b.readCalls++
+	return b.source.Read(p)
+}
+
+func (b *observedResponseBody) Close() error {
+	b.closeCalls++
+	return nil
+}
+
+func TestNewResponseReader(t *testing.T) {
+	for _, tt := range []struct {
+		name        string
+		status      int
+		contentType string
+		body        string
+		wantOK      bool
+	}{
+		{"429 JSON", http.StatusTooManyRequests, "application/json", "{\"error\":\"rate limited\"}\n", false},
+		{"200 HTML", http.StatusOK, "text/html", "<html>Sign in</html>\n", false},
+		{"503 event stream", http.StatusServiceUnavailable, "text/event-stream", "data: unavailable\n\n", false},
+		{"206 event stream", http.StatusPartialContent, "text/event-stream", "data: partial\n\n", false},
+		{"200 event stream with charset", http.StatusOK, "text/event-stream; charset=utf-8", "id: 7\ndata: tick\n\n", true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			body := &observedResponseBody{source: strings.NewReader(tt.body)}
+			resp := &http.Response{
+				StatusCode: tt.status,
+				Header:     http.Header{"Content-Type": {tt.contentType}},
+				Body:       body,
+			}
+			defer resp.Body.Close()
+
+			r, err := sse.NewResponseReader(resp)
+			if body.readCalls != 0 || body.closeCalls != 0 {
+				t.Fatalf("constructor called Read %d times and Close %d times, want 0 for both", body.readCalls, body.closeCalls)
+			}
+			if !tt.wantOK {
+				if r != nil || err == nil {
+					t.Fatalf("NewResponseReader = (%v, %v), want nil reader and an error", r, err)
+				}
+				got, readErr := io.ReadAll(resp.Body)
+				if readErr != nil || string(got) != tt.body {
+					t.Fatalf("error body = %q, %v, want %q", got, readErr, tt.body)
+				}
+				return
+			}
+			if r == nil || err != nil {
+				t.Fatalf("NewResponseReader = (%v, %v), want reader and nil error", r, err)
+			}
+			event, err := r.Next()
+			if err != nil || event.ID != "7" || string(event.Data) != "tick" {
+				t.Fatalf("Next = %+v, %v, want event 7 with data tick", event, err)
+			}
+		})
 	}
 }
 
@@ -123,6 +188,64 @@ func TestReaderPropagatesReadError(t *testing.T) {
 	if _, err := r.Next(); !errors.Is(err, boom) {
 		t.Fatalf("err = %v, want the underlying read error", err)
 	}
+}
+
+func TestReaderEvents(t *testing.T) {
+	const stream = "id: 1\ndata: first\n\nid: 2\ndata: second\n\n"
+	type result struct {
+		id, data string
+		err      error
+	}
+	first := result{id: "1", data: "first"}
+	second := result{id: "2", data: "second"}
+	interrupted := result{err: io.ErrUnexpectedEOF}
+	for _, tt := range []struct {
+		name string
+		end  error
+		want []result
+	}{
+		{"normal EOF", io.EOF, []result{first, second}},
+		{"unexpected EOF", io.ErrUnexpectedEOF, []result{first, second, interrupted}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			r := sse.NewReader(io.MultiReader(strings.NewReader(stream), iotest.ErrReader(tt.end)))
+			n := 0
+			for e, err := range r.Events() {
+				got := result{id: e.ID, data: string(e.Data), err: err}
+				if n >= len(tt.want) {
+					t.Fatalf("unexpected extra result %+v", got)
+				}
+				if got != tt.want[n] {
+					t.Fatalf("result %d = %+v, want %+v", n, got, tt.want[n])
+				}
+				n++
+			}
+			if n != len(tt.want) {
+				t.Fatalf("got %d results, want %d", n, len(tt.want))
+			}
+		})
+	}
+
+	t.Run("break then Next", func(t *testing.T) {
+		r := sse.NewReader(strings.NewReader(stream))
+		var firstID string
+		for e, err := range r.Events() {
+			if err != nil {
+				t.Fatal(err)
+			}
+			firstID = e.ID
+			break
+		}
+		if firstID != "1" {
+			t.Fatalf("first event ID = %q, want 1", firstID)
+		}
+		if got := r.LastEventID(); got != firstID {
+			t.Fatalf("LastEventID after break = %q, want %q", got, firstID)
+		}
+		if e, err := r.Next(); err != nil || e.ID != "2" || string(e.Data) != "second" {
+			t.Fatalf("Next after break = %+v, %v, want second event", e, err)
+		}
+	})
 }
 
 // TestRoundTrip checks that whatever the Writer sends, the Reader gives back.

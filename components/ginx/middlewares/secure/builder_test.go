@@ -26,3 +26,16 @@ func TestBuildAbortsAfterRedirect(t *testing.T) {
 		t.Fatalf("status = %d, want 301", w.Code)
 	}
 }
+
+func TestBuildWithNilOptionsDoesNotPanic(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	r.Use(NewBuilder().WithSecureOptions(nil).Build())
+	r.GET("/ok", func(c *gin.Context) { c.Status(http.StatusOK) })
+
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "http://example.com/ok", nil))
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", w.Code)
+	}
+}

@@ -70,10 +70,10 @@ func TestRedisClusterIntegration(t *testing.T) {
 					packets[physical[i]] = packet
 					require.NoError(t, base.InvalidateLocal(ctx, key))
 				}
-				receipts, err := store.MSet(ctx, packets, 5*time.Second)
+				receipts, err := store.SetMany(ctx, packets, 5*time.Second)
 				require.NoError(t, err)
 				require.Len(t, receipts, 3)
-				snapshots, err := store.MGet(ctx, physical)
+				snapshots, err := store.GetMany(ctx, physical)
 				require.NoError(t, err)
 				require.Len(t, snapshots, 3)
 				got, err = view.MGet(ctx, keys, nil)
@@ -81,7 +81,7 @@ func TestRedisClusterIntegration(t *testing.T) {
 				require.Equal(t, want, got)
 				require.NoError(t, base.Delete(ctx, keys[0]))
 				require.NoError(t, client.RPush(ctx, physical[0], "wrong-type").Err())
-				partialSnapshots, err := store.MGet(ctx, physical)
+				partialSnapshots, err := store.GetMany(ctx, physical)
 				require.ErrorContains(t, err, "WRONGTYPE")
 				require.Len(t, partialSnapshots, 2, "[cluster:partial_pipeline]")
 				require.NotContains(t, partialSnapshots, physical[0])

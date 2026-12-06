@@ -56,20 +56,20 @@ func (codec) Name() string {
 
 func getProtoMessage(v any) (proto.Message, error) {
 	if v == nil {
-		return nil, errors.New("not proto message")
+		return nil, errors.New("encoding/proto: not proto message")
 	}
 	if msg, ok := v.(proto.Message); ok {
 		if isNilPointer(msg) {
-			return nil, errors.New("nil proto message")
+			return nil, errors.New("encoding/proto: nil proto message")
 		}
 		return msg, nil
 	}
 	val := reflect.ValueOf(v)
 	if !val.IsValid() || val.Kind() != reflect.Pointer {
-		return nil, errors.New("not proto message")
+		return nil, errors.New("encoding/proto: not proto message")
 	}
 	if val.IsNil() {
-		return nil, errors.New("nil proto message")
+		return nil, errors.New("encoding/proto: nil proto message")
 	}
 
 	val = val.Elem()

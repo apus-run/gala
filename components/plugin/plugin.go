@@ -10,6 +10,7 @@ package plugin
 import (
 	"errors"
 	"fmt"
+	"reflect"
 	"sync"
 )
 
@@ -51,7 +52,7 @@ func (r *Registry[H]) find(name string) (Plugin[H], bool) {
 
 // TryRegister 登记插件。p 为 nil 或重名时返回错误。
 func (r *Registry[H]) TryRegister(p Plugin[H]) error {
-	if p == nil {
+	if nilPlugin(p) {
 		return errors.New("plugin: register nil plugin")
 	}
 	name := p.Name() // 用户代码，放在锁外
@@ -62,6 +63,11 @@ func (r *Registry[H]) TryRegister(p Plugin[H]) error {
 	}
 	r.es = append(r.es, entry[H]{name: name, p: p})
 	return nil
+}
+
+func nilPlugin[H any](p Plugin[H]) bool {
+	v := reflect.ValueOf(p)
+	return p == nil || (v.Kind() == reflect.Pointer && v.IsNil())
 }
 
 // Register 与 TryRegister 相同，但出错时 panic。适合在 init() 里调用
@@ -136,7 +142,7 @@ func (r *Registry[H]) Select(names ...string) ([]Plugin[H], error) {
 func Install[H any](h H, ps ...Plugin[H]) error {
 	for _, p := range ps {
 		if err := p.Install(h); err != nil {
-			return fmt.Errorf("plugin %q: install: %w", p.Name(), err)
+			return fmt.Errorf("plugin: %q: install: %w", p.Name(), err)
 		}
 	}
 	return nil

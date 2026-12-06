@@ -28,6 +28,8 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"sync"
+	"time"
 
 	"github.com/apus-run/gala/server"
 	"github.com/apus-run/gala/server/internal/endpoint"
@@ -42,6 +44,7 @@ var _ server.Endpointer = (*Server)(nil)
 type Server struct {
 	*http.Server
 
+	mu   sync.Mutex
 	opts *ServerOptions
 }
 
@@ -75,13 +78,17 @@ func (s *Server) Start(ctx context.Context) error {
 		return ctx
 	}
 
+	s.mu.Lock()
+	lis := s.opts.lis
+	s.mu.Unlock()
+
 	var err error
 	if s.opts.tlsConf != nil {
 		slog.Info("[HTTPS] server listen on", "address", s.opts.addr)
-		err = s.ServeTLS(s.opts.lis, "", "")
+		err = s.ServeTLS(lis, "", "")
 	} else {
 		slog.Info("[HTTP] server listen on", "address", s.opts.addr)
-		err = s.Serve(s.opts.lis)
+		err = s.Serve(lis)
 	}
 
 	if !errors.Is(err, http.ErrServerClosed) {
@@ -115,9 +122,12 @@ func (s *Server) Stop(ctx context.Context) error {
 //	旧格式: http://127.0.0.1:8000?isSecure=false
 func (s *Server) Endpoint() (*url.URL, error) {
 	if err := s.listenAndEndpoint(); err != nil {
-		return nil, s.opts.err
+		return nil, err
 	}
-	return s.opts.endpoint, nil
+	s.mu.Lock()
+	ep := s.opts.endpoint
+	s.mu.Unlock()
+	return ep, nil
 }
 
 // ServeHTTP delegates to the configured handler | ServeHTTP 委托给配置的处理器.
@@ -127,20 +137,23 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 // Health check server is healthy | Health 检查服务是否健康.
 func (s *Server) Health() bool {
-	if s.opts.lis == nil {
+	s.mu.Lock()
+	lis := s.opts.lis
+	s.mu.Unlock()
+	if lis == nil {
 		return false
 	}
-
-	conn, err := s.opts.lis.Accept()
+	addr := lis.Addr()
+	conn, err := net.DialTimeout(addr.Network(), addr.String(), time.Second)
 	if err != nil {
 		return false
 	}
-
-	e := conn.Close()
-	return e == nil
+	return conn.Close() == nil
 }
 
 func (s *Server) listenAndEndpoint() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if s.opts.lis == nil {
 		lis, err := net.Listen(s.opts.network, s.opts.addr)
 		if err != nil {

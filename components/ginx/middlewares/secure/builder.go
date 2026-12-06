@@ -48,8 +48,12 @@ func NewBuilder() *Builder {
 
 // Build returns the secure middleware | Build 返回安全中间件。
 func (b *Builder) Build() gin.HandlerFunc {
+	var opts secure.Options
+	if b.Options != nil {
+		opts = *b.Options
+	}
+	middleware := secure.New(opts)
 	return func(c *gin.Context) {
-		middleware := secure.New(*b.Options)
 		err := middleware.Process(c.Writer, c.Request)
 		if err != nil {
 			// Process already wrote the redirect or error response; the chain

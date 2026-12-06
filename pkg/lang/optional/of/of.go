@@ -271,7 +271,7 @@ func (o *O[T]) UnmarshalText(data []byte) error {
 	default:
 		t, ok := any(&o.V).(encoding.TextUnmarshaler)
 		if !ok {
-			return fmt.Errorf("unsupported type for UnmarshalText: %T", t)
+			return fmt.Errorf("of: unsupported type for UnmarshalText: %T", t)
 		}
 		if err := t.UnmarshalText(data); err != nil {
 			return err
@@ -301,7 +301,7 @@ func (o O[T]) MarshalText() ([]byte, error) {
 	default:
 		t, ok := v.(encoding.TextMarshaler)
 		if !ok {
-			return nil, fmt.Errorf("unsupported type for MarshalText: %T", t)
+			return nil, fmt.Errorf("of: unsupported type for MarshalText: %T", t)
 		}
 		return t.MarshalText()
 	}
@@ -356,7 +356,7 @@ func (o *O[T]) Scan(src any) error {
 			}
 			text = string(v)
 		default:
-			return fmt.Errorf("cannot scan %T into uuid.UUID", src)
+			return fmt.Errorf("of: cannot scan %T into uuid.UUID", src)
 		}
 		if text == "" {
 			o.V, o.Valid = any(u).(T), false
@@ -364,14 +364,14 @@ func (o *O[T]) Scan(src any) error {
 		}
 		u, err := uuid.Parse(text)
 		if err != nil {
-			return fmt.Errorf("scan uuid.UUID: %w", err)
+			return fmt.Errorf("of: scan uuid.UUID: %w", err)
 		}
 		o.V, o.Valid = any(u).(T), true
 		return nil
 	default:
 		s, ok := any(&o.V).(sql.Scanner)
 		if !ok {
-			return fmt.Errorf("unsupported type for Scan: %T", o.V)
+			return fmt.Errorf("of: unsupported type for Scan: %T", o.V)
 		}
 		if err := s.Scan(src); err != nil {
 			return err

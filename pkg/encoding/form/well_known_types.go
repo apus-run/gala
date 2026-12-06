@@ -46,10 +46,10 @@ func marshalTimestamp(m protoreflect.Message) (string, error) {
 	secs := secsVal.Int()
 	nanos := nanosVal.Int()
 	if secs < minTimestampSeconds || secs > maxTimestampSeconds {
-		return "", fmt.Errorf("%s: seconds out of range %v", timestampMessageFullname, secs)
+		return "", fmt.Errorf("encoding/form: %s: seconds out of range %v", timestampMessageFullname, secs)
 	}
 	if nanos < 0 || nanos > secondsInNanos {
-		return "", fmt.Errorf("%s: nanos out of range %v", timestampMessageFullname, nanos)
+		return "", fmt.Errorf("encoding/form: %s: nanos out of range %v", timestampMessageFullname, nanos)
 	}
 	// Uses RFC 3339, where generated output will be Z-normalized and uses 0, 3,
 	// 6 or 9 fractional digits.

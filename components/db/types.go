@@ -12,10 +12,10 @@ type Provider interface {
 	// DB creates a new database session; when ctx is passed in by TX, the session lands on that transaction | DB 创建一个新的数据库会话；ctx 由 TX 传入时，会话落在该事务上。
 	DB(ctx context.Context, opts ...Option) *gorm.DB
 	// TX runs a transaction; inside fn, DB(ctx) returns the transaction session.
-	// The transaction ctx must not be used concurrently across goroutines:
-	// sql.Tx does not support concurrent queries.
+	// Each goroutine must obtain its own DB(ctx) session and finish before fn
+	// returns. Run savepoint operations in sequence on the shared transaction.
 	// TX 执行一个事务，fn 内用 DB(ctx) 取得事务会话。
-	// 事务 ctx 不能跨 goroutine 并发使用：sql.Tx 不支持并发查询。
+	// 各 goroutine 单独调用 DB(ctx)，并在 fn 返回前结束。共享事务上的保存点操作应串行执行。
 	TX(ctx context.Context, fn func(ctx context.Context) error, opts ...Option) error
 	// Close closes the database connection | Close 关闭数据库连接。
 	Close() error
@@ -59,7 +59,9 @@ func NewOptions(opts ...Option) *Options {
 // Apply applies opts in place in order, without resetting defaults or validating | Apply 按顺序原地应用选项，不重置默认值、不做校验。
 func (o *Options) Apply(opts ...Option) {
 	for _, opt := range opts {
-		opt.apply(o)
+		if opt != nil {
+			opt.apply(o)
+		}
 	}
 }
 

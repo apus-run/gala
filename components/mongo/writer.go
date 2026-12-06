@@ -33,6 +33,7 @@ type BufferedWriterMongo struct {
 
 	ctx    context.Context
 	cancel context.CancelFunc
+	wg     sync.WaitGroup
 
 	buffer        []any
 	lock          sync.Mutex
@@ -43,7 +44,7 @@ type BufferedWriterMongo struct {
 // NewBufferedWriter makes a batch writer for the given size and connection
 // | NewBufferedWriter 按给定容量与连接创建批量写入器。
 func NewBufferedWriter(client *mongo.Client, db, collection string, size int) *BufferedWriterMongo {
-	if size == 0 {
+	if size <= 0 {
 		size = 1
 	}
 	return &BufferedWriterMongo{
@@ -58,27 +59,41 @@ func NewBufferedWriter(client *mongo.Client, db, collection string, size int) *B
 // WithCollection sets a custom collection for the writer
 // | WithCollection 为写入器设置自定义集合。
 func (bw *BufferedWriterMongo) WithCollection(collection string) *BufferedWriterMongo {
-	bw.collection = collection
+	_ = bw.synced(func() error {
+		bw.collection = collection
+		return nil
+	})
 	return bw
 }
 
 // WithAutoFlush sets the auto-flush duration | WithAutoFlush 设置定时刷新间隔。
 func (bw *BufferedWriterMongo) WithAutoFlush(duration time.Duration) *BufferedWriterMongo {
-	bw.flushDuration = duration
+	_ = bw.synced(func() error {
+		bw.flushDuration = duration
+		return nil
+	})
 	// duration > 0 activates the background auto-flush
 	// duration > 0 时激活后台定时刷新
 	if duration > 0 {
 		bw.once.Do(func() {
-			bw.ctx, bw.cancel = context.WithCancel(context.Background())
+			ctx, cancel := context.WithCancel(context.Background())
+			_ = bw.synced(func() error {
+				bw.ctx = ctx
+				bw.cancel = cancel
+				return nil
+			})
 			ticker := time.NewTicker(duration)
+			bw.wg.Add(1)
 			go func() {
-				defer bw.cancel()
+				defer bw.wg.Done()
+				defer ticker.Stop()
+				defer cancel()
 				for {
 					select {
 					case <-ticker.C:
 						var shouldFlush bool
 						_ = bw.synced(func() error {
-							shouldFlush = time.Now().After(bw.lastWriteTime.Add(bw.flushDuration)) && len(bw.buffer) > 0
+							shouldFlush = bw.flushDuration > 0 && time.Now().After(bw.lastWriteTime.Add(bw.flushDuration)) && len(bw.buffer) > 0
 							return nil
 						})
 						if shouldFlush {
@@ -86,7 +101,7 @@ func (bw *BufferedWriterMongo) WithAutoFlush(duration time.Duration) *BufferedWr
 								log.Printf("[WARN] flush failed, %s", err)
 							}
 						}
-					case <-bw.ctx.Done():
+					case <-ctx.Done():
 						return
 					}
 				}
@@ -105,7 +120,7 @@ func (bw *BufferedWriterMongo) Write(rec any) error {
 		bw.buffer = append(bw.buffer, rec)
 		if len(bw.buffer) >= bw.bufferSize {
 			if err := bw.writeBuffer(); err != nil {
-				return fmt.Errorf("failed to write to %s/%s, %v", bw.db, bw.collection, err)
+				return fmt.Errorf("mongo: failed to write to %s/%s, %v", bw.db, bw.collection, err)
 			}
 			bw.buffer = bw.buffer[0:0]
 		}
@@ -126,25 +141,28 @@ func (bw *BufferedWriterMongo) Flush() error {
 		return nil
 	})
 	if err != nil {
-		return fmt.Errorf("failed to flush to %s/%s, %v", bw.db, bw.collection, err)
+		return fmt.Errorf("mongo: failed to flush to %s/%s, %v", bw.db, bw.collection, err)
 	}
 	return nil
 }
 
 // Close flushes all in-flight records and terminates the background
 // auto-flusher | Close 刷新全部在途数据并终止后台定时刷新。
-func (bw *BufferedWriterMongo) Close() (err error) {
-	return bw.synced(func() error {
-		err = bw.writeBuffer()
-		if err == nil {
+func (bw *BufferedWriterMongo) Close() error {
+	var cancel context.CancelFunc
+	err := bw.synced(func() error {
+		writeErr := bw.writeBuffer()
+		if writeErr == nil {
 			bw.buffer = bw.buffer[0:0]
 		}
-		if bw.flushDuration > 0 {
-			bw.cancel()
-			<-bw.ctx.Done()
-		}
-		return err
+		cancel = bw.cancel
+		return writeErr
 	})
+	if cancel != nil {
+		cancel()
+		bw.wg.Wait()
+	}
+	return err
 }
 
 // writeBuffer sends all collected records to mongo | writeBuffer 把已收集的记录写入 mongo。

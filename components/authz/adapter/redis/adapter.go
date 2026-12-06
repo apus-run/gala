@@ -121,7 +121,7 @@ func finalizer(a *Adapter) {
 // | NewAdapter 按给定配置创建 Redis 适配器.
 func NewAdapter(config *Config) (*Adapter, error) {
 	if config == nil {
-		return nil, errors.New("config cannot be nil")
+		return nil, errors.New("authz/redis: config cannot be nil")
 	}
 
 	a := &Adapter{}
@@ -135,16 +135,16 @@ func NewAdapter(config *Config) (*Adapter, error) {
 	}
 
 	if config.Client != nil && nilClient(config.Client) {
-		return nil, errors.New("typed nil Redis client")
+		return nil, errors.New("authz/redis: typed nil Redis client")
 	}
 	if config.Client != nil {
 		a.client = config.Client
 	} else {
 		if config.Network == "" {
-			return nil, errors.New("network is required when not using a client")
+			return nil, errors.New("authz/redis: network is required when not using a client")
 		}
 		if config.Address == "" {
-			return nil, errors.New("address is required when not using a client")
+			return nil, errors.New("authz/redis: address is required when not using a client")
 		}
 
 		a.network = config.Network
@@ -317,10 +317,10 @@ func (c *CasbinRule) toStringPolicy() []string {
 func decodePolicyLine(text string) (CasbinRule, error) {
 	var line CasbinRule
 	if err := json.Unmarshal([]byte(text), &line); err != nil {
-		return line, fmt.Errorf("redis adapter: decode policy: %w", err)
+		return line, fmt.Errorf("authz/redis: decode policy: %w", err)
 	}
 	if line.PType == "" {
-		return line, errors.New("redis adapter: empty policy type")
+		return line, errors.New("authz/redis: empty policy type")
 	}
 	return line, nil
 }
@@ -527,7 +527,7 @@ func (a *Adapter) LoadFilteredPolicy(m model.Model, filter any) error {
 	case Filter:
 		err = a.loadFilteredPolicy(m, &f)
 	default:
-		err = fmt.Errorf("invalid filter type")
+		err = errors.New("authz/redis: invalid filter type")
 	}
 	if err != nil {
 		return err
@@ -543,10 +543,10 @@ func (a *Adapter) LoadFilteredPolicy(m model.Model, filter any) error {
 // 含 JSON/Lua 元字符的值无需做模式转义。
 func fieldFilter(ptype string, fieldIndex int, fieldValues []string) ([]byte, error) {
 	if ptype == "" {
-		return nil, errors.New("redis adapter: empty policy type")
+		return nil, errors.New("authz/redis: empty policy type")
 	}
 	if fieldIndex < 0 || fieldIndex > 5 || len(fieldValues) > 6-fieldIndex {
-		return nil, errors.New("redis adapter: policy filter field index out of range")
+		return nil, errors.New("authz/redis: policy filter field index out of range")
 	}
 	filter := map[string]string{"PType": ptype}
 	for i, value := range fieldValues {
@@ -651,7 +651,7 @@ var updatePoliciesScript = redis.NewScript(`
 // UpdatePolicies updates multiple policy rules in Redis | UpdatePolicies 更新 Redis 中的多条策略规则.
 func (a *Adapter) UpdatePolicies(sec string, ptype string, oldRules, newRules [][]string) error {
 	if len(oldRules) != len(newRules) {
-		return errors.New("oldRules and newRules should have the same length")
+		return errors.New("authz/redis: oldRules and newRules should have the same length")
 	}
 	args := make([]any, 0, len(oldRules)+len(newRules))
 	for _, oldRule := range oldRules {
@@ -742,11 +742,11 @@ func snapshotKey(key string) (string, error) {
 	if start := strings.IndexByte(key, '{'); start >= 0 {
 		end := strings.IndexByte(key[start+1:], '}')
 		if end <= 0 {
-			return "", errors.New("redis adapter: SavePolicy requires a non-empty Redis hash tag for braced keys")
+			return "", errors.New("authz/redis: SavePolicy requires a non-empty Redis hash tag for braced keys")
 		}
 		tag = key[start+1 : start+1+end]
 	} else if strings.ContainsRune(key, '}') {
-		return "", errors.New("redis adapter: SavePolicy requires a non-empty Redis hash tag for braced keys")
+		return "", errors.New("authz/redis: SavePolicy requires a non-empty Redis hash tag for braced keys")
 	}
 	return fmt.Sprintf("{%s}:gala:authz:snapshot:%s", tag, rand.Text()), nil
 }

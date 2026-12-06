@@ -41,7 +41,7 @@ func (f OptionFunc) apply(o *Options) { f(o) }
 type Options struct {
 	namespace, sourceID, separator string
 	local                          Local
-	remote                         Remote
+	remote                         Store
 	codec                          Codec
 	builtinLocal                   bool
 	localCapacity                  int
@@ -62,9 +62,9 @@ type Options struct {
 }
 
 // DefaultOptions returns a fresh configuration with a bounded built-in local
-// cache enabled. Namespace is required; Remote and maintenance are opt-in.
+// cache enabled. Namespace is required; Store and maintenance are opt-in.
 // DefaultOptions 返回启用内置有界本地缓存的新配置。namespace 必填；
-// Remote 与维护功能按需开启。
+// Store 与维护功能按需开启。
 func DefaultOptions() *Options {
 	return &Options{
 		separator:          ":",
@@ -162,8 +162,8 @@ func (o *Options) Validate() error {
 		return fmt.Errorf("%w: event handler requires local and remote backends", ErrInvalidOptions)
 	}
 	if o.refreshInterval > 0 && !nilLike(o.remote) {
-		if _, ok := o.remote.(LeaseRemote); !ok {
-			return fmt.Errorf("%w: refresh requires a LeaseRemote backend", ErrUnsupported)
+		if _, ok := o.remote.(LeaseStore); !ok {
+			return fmt.Errorf("%w: refresh requires a LeaseStore backend", ErrUnsupported)
 		}
 	}
 	return nil
@@ -208,9 +208,9 @@ func WithLocalCapacity(v int) Option {
 	})
 }
 
-// WithRemote adds an application-owned remote backend; nil leaves local-only caching.
-// WithRemote 追加应用持有的远端后端；nil 时仅本地缓存。
-func WithRemote(v Remote) Option { return OptionFunc(func(o *Options) { o.remote = v }) }
+// WithStore adds an application-owned remote backend; nil leaves local-only caching.
+// WithStore 追加应用持有的远端后端；nil 时仅本地缓存。
+func WithStore(v Store) Option { return OptionFunc(func(o *Options) { o.remote = v }) }
 
 // WithCodec sets the serializer | WithCodec 设置序列化编解码器。
 func WithCodec(v Codec) Option { return OptionFunc(func(o *Options) { o.codec = v }) }
@@ -333,6 +333,8 @@ type ItemOptions struct {
 	do                         DoFunc
 	ttl                        time.Duration
 	skipLocal, refresh, nx, xx bool
+	receipt                    *time.Time // private to a shared Once task
+	flexible                   *Entry     // snapshot observed before a Flexible load
 }
 
 // Apply assembles operation settings in order without validating, resetting or
@@ -389,7 +391,7 @@ func (c *Cache) item(opts []ItemOption) (ItemOptions, error) {
 		return i, ErrInvalidOptions
 	}
 	if (i.nx || i.xx) && c.remote != nil {
-		if _, ok := c.remote.(ConditionalRemote); !ok {
+		if _, ok := c.remote.(ConditionalStore); !ok {
 			return i, ErrUnsupported
 		}
 	}

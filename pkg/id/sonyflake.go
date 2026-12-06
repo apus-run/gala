@@ -2,6 +2,7 @@ package id
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/sony/sonyflake/v2"
@@ -48,7 +49,7 @@ func newSonyflake(strict bool, options ...func(*SonyflakeOptions)) *Sonyflake {
 		ops: *ops,
 	}
 	if ops.machineId < 0 || ops.machineId > 65535 {
-		sf.Error = fmt.Errorf("sonyflake: machine ID must be in [0, 65535]")
+		sf.Error = errors.New("id: sonyflake machine ID must be in [0, 65535]")
 		return sf
 	}
 	st := sonyflake.Settings{
@@ -64,12 +65,12 @@ func newSonyflake(strict bool, options ...func(*SonyflakeOptions)) *Sonyflake {
 	if ins == nil || err != nil {
 		// A nil instance must not be probed below; report and stop here.
 		// 下面的代码不得探测 nil 实例；在这里报告错误并终止。
-		sf.Error = fmt.Errorf("create sonyflake: %w", err)
+		sf.Error = fmt.Errorf("id: create sonyflake: %w", err)
 		return sf
 	}
 
 	if _, err = ins.NextID(); err != nil {
-		sf.Error = fmt.Errorf("invalid start time: %w", err)
+		sf.Error = fmt.Errorf("id: invalid start time: %w", err)
 	}
 
 	sf.sf = ins
@@ -84,7 +85,7 @@ func (s *Sonyflake) NextID() (uint64, error) {
 	}
 	id, err := s.sf.NextID()
 	if err != nil {
-		return 0, fmt.Errorf("sonyflake get id failed: %w", err)
+		return 0, fmt.Errorf("id: sonyflake get id failed: %w", err)
 	}
 	return uint64(id), nil
 }

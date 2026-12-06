@@ -288,7 +288,7 @@ func Select[T any](a []T, indices ...int) []T {
 	result := make([]T, 0, len(indices))
 	for _, idx := range indices {
 		if idx < 0 || idx >= len(a) {
-			panic(fmt.Errorf("invalid index %d: outside of expected range [0, %d)", idx, len(a)))
+			panic(fmt.Errorf("sliceutils: invalid index %d: outside of expected range [0, %d)", idx, len(a)))
 		}
 		result = append(result, a[idx])
 	}

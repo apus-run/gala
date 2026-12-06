@@ -12,11 +12,11 @@ import (
 
 // ErrConfigNotInitialized is returned when the global config has not been
 // initialized | 全局配置尚未初始化时返回 ErrConfigNotInitialized。
-var ErrConfigNotInitialized = errors.New("config not initialized")
+var ErrConfigNotInitialized = errors.New("conf: config not initialized")
 
 // ErrConfigFileNotFound is returned when a config file is not found
 // | 找不到配置文件时返回 ErrConfigFileNotFound。
-var ErrConfigFileNotFound = errors.New("config file not found")
+var ErrConfigFileNotFound = errors.New("conf: config file not found")
 
 var (
 	global      = &configAppliance{}

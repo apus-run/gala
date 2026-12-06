@@ -178,7 +178,7 @@ func TestRespond_InternalErrorDetail(t *testing.T) {
 }
 
 // 与 gin.Context.JSON(code int, obj any) 同形；编译通过即证明
-// c.JSON(errcode.Respond(errcode.Normalize(err))) 这一文档化用法成立。
+// Respond 的双返回值可直接传给接受 (status int, body any) 的写入函数。
 func jsonLike(code int, obj any) (status int, body any) { return code, obj }
 
 func TestRespond_FitsJSONSignature(t *testing.T) {

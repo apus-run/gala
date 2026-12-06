@@ -172,21 +172,39 @@ $('folder-del-save').onclick = function () {
 };
 
 // ---------- 列表 ----------
+var listRequest = 0;
+var nextCursor = '';
 function load() {
-  var url = state.tab === 'mine'
-    ? '/api/files?page=1&page_size=100&folder=' + encodeURIComponent(state.folder)
-    : '/api/files/public?page=1&page_size=100';
-  var rowsEl = $('rows');
-  rowsEl.innerHTML = '<tr><td colspan="5" class="muted"><span class="spin"></span> 加载中…</td></tr>';
-  api('GET', url).then(function (j) {
-    state.rows = (j.data && j.data.data) || [];
+  nextCursor = '';
+  state.rows = [];
+  render();
+  $('rows').innerHTML = '<tr><td colspan="5" class="muted"><span class="spin"></span> 加载中…</td></tr>';
+  $('empty').hidden = true;
+  return loadPage('');
+}
+function loadPage(cursor) {
+  var request = ++listRequest;
+  var params = new URLSearchParams({cursor: cursor, page_size: '50'});
+  var url = '/api/files';
+  if (state.tab === 'mine') params.set('folder', state.folder);
+  else url += '/public';
+  $('load-more').disabled = true;
+  return api('GET', url + '?' + params).then(function (j) {
+    if (request !== listRequest) return;
+    state.rows = state.rows.concat(j.data.data || []);
+    nextCursor = j.data.next_cursor;
     render();
   }).catch(function (e) {
-    state.rows = [];
+    if (request !== listRequest) return;
     render();
     toast('读取列表失败：' + e.message, 'err');
+  }).finally(function () {
+    if (request === listRequest) $('load-more').disabled = false;
   });
 }
+$('load-more').onclick = function () {
+  if (nextCursor && !this.disabled) loadPage(nextCursor);
+};
 function render() {
   var kw = state.search.trim().toLowerCase();
   var rows = state.rows.filter(function (f) {
@@ -220,12 +238,11 @@ function render() {
   }
   $('rows').innerHTML = html;
   $('empty').hidden = rows.length > 0;
-  if (mine) {
-    var totalSize = 0;
-    for (var k = 0; k < state.rows.length; k++) totalSize += state.rows[k].file_size;
-    $('stat-count').textContent = state.rows.length;
-    $('stat-size').textContent = humanSize(totalSize);
-  }
+  $('load-more').hidden = !nextCursor;
+  var totalSize = 0;
+  for (var k = 0; k < state.rows.length; k++) totalSize += state.rows[k].file_size;
+  $('stat-count').textContent = state.rows.length;
+  $('stat-size').textContent = humanSize(totalSize);
 }
 
 // ---------- 上传 ----------
@@ -456,7 +473,8 @@ $('user-select').onchange = function () {
   state.user = this.value;
   state.folder = '';
   toast('已切换到用户 ' + this.value);
-  loadFolders().then(load);
+  load();
+  loadFolders();
 };
 $('tabs').addEventListener('click', function (e) {
   var b = e.target.closest('button');

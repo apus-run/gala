@@ -35,6 +35,7 @@ package redis
 import (
 	"context"
 	json "encoding/json/v2"
+	"errors"
 	"fmt"
 	"hash/maphash"
 	"log/slog"
@@ -136,7 +137,7 @@ func WithLeaseTTL(ttl time.Duration) Option {
 // 何 go-redis 客户端；其生命周期仍归调用方.
 func NewRegistry(client rdb.Cmdable, opts ...Option) (*Registry, error) {
 	if client == nil {
-		return nil, fmt.Errorf("redis registry: nil client")
+		return nil, errors.New("registry/redis: nil client")
 	}
 	r := &Registry{
 		client:    client,
@@ -217,7 +218,7 @@ func (r *Registry) Deregister(ctx context.Context, instance *registry.ServiceIns
 	lock.Lock()
 	defer lock.Unlock()
 	if err := r.remove(ctx, instance); err != nil {
-		return fmt.Errorf("redis registry: deregister: %w", err)
+		return fmt.Errorf("registry/redis: deregister: %w", err)
 	}
 	r.mu.Lock()
 	if byID := r.instances[instance.Name]; byID != nil {
@@ -283,11 +284,11 @@ func (r *Registry) instanceLock(name, id string) *sync.Mutex {
 func (r *Registry) lease(ctx context.Context, ins *registry.ServiceInstance) error {
 	value, err := json.Marshal(ins)
 	if err != nil {
-		return fmt.Errorf("redis registry: encode instance: %w", err)
+		return fmt.Errorf("registry/redis: encode instance: %w", err)
 	}
 	zset, data := serviceKeys(ins.Name)
 	if err := leaseScript.Run(ctx, r.client, []string{zset, data}, r.ttl.Milliseconds(), ins.ID, value).Err(); err != nil {
-		return fmt.Errorf("redis registry: register: %w", err)
+		return fmt.Errorf("registry/redis: register: %w", err)
 	}
 	return nil
 }

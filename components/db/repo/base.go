@@ -4,53 +4,71 @@
 //
 // # Notes | 说明
 //
-// GormRepository[T] implements [Repository]; query methods return
-// [Query] for chaining Where / OrderBy / Limit and terminal calls
-// (FindAll, Count, Pluck...). Not-found maps to [ErrRecordNotFound];
-// multi-statement atomicity goes through WithTransaction or a *gorm.DB tx.
-// GormRepository[T] 实现 [Repository]；查询方法返回 [Query] 供链式调用
-// Where / OrderBy / Limit 与终结调用（FindAll、Count、Pluck...）。查不到记录
-// 映射为 [ErrRecordNotFound]；多条语句的原子性经 WithTransaction 或
-// *gorm.DB 事务完成。
+// GormRepository[T] implements [Repository]. Query methods return
+// [Query] for chaining Where / OrderBy / Limit. Each operation resolves its
+// session from the provider using the execution context, including inside TX.
+// 仓储可以跨请求复用。链式查询在 Find、Count 等终结方法执行时按 ctx 取句柄，
+// 从而使用当前读路由或 Provider.TX 的事务。查不到记录时返回 [ErrRecordNotFound]。
 //
 // # Example | 示例
 //
-//	r := repo.NewGormRepository(db, User{}, "users")
-//	users, err := r.Where("age", 18).OrderBy("id", "desc").Limit(10).FindAll(ctx)
+//	r, err := repo.NewGormRepository[User](provider)
+//	if err != nil {
+//		return err
+//	}
+//	users, err := r.Where("age", 18).OrderBy("id", "desc").Limit(10).Find(ctx)
 package repo
 
 import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
+
+	"github.com/apus-run/gala/components/db"
+	"github.com/apus-run/gala/components/db/internal/query"
 )
 
 // GormRepository is a GORM-based implementation of Repository | GormRepository 是 Repository 的 GORM 实现。
 type GormRepository[T any] struct {
-	db        *gorm.DB
-	model     T
-	tableName string
-	tx        *gorm.DB // For transaction support | 用于事务支持。
+	provider  db.Provider
+	modelType reflect.Type
+	opts      []db.Option // Set by WithTransaction for an explicitly supplied transaction.
 }
 
-// NewGormRepository creates a new GORM repository | NewGormRepository 创建一个新的 GORM 仓储。
-func NewGormRepository[T any](db *gorm.DB, model T, tableName string) Repository[T] {
-	return &GormRepository[T]{
-		db:        db,
-		model:     model,
-		tableName: tableName,
+// NewGormRepository builds a repository for a struct T or a pointer to a struct.
+// Use T = User for reads returning *User. The provider resolves each session
+// from the operation's context. Construction does not open a database session.
+// T 可以是结构体或其指针。通常使用 User，单条查询返回 *User。
+func NewGormRepository[T any](provider db.Provider) (Repository[T], error) {
+	modelType := reflect.TypeFor[T]()
+	if modelType.Kind() == reflect.Pointer {
+		modelType = modelType.Elem()
 	}
+	if modelType.Kind() != reflect.Struct {
+		return nil, fmt.Errorf("db/repo: model type %s must be a struct or a pointer to a struct", reflect.TypeFor[T]())
+	}
+	p := reflect.ValueOf(provider)
+	if !p.IsValid() || (p.Kind() == reflect.Pointer && p.IsNil()) {
+		return nil, errors.New("db/repo: a provider is required")
+	}
+	return &GormRepository[T]{provider: provider, modelType: modelType}, nil
 }
 
-// getDB returns the appropriate database connection | getDB 返回当前应使用的数据库连接。
-func (r *GormRepository[T]) getDB() *gorm.DB {
-	if r.tx != nil {
-		return r.tx
-	}
-	return r.db
+func (r *GormRepository[T]) db(ctx context.Context) *gorm.DB {
+	return r.provider.DB(ctx, r.opts...)
+}
+
+// GORM may populate embedded pointers and write fields back into Statement.Model.
+func (r *GormRepository[T]) newModel() any {
+	return reflect.New(r.modelType).Interface()
+}
+
+func (r *GormRepository[T]) byID(session *gorm.DB, ids ...any) *gorm.DB {
+	return query.ByID(session, r.newModel(), ErrInvalidID, ids...)
 }
 
 // FindByID finds a record by its primary key | FindByID 按主键查找一条记录。
@@ -59,7 +77,7 @@ func (r *GormRepository[T]) FindByID(ctx context.Context, id any) (*T, error) {
 	// Use a primary-key equality condition instead of First(&result, id):
 	// when id is a string, gorm would treat it as raw SQL.
 	// 用主键等值条件而不是 First(&result, id)：id 为 string 时 gorm 会把它当原始 SQL。
-	err := r.getDB().WithContext(ctx).First(&result, clause.Eq{Column: clause.PrimaryColumn, Value: id}).Error
+	err := query.First(r.byID(r.db(ctx), id), &result)
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, ErrRecordNotFound
@@ -74,7 +92,7 @@ func (r *GormRepository[T]) FindOrFail(ctx context.Context, id any) (*T, error) 
 	result, err := r.FindByID(ctx, id)
 	if err != nil {
 		if errors.Is(err, ErrRecordNotFound) {
-			return nil, fmt.Errorf("%s with id %v not found", r.tableName, id)
+			return nil, fmt.Errorf("%w: %s with id %v", ErrRecordNotFound, r.modelType.Name(), id)
 		}
 		return nil, err
 	}
@@ -83,15 +101,7 @@ func (r *GormRepository[T]) FindOrFail(ctx context.Context, id any) (*T, error) 
 
 // First gets the first result | First 取第一条结果。
 func (r *GormRepository[T]) First(ctx context.Context) (*T, error) {
-	var result T
-	err := r.getDB().WithContext(ctx).First(&result).Error
-	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, ErrRecordNotFound
-		}
-		return nil, err
-	}
-	return &result, nil
+	return r.query().First(ctx)
 }
 
 // FirstOrFail gets the first result or returns an error | FirstOrFail 取第一条结果，取不到时返回错误。
@@ -99,7 +109,7 @@ func (r *GormRepository[T]) FirstOrFail(ctx context.Context) (*T, error) {
 	result, err := r.First(ctx)
 	if err != nil {
 		if errors.Is(err, ErrRecordNotFound) {
-			return nil, fmt.Errorf("no %s found", r.tableName)
+			return nil, fmt.Errorf("%w: %s", ErrRecordNotFound, r.modelType.Name())
 		}
 		return nil, err
 	}
@@ -109,42 +119,34 @@ func (r *GormRepository[T]) FirstOrFail(ctx context.Context) (*T, error) {
 // FindAll gets all records | FindAll 取全部记录。
 func (r *GormRepository[T]) FindAll(ctx context.Context) ([]T, error) {
 	var results []T
-	err := r.getDB().WithContext(ctx).Find(&results).Error
+	err := r.db(ctx).Find(query.SelectRows(&results)).Error
 	return results, err
+}
+
+func mapDuplicateErr(err error) error {
+	if errors.Is(err, gorm.ErrDuplicatedKey) {
+		return fmt.Errorf("%w: %w", ErrDuplicateRecord, err)
+	}
+	return err
 }
 
 // Create inserts a new record | Create 插入一条新记录。
 func (r *GormRepository[T]) Create(ctx context.Context, data *T) error {
-	return r.getDB().WithContext(ctx).Create(data).Error
+	return mapDuplicateErr(r.db(ctx).Create(data).Error)
 }
 
 // Update updates an existing record | Update 更新一条已存在的记录。
 func (r *GormRepository[T]) Update(ctx context.Context, id any, data *T) error {
-	db := r.getDB().WithContext(ctx)
-	result := db.Model(&r.model).Where("id = ?", id).Updates(data)
-	if result.Error != nil {
-		return result.Error
-	}
-	if result.RowsAffected == 0 {
-		// MySQL by default reports "rows actually changed", so an update with
-		// identical values also yields 0 (unless the DSN sets clientFoundRows=true);
-		// on 0 rows, double-check whether the record really does not exist.
-		// MySQL 默认返回「实际改变的行数」，更新成相同的值也是 0（除非 DSN 带
-		// clientFoundRows=true），所以 0 行时要再确认记录是否真的不存在。
-		var n int64
-		if err := db.Model(&r.model).Where("id = ?", id).Count(&n).Error; err != nil {
-			return err
-		}
-		if n == 0 {
-			return ErrRecordNotFound
-		}
-	}
-	return nil
+	return r.update(r.db(ctx), id, data)
+}
+
+func (r *GormRepository[T]) update(session *gorm.DB, id any, data *T) error {
+	return mapDuplicateErr(query.PatchExisting(r.byID(session, id), data, ErrRecordNotFound))
 }
 
 // Delete deletes a record by ID | Delete 按 ID 删除一条记录。
 func (r *GormRepository[T]) Delete(ctx context.Context, id any) error {
-	result := r.getDB().WithContext(ctx).Delete(&r.model, clause.Eq{Column: clause.PrimaryColumn, Value: id})
+	result := r.byID(r.db(ctx), id).Delete(query.LimitWrite(nil))
 	if result.Error != nil {
 		return result.Error
 	}
@@ -154,11 +156,8 @@ func (r *GormRepository[T]) Delete(ctx context.Context, id any) error {
 	return nil
 }
 
-// query starts a chain from the current connection (transaction included);
-// condition building and field validation live in GormQuery.
-// query 以当前连接（含事务）为起点开始一条链；条件构造与字段校验都在 GormQuery 里。
 func (r *GormRepository[T]) query() *GormQuery[T] {
-	return &GormQuery[T]{db: r.getDB(), model: r.model}
+	return &GormQuery[T]{repo: r}
 }
 
 // Where creates a new query with a WHERE condition | Where 创建一个带 WHERE 条件的新查询。
@@ -203,27 +202,19 @@ func (r *GormRepository[T]) OrderBy(field string, direction string) Query[T] {
 
 // Limit adds a limit to the query | Limit 为查询添加 limit。
 func (r *GormRepository[T]) Limit(limit int) Query[T] {
-	return &GormQuery[T]{
-		db:    r.getDB().Limit(limit),
-		model: r.model,
-	}
+	return r.query().Limit(limit)
 }
 
 // Offset adds an offset to the query | Offset 为查询添加 offset。
 func (r *GormRepository[T]) Offset(offset int) Query[T] {
-	return &GormQuery[T]{
-		db:    r.getDB().Offset(offset),
-		model: r.model,
-	}
+	return r.query().Offset(offset)
 }
 
 // Exists checks if any records match. It fetches a single row instead of
 // counting all matching rows.
 // Exists 检查是否有匹配记录。只取一行，不数全部匹配行。
 func (r *GormRepository[T]) Exists(ctx context.Context) (bool, error) {
-	var one int
-	res := r.getDB().WithContext(ctx).Model(&r.model).Select("1").Limit(1).Scan(&one)
-	return res.RowsAffected > 0, res.Error
+	return r.query().Exists(ctx)
 }
 
 // DoesNotExist checks if no records match | DoesNotExist 检查是否没有匹配记录。
@@ -234,61 +225,49 @@ func (r *GormRepository[T]) DoesNotExist(ctx context.Context) (bool, error) {
 
 // Count counts the number of records | Count 统计记录条数。
 func (r *GormRepository[T]) Count(ctx context.Context) (int64, error) {
-	var count int64
-	err := r.getDB().WithContext(ctx).Model(&r.model).Count(&count).Error
-	return count, err
+	return r.query().Count(ctx)
 }
 
 // Pluck extracts values from a single column | Pluck 取单列的值。
 func (r *GormRepository[T]) Pluck(ctx context.Context, field string) ([]any, error) {
-	var results []any
-	// Select the column explicitly: passed as a plain string, a field with
-	// spaces or symbols would be treated by gorm as raw SQL.
-	// 显式 Select 列：只传字符串时，字段含空格或符号会被 gorm 当原始 SQL。
-	sel := clause.Select{Columns: []clause.Column{{Name: field}}}
-	err := r.getDB().WithContext(ctx).Model(&r.model).Clauses(sel).Pluck(field, &results).Error
-	return results, err
+	return r.query().Pluck(ctx, field)
 }
 
 // PluckString extracts string values from a single column | PluckString 取单列的字符串值。
 func (r *GormRepository[T]) PluckString(ctx context.Context, field string) ([]string, error) {
 	var results []string
-	// Select the column explicitly: passed as a plain string, a field with
-	// spaces or symbols would be treated by gorm as raw SQL.
-	// 显式 Select 列：只传字符串时，字段含空格或符号会被 gorm 当原始 SQL。
-	sel := clause.Select{Columns: []clause.Column{{Name: field}}}
-	err := r.getDB().WithContext(ctx).Model(&r.model).Clauses(sel).Pluck(field, &results).Error
+	err := r.query().pluck(ctx, field, &results)
 	return results, err
 }
 
 // PluckInt extracts int values from a single column | PluckInt 取单列的整数值。
 func (r *GormRepository[T]) PluckInt(ctx context.Context, field string) ([]int, error) {
 	var results []int
-	// Select the column explicitly: passed as a plain string, a field with
-	// spaces or symbols would be treated by gorm as raw SQL.
-	// 显式 Select 列：只传字符串时，字段含空格或符号会被 gorm 当原始 SQL。
-	sel := clause.Select{Columns: []clause.Column{{Name: field}}}
-	err := r.getDB().WithContext(ctx).Model(&r.model).Clauses(sel).Pluck(field, &results).Error
+	err := r.query().pluck(ctx, field, &results)
 	return results, err
 }
 
 // CreateBatch inserts multiple records | CreateBatch 插入多条记录。
 func (r *GormRepository[T]) CreateBatch(ctx context.Context, data []T) error {
-	return r.getDB().WithContext(ctx).CreateInBatches(data, 100).Error
+	return mapDuplicateErr(query.CreateBatch(ctx, r.provider, r.db(ctx), data))
 }
 
-// UpdateBatch updates multiple records | UpdateBatch 更新多条记录。
+// UpdateBatch updates multiple records. An empty list succeeds without executing SQL.
+// UpdateBatch 更新多条记录。空列表直接返回成功。
 func (r *GormRepository[T]) UpdateBatch(ctx context.Context, ids []any, data []T) error {
 	if len(ids) != len(data) {
-		return fmt.Errorf("ids and data must have the same length")
+		return errors.New("db/repo: ids and data must have the same length")
+	}
+	if len(ids) == 0 {
+		return nil
 	}
 
 	// Transaction nests as a savepoint inside an existing transaction and
 	// rolls back on panic too.
 	// Transaction 在已有事务里嵌套为 savepoint，panic 时也会回滚。
-	return r.getDB().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	return query.WriteBatch(ctx, r.provider, r.db(ctx), r.newModel(), func(tx *gorm.DB) error {
 		for i, id := range ids {
-			if err := tx.Model(&r.model).Where("id = ?", id).Updates(&data[i]).Error; err != nil {
+			if err := r.update(tx, id, &data[i]); err != nil {
 				return err
 			}
 		}
@@ -296,29 +275,34 @@ func (r *GormRepository[T]) UpdateBatch(ctx context.Context, ids []any, data []T
 	})
 }
 
-// DeleteBatch deletes multiple records | DeleteBatch 删除多条记录。
+// DeleteBatch deletes the given primary keys. An empty list succeeds without executing SQL.
+// DeleteBatch 按主键批量删除。空列表直接返回成功。
 func (r *GormRepository[T]) DeleteBatch(ctx context.Context, ids []any) error {
-	return r.getDB().WithContext(ctx).Delete(&r.model, ids).Error
+	if len(ids) == 0 {
+		return nil
+	}
+	return r.byID(r.db(ctx), ids...).Delete(query.LimitWrite(nil)).Error
 }
 
-// Increment increases a field value | Increment 增加某个字段的值。
+// Increment increases a field value. A missing or invisible ID is a no-op returning nil.
+// Increment 增加某个字段的值；目标 ID 不存在或不可见时静默返回 nil。
 func (r *GormRepository[T]) Increment(ctx context.Context, id any, field string, value int) error {
-	return r.getDB().WithContext(ctx).Model(&r.model).Where("id = ?", id).
-		UpdateColumn(field, gorm.Expr("? + ?", clause.Column{Name: field}, value)).Error
+	data := map[string]any{field: gorm.Expr("? + ?", clause.Column{Name: field}, value)}
+	return r.byID(r.db(ctx), id).UpdateColumns(query.LimitWrite(data)).Error
 }
 
-// Decrement decreases a field value | Decrement 减少某个字段的值。
+// Decrement decreases a field value. A missing or invisible ID is a no-op returning nil.
+// Decrement 减少某个字段的值；目标 ID 不存在或不可见时静默返回 nil。
 func (r *GormRepository[T]) Decrement(ctx context.Context, id any, field string, value int) error {
-	return r.getDB().WithContext(ctx).Model(&r.model).Where("id = ?", id).
-		UpdateColumn(field, gorm.Expr("? - ?", clause.Column{Name: field}, value)).Error
+	data := map[string]any{field: gorm.Expr("? - ?", clause.Column{Name: field}, value)}
+	return r.byID(r.db(ctx), id).UpdateColumns(query.LimitWrite(data)).Error
 }
 
 // WithTransaction creates a new repository instance with a transaction | WithTransaction 创建一个绑定事务的新仓储实例。
 func (r *GormRepository[T]) WithTransaction(tx *gorm.DB) Repository[T] {
 	return &GormRepository[T]{
-		db:        r.db,
-		model:     r.model,
-		tableName: r.tableName,
-		tx:        tx,
+		provider:  r.provider,
+		modelType: r.modelType,
+		opts:      []db.Option{db.WithTransaction(tx)},
 	}
 }

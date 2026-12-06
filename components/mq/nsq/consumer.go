@@ -56,7 +56,7 @@ func (c *Consumer) Start() error {
 		return nil
 	}
 	if handler == nil {
-		return errors.New("nsq: handler not set")
+		return errors.New("mq/nsq: handler not set")
 	}
 	if err := c.client.ConnectToNSQDs(c.addrs); err != nil {
 		c.close()
@@ -113,10 +113,10 @@ func (c *Consumer) handle(ctx context.Context, message *nsqclient.Message) (err 
 		return err
 	}
 	if handler == nil {
-		return errors.New("nsq: handler not set")
+		return errors.New("mq/nsq: handler not set")
 	}
 	if message == nil {
-		return errors.New("nsq: nil message")
+		return errors.New("mq/nsq: nil message")
 	}
 	err = handler.HandleMessage(ctx, &mq.MessageExt{
 		Message: mq.Message{Topic: c.topic, Body: bytes.Clone(message.Body)},

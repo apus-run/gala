@@ -20,6 +20,7 @@ import (
 	"log"
 	"os"
 	"os/signal"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -51,13 +52,13 @@ func main() {
 	// 2. health check every 5 minutes; the 3rd one panics on purpose to
 	// show the PanicHandler safety net
 	// 2. 每 5 分钟健康检查，第 3 次故意 panic，演示 PanicHandler 兜底
-	checks := 0
+	var checks atomic.Int32
 	c.MustAdd("healthcheck", "*/5 * * * *", func() {
-		checks++
-		if checks == 3 {
+		n := checks.Add(1)
+		if n == 3 {
 			panic("db: connection refused")
 		}
-		log.Printf("[healthcheck] ok (%d)", checks)
+		log.Printf("[healthcheck] ok (%d)", n)
 	})
 
 	// 3. daily full report: the job runs long, SkipIfRunning prevents a new

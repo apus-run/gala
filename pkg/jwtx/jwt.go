@@ -50,28 +50,28 @@ import (
 var (
 	// ErrMissingKeyFunc is returned when no key function is supplied
 	// ErrMissingKeyFunc 在未提供 key 函数时返回.
-	ErrMissingKeyFunc = errors.New("keyFunc is missing")
+	ErrMissingKeyFunc = errors.New("jwtx: keyFunc is missing")
 	// ErrTokenInvalid wraps every parse or validation failure, cause preserved
 	// ErrTokenInvalid 包装所有解析或校验失败，并保留原因.
-	ErrTokenInvalid = errors.New("token is invalid")
+	ErrTokenInvalid = errors.New("jwtx: token is invalid")
 	// ErrUnSupportSigningMethod is returned for a token with an unexpected alg
 	// ErrUnSupportSigningMethod 在 token 使用非预期签名算法时返回.
-	ErrUnSupportSigningMethod = errors.New("wrong signing method")
+	ErrUnSupportSigningMethod = errors.New("jwtx: wrong signing method")
 	// ErrNeedTokenProvider is returned when keyProvider is nil
 	// ErrNeedTokenProvider 在 keyProvider 为 nil 时返回.
-	ErrNeedTokenProvider = errors.New("token provider is missing")
+	ErrNeedTokenProvider = errors.New("jwtx: token provider is missing")
 	// ErrSignToken is returned when the token cannot be signed
 	// ErrSignToken 在令牌无法签名时返回.
-	ErrSignToken = errors.New("can not sign token. is the key correct")
+	ErrSignToken = errors.New("jwtx: can not sign token. is the key correct")
 	// ErrGetKey is returned when the key function fails during signing
 	// ErrGetKey 在签名时 key 函数失败返回.
-	ErrGetKey = errors.New("can not get key while signing token")
+	ErrGetKey = errors.New("jwtx: can not get key while signing token")
 	// ErrMissingClaims is returned when no claims are supplied
 	// ErrMissingClaims 在未提供 claims 时返回.
-	ErrMissingClaims = errors.New("claims is missing")
+	ErrMissingClaims = errors.New("jwtx: claims is missing")
 	// ErrNoExpiration is returned when claims carry no exp
 	// ErrNoExpiration 在 claims 没有 exp 时返回.
-	ErrNoExpiration = errors.New("claims has no expiration time")
+	ErrNoExpiration = errors.New("jwtx: claims has no expiration time")
 )
 
 // GenerateToken signs claims into a JWT using the given key provider

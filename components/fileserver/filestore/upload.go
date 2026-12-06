@@ -377,7 +377,7 @@ func (s *Store) createUploadTemp() (*tempFile, error) {
 			return nil, classify(err)
 		}
 	}
-	return nil, errors.New("filestore: could not allocate a unique temporary name")
+	return nil, errors.New("fileserver/filestore: could not allocate a unique temporary name")
 }
 
 // isDir reports whether name is a directory (symlinks not followed) | isDir 报告 name 是否是目录（不跟随符号链接）。

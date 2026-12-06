@@ -14,6 +14,74 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestTypedLookup(t *testing.T) {
+	t.Run("stored zero", func(t *testing.T) {
+		c := newCache[int](t, newLocal(), nil)
+		require.NoError(t, c.Set(ctx, "count", 0))
+		got, found, err := c.Lookup(ctx, "count")
+		require.NoError(t, err)
+		require.True(t, found)
+		require.Zero(t, got)
+	})
+
+	t.Run("missing key", func(t *testing.T) {
+		c := newCache[int](t, nil, newRemote())
+		got, found, err := c.Lookup(ctx, "missing")
+		require.NoError(t, err)
+		require.False(t, found)
+		require.Zero(t, got)
+	})
+
+	t.Run("negative cache entry", func(t *testing.T) {
+		absent := errors.New("record not found")
+		c := newCache[int](t, newLocal(), nil, WithNotFoundTTL(time.Minute), WithErrNotFound(absent))
+		_, err := c.GetOrLoad(ctx, "deleted", func(context.Context, string) (int, error) { return 0, absent })
+		require.ErrorIs(t, err, absent)
+		_, err = c.Get(ctx, "deleted")
+		require.ErrorIs(t, err, absent)
+
+		got, found, err := c.Lookup(ctx, "deleted")
+		require.NoError(t, err)
+		require.False(t, found)
+		require.Zero(t, got)
+	})
+
+	t.Run("backend failure", func(t *testing.T) {
+		r := newRemote()
+		r.get = func(context.Context, string) (Entry, error) { return Entry{}, errBackend }
+		c := newCache[int](t, nil, r)
+		got, found, err := c.Lookup(ctx, "count")
+		require.ErrorIs(t, err, errBackend)
+		require.False(t, found)
+		require.Zero(t, got)
+	})
+
+	t.Run("decode failure wrapping miss", func(t *testing.T) {
+		c := newCache[int](t, newLocal(), nil, WithCodec(customCodec{payload: []byte("42"), decodeErr: ErrMiss}))
+		require.NoError(t, c.Set(ctx, "count", 42))
+		got, found, err := c.Lookup(ctx, "count")
+		require.ErrorIs(t, err, ErrCorrupt)
+		require.False(t, found)
+		require.Zero(t, got)
+	})
+}
+
+func TestTypedLookupAfterScopedMutations(t *testing.T) {
+	scope := WithMemoScope(t.Context())
+	c := newCache[int](t, nil, newRemote())
+	for _, want := range []int{1, 0} {
+		require.NoError(t, c.Set(scope, "count", want))
+		got, found, err := c.Lookup(scope, "count")
+		require.NoError(t, err)
+		require.True(t, found)
+		require.Equal(t, want, got)
+	}
+	require.NoError(t, c.Delete(scope, "count"))
+	_, found, err := c.Lookup(scope, "count")
+	require.NoError(t, err)
+	require.False(t, found)
+}
+
 type featureRemote struct {
 	*memRemote
 	batchReads, batchWrites, leaseWins atomic.Int64
@@ -39,7 +107,7 @@ func (r *featureRemote) SetIf(ctx context.Context, key string, data []byte, ttl 
 	}
 	return deadline, true, nil
 }
-func (r *featureRemote) MGet(ctx context.Context, keys []string) (map[string]Entry, error) {
+func (r *featureRemote) GetMany(ctx context.Context, keys []string) (map[string]Entry, error) {
 	r.batchReads.Add(1)
 	out := make(map[string]Entry)
 	var errs error
@@ -53,7 +121,7 @@ func (r *featureRemote) MGet(ctx context.Context, keys []string) (map[string]Ent
 	}
 	return out, errs
 }
-func (r *featureRemote) MSet(ctx context.Context, values map[string][]byte, ttl time.Duration) (map[string]time.Time, error) {
+func (r *featureRemote) SetMany(ctx context.Context, values map[string][]byte, ttl time.Duration) (map[string]time.Time, error) {
 	r.batchWrites.Add(1)
 	if r.beforeBatchWrite != nil {
 		r.beforeBatchWrite(ctx)
@@ -269,6 +337,39 @@ func TestBatchRemoteReadFailureDoesNotQueryOrigin(t *testing.T) {
 	require.ErrorIs(t, err, errBackend)
 	require.False(t, called)
 }
+func TestOrderedFacadeLookup(t *testing.T) {
+	t.Run("stored zero", func(t *testing.T) {
+		base := newCache[int](t, newLocal(), nil, WithSeparator("/"))
+		c := NewT[int, int](base.Cache)
+		require.NoError(t, base.Set(t.Context(), "user/42", 0))
+		got, found, err := c.Lookup(t.Context(), "user", 42)
+		require.NoError(t, err)
+		require.True(t, found)
+		require.Zero(t, got)
+	})
+
+	t.Run("missing key", func(t *testing.T) {
+		base := newCache[int](t, nil, newRemote())
+		c := NewT[int, int](base.Cache)
+		require.NoError(t, c.Set(t.Context(), "other", 42, 7))
+		got, found, err := c.Lookup(t.Context(), "user", 42)
+		require.NoError(t, err)
+		require.False(t, found)
+		require.Zero(t, got)
+	})
+
+	t.Run("backend failure", func(t *testing.T) {
+		r := newRemote()
+		r.get = func(context.Context, string) (Entry, error) { return Entry{}, errBackend }
+		base := newCache[int](t, nil, r)
+		c := NewT[int, int](base.Cache)
+		got, found, err := c.Lookup(t.Context(), "user", 42)
+		require.ErrorIs(t, err, errBackend)
+		require.False(t, found)
+		require.Zero(t, got)
+	})
+}
+
 func TestOrderedFacadeBatchAndCacheOnlyRead(t *testing.T) {
 	base := newCache[string](t, newLocal(), nil)
 	c := NewT[int, string](base.Cache)
@@ -276,16 +377,38 @@ func TestOrderedFacadeBatchAndCacheOnlyRead(t *testing.T) {
 	got, err := c.Get(ctx, "user", 1, nil)
 	require.NoError(t, err)
 	require.Equal(t, "alice", got)
+	var loaded []int
 	values, err := c.MGet(ctx, "user", []int{3, 2, 1, 3}, func(_ context.Context, ids []int) (map[int]string, error) {
-		require.Equal(t, []int{2, 3}, ids)
+		loaded = ids
 		return map[int]string{2: "bob", 3: "carol"}, nil
 	})
 	require.NoError(t, err)
-	require.Len(t, values, 3)
+	require.Equal(t, []int{2, 3}, loaded)
+	require.Equal(t, map[int]string{1: "alice", 2: "bob", 3: "carol"}, values)
 	require.NoError(t, c.Delete(ctx, "user", 2))
 	ok, err := c.Exists(ctx, "user", 2)
 	require.NoError(t, err)
 	require.False(t, ok)
+}
+
+func TestOrderedFacadeMGetRejectsCollidingKeys(t *testing.T) {
+	r := newFeatureRemote()
+	base := newCache[string](t, newLocal(), r)
+	users := NewT[collidingID, string](base.Cache)
+	called := false
+	loader := func(context.Context, []collidingID) (map[collidingID]string, error) {
+		called = true
+		return nil, nil
+	}
+	for _, load := range []func(context.Context, []collidingID) (map[collidingID]string, error){loader, nil} {
+		values, err := users.MGet(t.Context(), "users", []collidingID{1, 1, 2}, load)
+		require.ErrorIs(t, err, ErrInvalidOptions)
+		require.Empty(t, values)
+	}
+	require.False(t, called)
+	require.Zero(t, base.Stats().LocalMisses)
+	require.Zero(t, r.batchReads.Load())
+	require.Zero(t, r.reads.Load())
 }
 
 func TestOrderedFacadeUsesIDDomainForEveryOperation(t *testing.T) {
@@ -321,7 +444,7 @@ func TestOrderedFacadeUsesIDDomainForEveryOperation(t *testing.T) {
 	require.ErrorIs(t, err, ErrInvalidOptions)
 }
 func TestOnceOptionsAndConditionalWrites(t *testing.T) {
-	for _, remote := range []Remote{nil, newFeatureRemote()} {
+	for _, remote := range []Store{nil, newFeatureRemote()} {
 		c := newCache[string](t, newLocal(), remote)
 		require.NoError(t, c.Cache.Set(ctx, "key", Value("old"), SetNX(true)))
 		require.ErrorIs(t, c.Cache.Set(ctx, "key", Value("candidate"), SetNX(true)), ErrNotStored)
@@ -606,4 +729,36 @@ func TestNilItemOptionIsRejectedBeforeProfilesRun(t *testing.T) {
 	var invalid ItemOptionFunc
 	require.ErrorIs(t, c.Set(ctx, "key", "value", profile, invalid), ErrInvalidOptions)
 	require.False(t, called)
+}
+
+type timeoutBatchRemote struct {
+	*featureRemote
+	singleGets atomic.Int64
+}
+
+func (r *timeoutBatchRemote) Get(ctx context.Context, key string) (Entry, error) {
+	r.singleGets.Add(1)
+	return r.featureRemote.Get(ctx, key)
+}
+
+func (r *timeoutBatchRemote) GetMany(ctx context.Context, keys []string) (map[string]Entry, error) {
+	r.batchReads.Add(1)
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+func TestBatchTimeoutDoesNotAmplifyToPerKeyReads(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := &timeoutBatchRemote{featureRemote: newFeatureRemote()}
+		c := newCache[string](t, newLocal(), r, WithRemoteTimeout(20*time.Millisecond), WithLoadTimeout(time.Second))
+		loaderCalled := false
+		_, err := c.MGet(ctx, []string{"a", "b", "c"}, func(context.Context, []string) (map[string]string, error) {
+			loaderCalled = true
+			return map[string]string{"a": "A"}, nil
+		})
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		require.False(t, loaderCalled)
+		require.EqualValues(t, 1, r.batchReads.Load())
+		require.Zero(t, r.singleGets.Load())
+	})
 }

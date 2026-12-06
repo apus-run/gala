@@ -3,6 +3,7 @@ module github.com/apus-run/gala/pkg/lang
 go 1.27
 
 require (
+	github.com/apus-run/gala/pkg/scope v0.18.0
 	github.com/davecgh/go-spew v1.1.2-0.20180830191138-d8f796af33cc
 	github.com/guregu/null v4.0.0+incompatible
 	github.com/json-iterator/go v1.1.12
@@ -26,3 +27,5 @@ require (
 )
 
 replace github.com/apus-run/gala/pkg/lang => ../lang
+
+replace github.com/apus-run/gala/pkg/scope => ../scope

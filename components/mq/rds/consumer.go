@@ -51,7 +51,7 @@ func (c *Consumer) Start() error {
 		return nil
 	}
 	if c.handler == nil {
-		return errors.New("redisstream: handler not set")
+		return errors.New("mq/rds: handler not set")
 	}
 	startup, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	err := c.client.XGroupCreateMkStream(startup, StreamKey(c.topic), c.group, "0").Err()
@@ -166,6 +166,7 @@ func invoke(ctx context.Context, h mq.ConsumerHandler, m *mq.MessageExt) (err er
 	}
 	defer func() {
 		if value := recover(); value != nil {
+			// process stores this reason in the dead-letter stream.
 			err = fmt.Errorf("redisstream: handler panic: %v", value)
 		}
 	}()
@@ -185,7 +186,7 @@ func (c *Consumer) process(ctx context.Context, owner string, handler mq.Consume
 	}
 	attempt := pending[0].RetryCount
 	if attempt < 1 {
-		return errors.New("redisstream: invalid delivery count")
+		return errors.New("mq/rds: invalid delivery count")
 	}
 	decoded, err := decode(c.topic, message.Values)
 	if err != nil {

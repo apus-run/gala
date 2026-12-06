@@ -48,7 +48,7 @@ type statusError struct {
 
 // Error implements the error interface | 实现 error 接口.
 func (e *statusError) Error() string {
-	return fmt.Sprintf("consul: %s %s: %d %s", e.Method, e.Path, e.Code, e.Body)
+	return fmt.Sprintf("%s %s: %d %s", e.Method, e.Path, e.Code, e.Body)
 }
 
 func isNotFound(err error) bool {
@@ -104,7 +104,7 @@ func (c *client) do(ctx context.Context, method, path string, query url.Values, 
 	if in != nil {
 		b, err := json.Marshal(in)
 		if err != nil {
-			return 0, fmt.Errorf("consul: encode request: %w", err)
+			return 0, fmt.Errorf("encode request: %w", err)
 		}
 		body = bytes.NewReader(b)
 	}
@@ -138,7 +138,7 @@ func (c *client) do(ctx context.Context, method, path string, query url.Values, 
 		return index, nil
 	}
 	if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
-		return 0, fmt.Errorf("consul: decode %s response: %w", path, err)
+		return 0, fmt.Errorf("decode %s response: %w", path, err)
 	}
 	return index, nil
 }

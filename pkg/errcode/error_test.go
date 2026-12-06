@@ -73,6 +73,9 @@ func TestWithMetadata_CopiesAndReplaces(t *testing.T) {
 	if e.WithMetadata(nil).Metadata() != nil {
 		t.Fatal("WithMetadata(nil) must clear the metadata")
 	}
+	if e.WithMetadata(map[string]string{}).Metadata() != nil {
+		t.Fatal("WithMetadata(empty map) must clear the metadata to nil")
+	}
 }
 
 func TestIs(t *testing.T) {
