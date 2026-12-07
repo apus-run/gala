@@ -2,6 +2,73 @@
 // registers the instance, and shuts everything down on signal | 框架入口：
 // Service 启动各服务器、注册实例并在收到信号时优雅停止.
 //
+// # Usage | HTTP 服务与周期任务
+//
+// 用 [WithServers] 注册 HTTP 服务，用 [WithTasks] 注册 [Tick]，由 [Service.Run] 管理两者的启停。
+// 下例按实例统计访问次数。每次上报完成后，随机等待 1.8 至 2.2 秒再执行下一次。
+//
+//	package main
+//
+//	import (
+//		"context"
+//		"log"
+//		"net/http"
+//		"sync/atomic"
+//		"time"
+//
+//		"github.com/apus-run/gala"
+//		galahttp "github.com/apus-run/gala/server/http"
+//	)
+//
+//	func main() {
+//		var pending atomic.Int64
+//		mux := http.NewServeMux()
+//		mux.HandleFunc("POST /visit", func(w http.ResponseWriter, _ *http.Request) {
+//			pending.Add(1)
+//			w.WriteHeader(http.StatusAccepted)
+//		})
+//		report := func(ctx context.Context) error {
+//			if err := ctx.Err(); err != nil {
+//				return err
+//			}
+//			if n := pending.Swap(0); n > 0 {
+//				log.Printf("本轮访问 %d 次", n)
+//			}
+//			return nil
+//		}
+//
+//		srv := galahttp.NewServer(galahttp.WithAddress("127.0.0.1:8080"), galahttp.WithHandler(mux))
+//		const stopTimeout = 5 * time.Second
+//		app := gala.New(
+//			gala.WithName("visits"),
+//			gala.WithServers(srv),
+//			gala.WithStopTimeout(stopTimeout),
+//			gala.WithTasks(&gala.Tick{
+//				Name:          "report-visits",
+//				Every:         2 * time.Second,
+//				Jitter:        200 * time.Millisecond,
+//				Run:           report,
+//				RunOnShutdown: true,
+//			}),
+//			gala.AfterStop(func(ctx context.Context) error {
+//				cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), stopTimeout)
+//				defer cancel()
+//				return report(cleanup)
+//			}),
+//		)
+//		if err := app.Run(); err != nil {
+//			log.Fatal(err)
+//		}
+//	}
+//
+// 在已引入 Gala 的业务模块中将示例保存为 main.go，运行 go run . 启动服务。
+// 在另一终端发送请求，服务会返回 202 Accepted。
+//
+//	curl -i -X POST http://127.0.0.1:8080/visit
+//
+// 按 Ctrl+C 时，RunOnShutdown 先上报一次，此时 HTTP 仍可能有在途请求。
+// HTTP 正常排空后，[AfterStop] 用独立的清理期限上报剩余计数。
+//
 // # Notes | 说明
 //
 // New assembles the app from options; Run starts every server in an
@@ -36,17 +103,6 @@
 // - Optional registry with registration timeout | 可选服务注册与注册超时
 // - WithTraceID / WithUserID / WithColorTag context helpers | context 元数据助手
 // - Version Info with build metadata | 携带构建元数据的版本 Info
-//
-// # Example | 示例
-//
-//	app := gala.New(
-//		gala.WithName("demo"),
-//		gala.WithVersion("v1.0.0"),
-//		gala.WithServers(httpServer),
-//	)
-//	if err := app.Run(); err != nil {
-//		log.Fatal(err)
-//	}
 package gala
 
 import (
