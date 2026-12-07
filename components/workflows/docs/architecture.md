@@ -5,14 +5,32 @@
 ## 1. 总体分层与数据流
 
 ```mermaid
-flowchart LR
-    API["业务服务 / Webhook (Ref[In, Out])"] --> Client["Client (Start / Signal / Query)"]
-    Client -->|"CommandStore / QueryStore"| Store[("Store 契约与持久化层 (GORM / Memory)")]
-    Client -. "提交后唤醒 (RunID)" .-> Redis["Redis Notifier (可选)"]
-    Redis -. "唤醒提示" .-> Worker["Worker (Due 扫描 · Claim 租约 · 并发槽)"]
-    Store -->|"DueScanner / Claim"| Worker
-    Worker --> Replay["Run 重放引擎 (Step / WaitFor / Inbox / Parallel)"]
-    Replay -->|"Record / Wait / SetAttribute / Finish"| Store
+flowchart TB
+    subgraph Ingress["接入层"]
+        API["业务服务 / Webhook"]
+    end
+
+    subgraph Runtime["核心运行时 (workflows)"]
+        Client["Client\nStart · Signal · Query"]
+        Worker["Worker\nDue 扫描 · Claim 租约 · 并发槽"]
+        Replay["Run 重放引擎\nStep · WaitFor · Inbox · Parallel"]
+    end
+
+    subgraph Optional["可选加速通道"]
+        Redis["Redis Notifier\n提交后异步唤醒"]
+    end
+
+    subgraph Storage["存储契约与持久化 (store)"]
+        Store[("GORM (6 表) / Memory\n租约纪元栅栏 · 事务提交")]
+    end
+
+    API -->|"Ref[In, Out]"| Client
+    Client -->|"Command / Query"| Store
+    Client -. "提交后唤醒" .-> Redis
+    Redis -. "RunID" .-> Worker
+    Store -->|"Due / Claim"| Worker
+    Worker --> Replay
+    Replay -->|"Record / Wait / Finish"| Store
 ```
 
 **核心数据流向**：
@@ -24,20 +42,21 @@ flowchart LR
 ## 2. 实例状态迁移与单轮推进生命周期
 
 ```mermaid
-stateDiagram-v2
-    [*] --> Pending : "Start / StartOnce"
-    Pending --> Running : "Claim 领取租约"
-    Running --> Waiting : "WaitFor / Inbox / Sleep / 退避"
-    Waiting --> Running : "Signal 到达 / 到期扫描 / 租约过期接管"
-    Running --> Pending : "ContinueAsNew (结转新一代实例)"
-    Running --> Completed : "Finish (正常返回)"
-    Running --> Failed : "Finish (永久失败 / 重放错误)"
-    Running --> Cancelled : "Client.Cancel"
-    Waiting --> Cancelled : "Client.Cancel"
-    Pending --> Cancelled : "Client.Cancel"
-    Failed --> Pending : "Client.Retry (原子恢复唯一键)"
-    Completed --> [*]
-    Cancelled --> [*]
+flowchart TB
+    Start(["Start / StartOnce"]) --> Pending["Pending\n待领取"]
+    Pending -->|"Claim 领取租约"| Running["Running\n持租约重放执行"]
+
+    Running -->|"WaitFor / Sleep / 退避"| Waiting["Waiting\n挂起等待"]
+    Waiting -->|"Signal / 到期扫描 / 租约接管"| Running
+
+    Running -->|"ContinueAsNew\n结转新一代实例"| Pending
+
+    Running -->|"Finish"| Completed(["Completed\n已完成"])
+    Running -->|"不可恢复错误"| Failed["Failed\n已失败"]
+    Failed -->|"Client.Retry\n恢复唯一键"| Pending
+
+    Running -. "Cancel" .-> Cancelled(["Cancelled\n已取消"])
+    Waiting -. "Cancel" .-> Cancelled
 ```
 
 单轮 `Worker.Advance` 的关键约束：
@@ -50,26 +69,35 @@ stateDiagram-v2
 
 ```mermaid
 flowchart TB
-    Root["workflows (Client / Worker / Run / Registry)"]
-    Store["store (ClientStore / WorkerStore / Model)"]
-    Replay["internal/replay (Journal / Path / ParallelBranch)"]
-    ID["internal/identifier (UUIDv7 / Hash)"]
-    Mem["memory (内存存储)"]
-    Gorm["contrib/gormstore (SQL 事务与 6 张通用表)"]
-    Redis["contrib/redisnotifier (Redis 唤醒通道)"]
-    Otel["contrib/otelmw (OTel 中间件与传播器)"]
-    Codec["codec (压缩与外部对象存储 Codec)"]
-    Test["storetest (存储契约与故障注入测试)"]
+    subgraph Core["核心 module (components/workflows · 零外部依赖)"]
+        direction TB
+        Root["workflows\nClient · Worker · Run · Registry"]
+        Store["store\nClientStore · WorkerStore · Model"]
+        Mem["memory\n内存存储"]
+        Codec["codec\n压缩 · Blob 卸载"]
+        Replay["internal/replay\nJournal · 路径编码"]
+        ID["internal/identifier\nUUIDv7 · Hash"]
+        Test["storetest\n契约测试套件"]
+    end
+
+    subgraph Contrib["contrib 独立子 module (按需引入)"]
+        direction LR
+        Gorm["contrib/gormstore\nGORM 持久化"]
+        Redis["contrib/redisnotifier\nRedis 唤醒"]
+        Otel["contrib/otelmw\nOpenTelemetry"]
+    end
 
     Root --> Store
     Root --> Replay
     Root --> ID
     Mem --> Store
-    Gorm --> Store
-    Redis --> Root
-    Otel --> Root
     Codec --> Root
     Test --> Store
+
+    Gorm --> Store
+    Gorm --> ID
+    Redis --> Root
+    Otel --> Root
 ```
 
 | 模块路径 | 核心类型 / 接口 | 职责说明 |

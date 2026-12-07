@@ -12,7 +12,7 @@ import (
 	"time"
 
 	"github.com/apus-run/gala/components/workflows"
-	"github.com/apus-run/gala/components/workflows/claimcheck"
+	"github.com/apus-run/gala/components/workflows/codec"
 	"github.com/apus-run/gala/components/workflows/memory"
 	"github.com/apus-run/gala/components/workflows/store"
 )
@@ -283,15 +283,15 @@ func TestNestedOptionsRejectBlankCodecID(t *testing.T) {
 
 func TestClientWorkerInheritsCodecsAndIsolatesOverrides(t *testing.T) {
 	s := memory.New()
-	codec := claimcheck.New(workflows.JSONCodec{})
-	encoded := newClient(t, s, workflows.WithCodec(codec))
+	c := codec.New(workflows.JSONCodec{})
+	encoded := newClient(t, s, workflows.WithCodec(c))
 	plain := newClient(t, s)
 	ref := workflows.NewRef[string, int](workflows.DefinitionKey{Name: "length", Version: 1})
 	length := func(_ context.Context, value string) (int, error) { return len(value), nil }
 	register := ref.Bind(workflows.Step("measure", length))
 	inherited, err := encoded.NewWorker(register)
 	check(t, err)
-	overridden, err := plain.NewWorker(register, workflows.WithDecoder(codec))
+	overridden, err := plain.NewWorker(register, workflows.WithDecoder(c))
 	check(t, err)
 	for _, w := range []*workflows.Worker{inherited, overridden} {
 		handle := start(t, encoded, ref, "abcd")

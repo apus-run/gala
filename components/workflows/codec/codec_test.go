@@ -1,4 +1,4 @@
-package claimcheck
+package codec
 
 import (
 	"bytes"

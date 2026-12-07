@@ -12,7 +12,7 @@ import (
 	"time"
 
 	"github.com/apus-run/gala/components/workflows"
-	"github.com/apus-run/gala/components/workflows/claimcheck"
+	"github.com/apus-run/gala/components/workflows/codec"
 	"github.com/apus-run/gala/components/workflows/memory"
 	"github.com/apus-run/gala/components/workflows/store"
 )
@@ -132,8 +132,8 @@ func TestClaimCheckIOFailurePreservesWorkflow(t *testing.T) {
 			logical := testClock{base: time.Now()}
 			persistence := memory.New()
 			blobs := &unavailableBlobs{data: make(map[string][]byte)}
-			codec := claimcheck.New(nil, claimcheck.WithBlobStore(blobs), claimcheck.WithOffloadThreshold(16),
-				claimcheck.WithCompressor(nil))
+			c := codec.New(nil, codec.WithBlobStore(blobs), codec.WithOffloadThreshold(16),
+				codec.WithCompressor(nil))
 			ref := workflows.NewRef[string, string](workflows.DefinitionKey{Name: "claimcheck-recovery", Version: 1})
 			registry := workflows.NewRegistry()
 			calls := 0
@@ -150,7 +150,7 @@ func TestClaimCheckIOFailurePreservesWorkflow(t *testing.T) {
 				}
 				return result, err
 			}))
-			encoding := workflows.WithCodec(codec)
+			encoding := workflows.WithCodec(c)
 			clock := workflows.WithClock(logical.now)
 			client := newClient(t, persistence, encoding, clock)
 			worker := newWorker(t, persistence, registry, encoding, clock)
