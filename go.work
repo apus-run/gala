@@ -91,6 +91,9 @@ use (
 	./components/tinycache
 	./components/token
 	./components/workflows
+	./components/workflows/contrib/gormstore
+	./components/workflows/contrib/otelmw
+	./components/workflows/contrib/redisnotifier
 	./components/ws
 	./options
 	./pkg/chain

@@ -34,6 +34,11 @@ test-ginx:
 test-authz:
 	@bash ./scripts/test-modules.sh components/authz -short
 
+# 独立测试 workflows 核心和全部适配器模块
+.PHONY: test-workflows
+test-workflows:
+	@GOWORK=off bash ./scripts/test-modules.sh components/workflows -count=1
+
 # 测试 fileserver 核心模块和 S3 对象存储模块
 .PHONY: test-fileserver
 test-fileserver:

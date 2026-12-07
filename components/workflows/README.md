@@ -51,6 +51,35 @@ go get github.com/apus-run/gala/components/workflows@v0.0.0
 
 这里的 `v0.0.0` 由本地 `replace` 解析。将 `Ref`、输入输出类型和生成 Token 的函数放在 API 与 Worker 都能导入的包里。业务处理函数及其数据库、HTTP 等依赖在 Worker 启动时注册。
 
+## 核心与可选适配器
+
+核心 module 只依赖标准库，包含运行时、`store` 契约、`memory`、`codec` 和 `storetest`。GORM、Redis 和 OpenTelemetry 分别由 `contrib/` 下的三个独立子 module 提供，按需引入，现有 import 路径保持不变。
+
+| 子 module（相对于核心路径） | 依赖与用途 |
+| --- | --- |
+| `contrib/gormstore` | GORM 持久化、事务与迁移；数据库驱动由应用选择，模块测试覆盖 SQLite、MySQL 和 PostgreSQL |
+| `contrib/redisnotifier` | Redis 唤醒提示；不影响数据库扫描恢复 |
+| `contrib/otelmw` | OpenTelemetry 追踪、指标和上下文传播 |
+
+在 Gala 仓库内，`go.work` 已包含核心与三个子 module。外部服务试用本地适配器时，除上面的核心 `replace` 外，还需给所用子 module 添加替换，例如：
+
+```sh
+go mod edit -replace=github.com/apus-run/gala/components/workflows/contrib/gormstore=../gala/components/workflows/contrib/gormstore
+go get github.com/apus-run/gala/components/workflows/contrib/gormstore@v0.0.0
+```
+
+依赖 module 自身的 `replace` 不会传递到应用，所以核心和适配器的替换都应写在应用的 `go.mod` 中。
+
+### 开发验证与发布
+
+从仓库根目录运行 `make test-workflows`，会关闭 workspace，逐个执行核心与三个适配器的 `go vet` 和竞态测试。仅在核心目录执行 `go test ./...` 不包含独立子 module。
+
+三个子 module 预定依赖拆分后的核心 `v0.18.3`，当前用 `replace ... => ../..` 测试本地核心。发布顺序为：
+
+1. 先发布包含本次拆分的核心 `components/workflows/v0.18.3`。旧核心 `v0.18.2` 仍包含适配器包，不能与新子 module 混用。
+2. 删除三个子 module 中的开发 `replace`，在各自目录执行 `GOWORK=off go mod tidy` 和 `GOWORK=off go test -race ./...`，确认使用已发布核心。
+3. 再发布三个子 module，标签分别使用 `components/workflows/contrib/<适配器>/v0.18.3`。若采用其他核心版本，应同步更新三个子 module 的 `require`。
+
 ## 按任务查阅
 
 | 我想做什么 | 从这里开始 |

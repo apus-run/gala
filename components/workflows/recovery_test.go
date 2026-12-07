@@ -12,7 +12,7 @@ import (
 	"time"
 
 	"github.com/apus-run/gala/components/workflows"
-	"github.com/apus-run/gala/components/workflows/contrib/claimcheck"
+	"github.com/apus-run/gala/components/workflows/claimcheck"
 	"github.com/apus-run/gala/components/workflows/memory"
 	"github.com/apus-run/gala/components/workflows/store"
 )

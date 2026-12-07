@@ -1,5 +1,5 @@
-// Package claimcheck provides compression and blob offloading for workflow payloads.
-package claimcheck
+// Package codec provides compression and blob offloading for workflow payloads.
+package codec
 
 import (
 	"bytes"

@@ -412,6 +412,7 @@ Store 保存不透明载荷和编解码器标识。Codec 方法携带执行上�
 
 ```text
 components/workflows/
+  go.mod          核心 module，仅依赖标准库
   definition.go   类型化引用、注册表
   client.go       启动、信号、运行句柄和只读查询
   run.go          工作流处理函数的持久化方法
@@ -420,15 +421,17 @@ components/workflows/
   internal/
     replay/       操作身份、日志索引和推进状态归并
   memory/         内存存储
+  codec/          核心子包：压缩与载荷卸载
   contrib/
-    gormstore/    数据库事务、迁移和提交后通知
-    redisnotifier/
-    otelmw/
-    claimcheck/
+    gormstore/    独立 module：数据库事务、迁移和提交后通知
+    redisnotifier/ 独立 module：Redis 唤醒提示
+    otelmw/       独立 module：OpenTelemetry
   storetest/      存储契约与故障注入
 ```
 
-`store` 和 `internal/replay` 独立于根包的 Client 和 Worker，GORM 适配器实现 Store 契约。Redis、OpenTelemetry 和 ClaimCheck 通过现有的通知、中间件、上下文传播及编解码扩展点接入。工作流失败通知从已提交的终态发出。需要可重放的业务补偿时，将补偿记录为持久化步骤。
+`store` 和 `internal/replay` 独立于根包的 Client 和 Worker，GORM 适配器实现 Store 契约。Redis、OpenTelemetry 和 `codec` 通过现有的通知、中间件、上下文传播及编解码扩展点接入。工作流失败通知从已提交的终态发出。需要可重放的业务补偿时，将补偿记录为持久化步骤。
+
+三个适配器子 module 只向核心依赖，核心的生产代码与测试均不依赖它们。`codec` 只使用标准库和核心接口，保留在核心 module。`gormstore` 继续共享 `internal/identifier`，其包路径位于 `workflows` 下，仍满足 Go 的 internal 导入规则；共享函数的变更需同时验证 GORM 适配器。各 module 的测试入口与发布顺序见 [README](README.md#开发验证与发布)。
 
 ## 理由与取舍
 

@@ -131,11 +131,11 @@ func runWithRedis(ctx context.Context, s *gormstore.Store, registry *workflows.R
 | 需要的能力 | 装配方式 |
 | --- | --- |
 | OpenTelemetry | 用 `otelmw.New()` 构造观测组件并检查错误。两端用 `WithPropagator(inst.Propagator())` 传播上下文，Worker 再安装 `WithRunMiddleware(inst.RunMiddleware())` 和 `WithStepMiddleware(inst.StepMiddleware())`。用 `inst.Notifier(n)` 包装发送端通知器可记录唤醒错误。 |
-| 压缩或把大载荷放入对象存储 | 创建 `codec := claimcheck.New(workflows.JSONCodec{}, claimcheck.WithBlobStore(blobs))`。`blobs` 实现该包的 `BlobStore`。两端用 `WithCodec(codec)` 读写载荷，并访问同一对象存储。 |
+| 压缩或把大载荷放入对象存储 | 创建 `c := codec.New(workflows.JSONCodec{}, codec.WithBlobStore(blobs))`。`blobs` 实现该包的 `BlobStore`。两端用 `WithCodec(c)` 读写载荷，并访问同一对象存储。 |
 | 替换编解码器 | Client 用 `WithCodec(newCodec)` 为新实例选择 Codec，独立 Worker 传入同一选项即可识别该 ID。两端用 `WithDecoder(oldCodec)` 注册历史 Codec，以便按已有实例的 Codec ID 读取结果、投递信号和重放。自定义 Codec 可用 `ErrCodecIO` 标记可恢复的 I/O 失败。 |
 | 扩展存储 | 按使用方实现 `store.ClientStore` 或 `store.WorkerStore`，批量清理使用 `store.Pruner`。要运行完整契约测试，将这三个接口都实现，并向 `storetest.Run` 提供工厂，每次创建空存储且使用测试传入的租约时钟。 |
 
-[Redis 通知器](../contrib/redisnotifier/notifier.go) · [观测组件](../contrib/otelmw/instrumentation.go) · [大载荷编解码器](../contrib/claimcheck/codec.go) · [存储契约测试](../storetest/contract.go)
+[Redis 通知器](../contrib/redisnotifier/notifier.go) · [观测组件](../contrib/otelmw/instrumentation.go) · [大载荷编解码器](../codec/codec.go) · [存储契约测试](../storetest/contract.go)
 
 ## 查询与人工操作
 
@@ -155,14 +155,16 @@ func runWithRedis(ctx context.Context, s *gormstore.Store, registry *workflows.R
 
 ## 测试与排查
 
-在 `components/workflows` 目录下，可以单独运行审批超时用例，也可以运行整个模块的竞态测试。
+在 `components/workflows` 目录下，可以单独运行审批超时用例，也可以运行核心 module 的竞态测试。
 
 ```sh
 GOWORK=off go test -v ./examples/quickstart -run TestApprovalDeadline
 GOWORK=off go test -race ./...
 ```
 
-审批超时测试让独立创建的 Client 和 Worker 共用一组时钟和日志配置。先推进到 `waiting`，将时钟移到 `WakeAt`，再推进一次即可检验超时。上手示例的 Handler 将超时错误直接返回，所以该测试期望 `failed`。默认套件包含内存、SQLite、模拟 Redis 和适配器测试。将 `WORKFLOWS_V2_MYSQL_DSN` 或 `WORKFLOWS_V2_POSTGRES_DSN` 指向相应测试库即可运行同一套 SQL 契约，用例创建并清理随机前缀的表。[示例测试](../examples/quickstart/main_test.go) · [SQLite 重开恢复测试](../contrib/gormstore/workflow_test.go)
+GORM、Redis 和 OpenTelemetry 是独立子 module，不在核心的 `./...` 范围内。从仓库根目录运行 `make test-workflows` 可逐个执行全部四个 module 的 vet 与竞态测试；也可以进入所需的 `contrib/gormstore`、`contrib/redisnotifier` 或 `contrib/otelmw` 目录执行 `GOWORK=off go test -race ./...`。依赖安装、本地替换和发布顺序见 [核心与可选适配器](../README.md#核心与可选适配器)。
+
+审批超时测试让独立创建的 Client 和 Worker 共用一组时钟和日志配置。先推进到 `waiting`，将时钟移到 `WakeAt`，再推进一次即可检验超时。上手示例的 Handler 将超时错误直接返回，所以该测试期望 `failed`。核心套件包含内存、ClaimCheck 和运行时测试；适配器套件包含 SQLite、模拟 Redis 和 OpenTelemetry 测试。将 `WORKFLOWS_V2_MYSQL_DSN` 或 `WORKFLOWS_V2_POSTGRES_DSN` 指向相应测试库即可运行同一套 SQL 契约，用例创建并清理随机前缀的表。[示例测试](../examples/quickstart/main_test.go) · [SQLite 重开恢复测试](../contrib/gormstore/workflow_test.go)
 
 | 观察到的现象 | 首先检查 |
 | --- | --- |

@@ -1,0 +1,24 @@
+name: Workflows
+on:
+  push:
+    paths:
+      - 'components/workflows/**'
+      - 'scripts/test-modules.sh'
+      - 'Makefile'
+      - '.github/workflows/workflows.yml'
+  pull_request:
+    paths:
+      - 'components/workflows/**'
+      - 'scripts/test-modules.sh'
+      - 'Makefile'
+      - '.github/workflows/workflows.yml'
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: components/workflows/go.mod
+          cache-dependency-path: components/workflows/contrib/**/go.sum
+      - run: make test-workflows
