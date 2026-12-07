@@ -2,13 +2,19 @@
 
 业务服务通常只需创建一个 `db.Provider`，在启动时用 `registry` 迁移模型，再用 `store.Store[T]` 读写数据。这两个包随 `components/db` 发布。需要链式查询的项目可以另外引入 `repo` 模块。
 
-[快速开始](#快速开始) · [租户列表](#按租户列出活跃用户) · [批量写入](#停用账户与批量导入) · [跨表事务](#注册用户并写入事件) · [旧项目升级](#独立模块与旧项目升级) · [写后读主](#写后读主) · [运行测试](#运行测试)
+[快速开始](#快速开始) · [事务与读写路由速查](#事务与读写路由速查) · [租户列表](#按租户列出活跃用户) · [批量写入](#停用账户与批量导入) · [跨表事务](#注册用户并写入事件) · [提交后回调](#提交成功后再发通知) · [旧项目升级](#独立模块与旧项目升级) · [写后读主](#写后读主) · [运行测试](#运行测试)
 
 ## 快速开始
 
-下面用 SQLite 内存库创建并读回第一个用户。准备 Go 1.27 或更高版本，启用 cgo 并安装 C 编译器。
+以下示例使用 SQLite 内存库。准备 Go 1.27 或更高版本，启用 cgo 并安装 C 编译器。
 
-本分支面向拆分版本 `v0.18.0`。要直接试用当前源码，在 **Gala 仓库的上一级目录** 新建示例项目，让 Go 工作区同时使用业务模块和本地 DB 模块。
+**已经检出 Gala 源码**：在仓库根目录运行下面的命令，即可体验一次完整的事务写入。示例建表、插入用户，并在事务提交后的回调中读回用户。输出包含 `PASS: ExampleAfterCommit`，表示实际读取结果与示例中的 `已提交用户: 林溪` 一致。[查看完整示例](./example_test.go)
+
+```sh
+go test -run '^ExampleAfterCommit$' -v -count=1 ./components/db
+```
+
+**在自己的项目中接入**：下面的程序演示 Registry 迁移和 Store 的增查。要试用当前工作树中的全部 API，可在 **Gala 仓库的上一级目录** 执行以下命令，使示例项目直接引用本地源码。
 
 ```sh
 mkdir db-demo
@@ -17,7 +23,7 @@ go mod init example.com/db-demo
 go work init . ../gala/components/db ../gala/components/db/page ../gala/components/db/where
 ```
 
-已有工作区的项目可以用 `go work use` 添加上述目录。
+已有工作区的项目可用 `go work use` 添加上述目录。只需体验下面的基础 CRUD，也可按[独立模块安装说明](#独立模块与旧项目升级)选择已打标签的版本。
 
 将下面的程序保存为业务项目的 `main.go`。它迁移用户表、创建一条记录，再按租户和主键读回。
 
@@ -76,7 +82,54 @@ func run(ctx context.Context) error {
 }
 ```
 
-在业务项目中运行 `go run .`，输出应为 `1 林溪 true`。在服务里，启动时创建 Provider 和 Store，处理 HTTP 请求时把 `r.Context()` 传给 Store，服务退出时关闭 Provider。接 MySQL 或 PostgreSQL 时，把构造函数的参数换成相应驱动的 `mysql.Open(dsn)` 或 `postgres.Open(dsn)`。[两种驱动的接入示例](./integration/integration_test.go)
+在 `main.go` 所在目录运行：
+
+```sh
+go run .
+# 1 林溪 true
+```
+
+在服务里，启动时创建 Provider 和 Store，处理 HTTP 请求时把 `r.Context()` 传给 Store，服务退出时关闭 Provider。接 MySQL 或 PostgreSQL 时，把构造函数的参数换成相应驱动的 `mysql.Open(dsn)` 或 `postgres.Open(dsn)`。[两种驱动的接入示例](./integration/integration_test.go)
+
+## 事务与读写路由速查
+
+下列 API 对应当前工作树，使用本地工作区即可运行。这一版将原有的 `TransactionValue` 更名为 `TxValue`。
+
+| 我想做什么 | 调用方式 | 行为 |
+| --- | --- | --- |
+| 创建用户并返回主键 | [`db.TxValue(ctx, p, fn)`](#从事务返回用户主键) | 成功时返回回调的值，TX 返回错误时返回该类型的零值和错误。 |
+| 提交后发送通知 | [`db.AfterCommit(txCtx, notify)`](#提交成功后再发通知) | 同一连接最外层提交后执行。保存点回滚会丢弃该层登记的通知。 |
+| 在事务期间独立查询 | [`db.Outside(txCtx)`](#在事务期间独立读取) | 用返回的上下文获取新会话，保留请求的值、取消信号和截止时间。 |
+| 某个库写入后，在这次请求里读主 | [`ctx = db.TrackWrites(ctx)`](#同一请求内读回刚写入的数据) | 每个 Provider 独立跟踪，回滚批次的写入标记会丢弃。 |
+| 从请求开始就读主 | [`ctx = db.ReadFromWriter(ctx)`](#同一请求内读回刚写入的数据) | 把返回的 ctx 传给后续查询，对所有 Provider 生效。 |
+| 测试提交后回调，并在用例结束时回滚 | [`testDB := db.AsCommitted(tx)`](#在可回滚的测试中运行回调) | 业务使用 testDB，测试持有外层事务并负责回滚。 |
+
+### 从事务返回用户主键
+
+沿用快速开始中的 `User` 和 `p`。在事务函数内使用参数 `txCtx` 执行 SQL。Go 会根据回调推断结果类型；末尾的选项会传给 `p.TX`。
+
+```go
+func createUserID(ctx context.Context, p db.Provider, user User) (uint, error) {
+	return db.TxValue(ctx, p, func(txCtx context.Context) (uint, error) {
+		if err := p.DB(txCtx).Create(&user).Error; err != nil {
+			return 0, err
+		}
+		return user.ID, nil
+	}, db.WithMaster())
+}
+```
+
+调用方用 `id, err := createUserID(ctx, p, user)` 接收结果，先检查 `err`。在同一连接的嵌套事务里，返回的 ID 仍要等外层提交才会持久化。如果提交后回调失败，结果也是 `0, err`，此时要检查 `db.ErrAfterCommit` 再决定重试哪一步。[提交后错误处理](#提交成功后再发通知)
+
+在仓库根目录运行完整 SQLite 示例：
+
+```sh
+go test -run '^ExampleTxValue$' -v -count=1 ./components/db
+```
+
+### 在事务期间独立读取
+
+需要在事务中查询此前已提交的用户时，可调用 `p.DB(db.Outside(txCtx), db.WithMaster()).First(&saved, id)`。`Outside` 会移除上下文中所有 Provider 的事务，独立查询可能需要连接池中的另一条连接。要读取本事务刚写入的用户，继续传 `txCtx`。事务函数返回后，再使用原 `txCtx` 查询同一库或注册回调会得到 `db.ErrTransactionEnded`。[独立读取测试](./tx_hooks_test.go)
 
 ## 按租户列出活跃用户
 
@@ -197,7 +250,33 @@ func registerUser(ctx context.Context, p db.Provider, user User) error {
 
 `db.WithMaster()` 让这次事务从写库开启。服务层也可以事先构建两个 Store，再把它们传给业务函数。`db.NewDB` 开启 GORM 的错误翻译，遇到唯一键冲突时可用 `errors.Is(err, gorm.ErrDuplicatedKey)` 识别。
 
+## 提交成功后再发通知
+
+沿用快速开始中的 `User`。把通知注册到写入时的 `txCtx` 上；事务回滚时，登记的通知随之丢弃。下面的 `notify` 由业务方提供，参数是回调上下文和已提交的用户 ID。
+
+```go
+func createAndNotify(ctx context.Context, p db.Provider, user *User, notify func(context.Context, uint) error) error {
+	return p.TX(ctx, func(txCtx context.Context) error {
+		if err := p.DB(txCtx).Create(user).Error; err != nil {
+			return err
+		}
+		id := user.ID
+		return db.AfterCommit(txCtx, func(readCtx context.Context) error {
+			return notify(readCtx, id)
+		})
+	}, db.WithMaster())
+}
+```
+
+- **使用回调参数。** `readCtx` 保留注册时上下文的值、截止时间和取消信号，可用于 `p.DB(readCtx)` 查询。原来的 `txCtx` 在事务函数返回后失效。事务外调用 `AfterCommit` 会立即执行回调并返回它的错误。
+- **处理保存点回滚。** 同一连接上的嵌套 `p.TX` 成功后，回调仍等待最外层提交。若 GORM 回滚 `CreateInBatches` 的隐式保存点，该批次登记的回调和写入标记一起丢弃，外层可以继续提交。
+- **区分写入失败与通知失败。** `errors.Is(err, db.ErrAfterCommit)` 表示有事务已提交，但随后执行的回调报错。此时重试整笔注册操作可能重复写入。多个 Provider 嵌套时，用 `var committed *db.AfterCommitError` 和 `errors.As(err, &committed)` 取出 `committed.Prov`，确认哪个库已提交；`committed.Err` 汇总回调错误。不同库独立提交，内层错误传出仍会使外层回滚。
+
+若业务通过 `db.WithTransaction(tx)` 传入自行管理提交的事务，`AfterCommit` 在该 `Provider.TX` 中注册会返回 `db.ErrUnmanagedTransaction`。由持有 `tx` 的调用方在提交成功后发通知。[可运行的提交后读取示例](./example_test.go) · [事务边界与错误处理测试](./tx_hooks_test.go)
+
 ## 独立模块与旧项目升级
+
+升级到计划发布的 `v0.18.3` 时，将 `db.TransactionValue(ctx, p, fn, opts...)` 改为 `db.TxValue(ctx, p, fn, opts...)`。参数和返回值保持一致。
 
 `store` 和 `registry` 的导入路径分别是 `github.com/apus-run/gala/components/db/store` 和 `github.com/apus-run/gala/components/db/registry`。下列三个包各有自己的 `go.mod`。
 
@@ -207,16 +286,16 @@ func registerUser(ctx context.Context, p db.Provider, user User) error {
 | `components/db/where` | 为 Store 或 GORM 查询组合筛选、排序和分页条件 | `page`、GORM |
 | `components/db/repo` | 兼容原有链式查询、分页和批量操作 | `db`、`page`、GORM |
 
-`v0.18.0` 发布后，可以在业务项目自己的 Go 模块中安装本指南所用依赖。
+以下命令安装已打标签的 `v0.18.2`，可运行快速开始中的 Store 示例。`AfterCommit`、`TrackWrites` 和 `AsCommitted` 示例对应当前源码，试用时请使用前面的本地工作区。
 
 ```sh
-go get github.com/apus-run/gala/components/db@v0.18.0 gorm.io/driver/sqlite@v1.6.0
+go get github.com/apus-run/gala/components/db@v0.18.2 gorm.io/driver/sqlite@v1.6.0
 ```
 
-旧项目沿用原导入路径。升级到拆分版本时，把父模块与用到的子模块一起升级，避免 Go 从旧父模块和新子模块同时找到同一个包。继续使用链式仓储的项目在 `v0.18.0` 发布后可执行下面的命令。使用前面的本地工作区时，执行 `go work use ../gala/components/db/repo` 即可。
+旧项目沿用原导入路径。升级到拆分版本时，把父模块与用到的子模块一起升级，避免 Go 从旧父模块和新子模块同时找到同一个包。继续使用链式仓储的项目可执行下面的命令。使用前面的本地工作区时，执行 `go work use ../gala/components/db/repo` 即可。
 
 ```sh
-go get github.com/apus-run/gala/components/db@v0.18.0 github.com/apus-run/gala/components/db/repo@v0.18.0
+go get github.com/apus-run/gala/components/db@v0.18.2 github.com/apus-run/gala/components/db/repo@v0.18.2
 ```
 
 例如，已有的列表服务可以继续按租户筛选，按主键倒序返回第一页。启动时用 `repo.NewGormRepository[User](p)` 构造仓储，处理构造错误后把它传给列表服务。查询在 `Execute(ctx)` 时取得当前请求的会话。
@@ -251,7 +330,25 @@ MySQL 联表可以选取同名列。遇到通配符等列数无法直接确定�
 
 ## 写后读主
 
-配置了 GORM DBResolver 后，需要读到最新提交的数据时，用 `p.DB(ctx, db.WithMaster())` 执行这次查询。其他查询继续使用 `p.DB(ctx)`。如果已经在事务里，把 `txCtx` 传给 Provider、Store 或仓储，即可沿用同一条连接。
+### 同一请求内读回刚写入的数据
+
+配置 GORM DBResolver 后，在请求入口调用一次 `db.TrackWrites`，把**返回的 ctx** 传给同一请求中的 Provider、Store 或仓储。某个 Provider 成功写入后，该请求接下来通过它发起的读取会走主库。托管事务在最外层提交后设置标记，提交后回调也能用它读到刚写入的数据。
+
+```go
+func createAndRead(ctx context.Context, users *store.Store[User], user *User) (*User, error) {
+	ctx = db.TrackWrites(ctx)
+	if err := users.Create(ctx, user); err != nil {
+		return nil, err
+	}
+	return users.Get(ctx, where.F("tenant_id", user.TenantID, "id", user.ID))
+}
+```
+
+单次查询可显式使用 `db.WithMaster()`。若整个请求需要从一开始就对所有 Provider 读主，用 `ctx = db.ReadFromWriter(ctx)`。外部事务由调用方提交时，也可在提交成功后用它设置后续读取的路由。[主从路由测试](./sticky_test.go)
+
+### 跳转到下一请求后读主
+
+新的 HTTP 请求有自己的上下文。需要读到上一次请求提交的数据时，用 `p.DB(ctx, db.WithMaster())` 执行这次查询。其他查询继续使用 `p.DB(ctx)`。如果已经在事务里，把 `txCtx` 传给 Provider、Store 或仓储，即可沿用同一条连接。
 
 例如，注册成功后会跳转到用户详情页。注册处理器拥有前面 `registerUser` 的最外层事务，可以在成功返回后，把提交时间写入当前用户的服务端 session。两个请求共用逻辑库键 `const usersDBKey = "accounts:users"`。
 
@@ -289,6 +386,36 @@ func findUser(ctx context.Context, p db.Provider, tenantID string, id uint, last
 `Store.Update` 和仓储批量事务在开启事务前处理 Provider 的 GORM scopes，按命名库、会话指定的表或模型表名选库。显式开启写事务可用 `p.TX(ctx, fn, db.WithMaster())`。使用命名写库时，先取 `route := p.DB(ctx).Clauses(dbresolver.Use("orders"))`，再调用 `p.TX(ctx, fn, db.WithTransaction(route), db.WithMaster())`。
 
 ## 运行测试
+
+### 在可回滚的测试中运行回调
+
+需要测试提交后回调且希望保留回滚隔离时，先在测试中开启 GORM 事务 `tx`，再将 `db.AsCommitted(tx)` 作为 Provider 传给被测代码。该 Provider 最外层的 `TX` 成功时执行回调，回调可读到测试数据；清理时由测试调用 `tx.Rollback()`。[完整测试示例](./tx_hooks_test.go)
+
+例如，在已建表的测试库上复用前面的 `createAndNotify`：
+
+```go
+func checkSignupNotification(t *testing.T, p db.Provider) {
+	t.Helper()
+	ctx := t.Context()
+	tx := p.DB(ctx).Begin()
+	if tx.Error != nil {
+		t.Fatal(tx.Error)
+	}
+	t.Cleanup(func() { tx.Rollback() })
+
+	var notified uint
+	user := User{Name: "林溪"}
+	err := createAndNotify(ctx, db.AsCommitted(tx), &user, func(_ context.Context, id uint) error {
+		notified = id
+		return nil
+	})
+	if err != nil || user.ID == 0 || notified != user.ID {
+		t.Fatalf("注册结果: id=%d, notified=%d, err=%v", user.ID, notified, err)
+	}
+}
+```
+
+### 运行模块测试
 
 从仓库根目录运行以下命令会对父模块、三个子模块以及集成测试模块逐个执行 `go vet` 和带竞态检测的测试。
 

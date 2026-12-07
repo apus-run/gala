@@ -14,8 +14,11 @@ type Provider interface {
 	// TX runs a transaction; inside fn, DB(ctx) returns the transaction session.
 	// Each goroutine must obtain its own DB(ctx) session and finish before fn
 	// returns. Run savepoint operations in sequence on the shared transaction.
+	// If a post-commit hook fails, [AfterCommitError] identifies the provider
+	// whose write committed and carries the hook errors.
 	// TX 执行一个事务，fn 内用 DB(ctx) 取得事务会话。
 	// 各 goroutine 单独调用 DB(ctx)，并在 fn 返回前结束。共享事务上的保存点操作应串行执行。
+	// 提交后回调失败时，可用 errors.As 提取 [AfterCommitError]，确认哪个 Provider 已提交。
 	TX(ctx context.Context, fn func(ctx context.Context) error, opts ...Option) error
 	// Close closes the database connection | Close 关闭数据库连接。
 	Close() error

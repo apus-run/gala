@@ -53,7 +53,7 @@ func (f SourceFunc) Load(ctx context.Context) (map[string]any, error)
 func Optional(src Source) Source
 type Watcher interface { Watch(context.Context) (<-chan struct{}, error) }
 type RunOptions struct {
-    Debounce, RetryInitial, RetryMax time.Duration
+    Debounce, MaxWait, RetryInitial, RetryMax time.Duration
     OnError func(error)
 }
 func Run(ctx context.Context, cfg interface{ Reload(context.Context) error }, opts RunOptions, watchers ...Watcher) error
@@ -268,7 +268,7 @@ Watch 校验来源已有的客户端和目标。etcd 客户端只有 Get 时，L
 
 **启动时序。** Open 读到 A 后发生唯一一次写入 B，随后远端静默。若写入在订阅就绪前，首次确认信号触发的 Reload 会读到 B；若写入在就绪后，监视事件会触发 Reload。重连采用同一规则。成立条件是应用消费信号并重试失败的 Reload。分区节点失去 leader 时的订阅行为见 [etcd v3.6.4 Watcher](https://pkg.go.dev/go.etcd.io/etcd/client/v3@v3.6.4#Watcher)。起始 revision 和索引规则见 [etcd Watch API](https://etcd.io/docs/v3.6/learning/api/#watch-streams) 和 [Consul blocking queries](https://developer.hashicorp.com/consul/api-docs/features/blocking)。
 
-**信号消费。** conf.Run 注册一个或多个 Watcher。注册失败会取消已启动的监听。默认在信号静默 75ms 后全量 Reload；失败且设置 OnError 时先报告错误，随后按指数退避重试，即使没有新信号。初始等待上限 1 秒，最大 30 秒，每次取当前上限的一半到上限的随机值。未设置回调时返回首次失败。所有通道关闭后最多再处理一次待重载状态；ctx 取消可中断去抖和退避。手动 Reload 仍可独立调用。
+**信号消费。** conf.Run 注册一个或多个 Watcher。注册失败会取消已启动的监听。默认在信号静默 75ms 后全量 Reload。正的 MaxWait 从本批首个待处理信号起限制防抖时长，零值仅等待静默，负值返回参数错误。重载串行执行。失败且设置 OnError 时先报告错误，随后按指数退避重试，即使没有新信号。初始等待上限 1 秒，最大 30 秒，每次取当前上限的一半到上限的随机值。未设置回调时返回首次失败。所有通道关闭后最多再处理一次待重载状态。ctx 取消可中断去抖和退避。手动 Reload 仍可独立调用。
 
 ## 6. 从 e036ed1 迁移
 

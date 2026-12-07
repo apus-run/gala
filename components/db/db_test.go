@@ -84,7 +84,7 @@ func openTxDB(t *testing.T, name ...string) Provider {
 	return prov
 }
 
-func TestTransactionValueCommit(t *testing.T) {
+func TestTxValueCommit(t *testing.T) {
 	p := openTxDB(t)
 	type callerKey struct{}
 	ctx := context.WithValue(t.Context(), callerKey{}, "caller")
@@ -92,7 +92,7 @@ func TestTransactionValueCommit(t *testing.T) {
 	first := OptionFunc(func(*Options) { applied = append(applied, "first") })
 	second := OptionFunc(func(*Options) { applied = append(applied, "second") })
 
-	got, err := TransactionValue(ctx, p, func(txCtx context.Context) (txItem, error) {
+	got, err := TxValue(ctx, p, func(txCtx context.Context) (txItem, error) {
 		require.Equal(t, "caller", txCtx.Value(callerKey{}))
 		require.Equal(t, []string{"first", "second"}, applied)
 		item := txItem{Name: "committed"}
@@ -106,11 +106,11 @@ func TestTransactionValueCommit(t *testing.T) {
 	require.Equal(t, stored, got)
 }
 
-func TestTransactionValueCallbackError(t *testing.T) {
+func TestTxValueCallbackError(t *testing.T) {
 	p := openTxDB(t)
 	ctx := t.Context()
 	wantErr := errors.New("reject insert")
-	got, err := TransactionValue(ctx, p, func(txCtx context.Context) (uint, error) {
+	got, err := TxValue(ctx, p, func(txCtx context.Context) (uint, error) {
 		item := txItem{Name: "rolled back"}
 		require.NoError(t, p.DB(txCtx).Create(&item).Error)
 		require.NotZero(t, item.ID)
@@ -123,7 +123,7 @@ func TestTransactionValueCallbackError(t *testing.T) {
 	require.Zero(t, count)
 }
 
-func TestTransactionValueCommitError(t *testing.T) {
+func TestTxValueCommitError(t *testing.T) {
 	p, err := NewDB(sqlite.Open(filepath.Join(t.TempDir(), "deferred.db") + "?_foreign_keys=on"))
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = p.Close() })
@@ -134,7 +134,7 @@ func TestTransactionValueCommitError(t *testing.T) {
 		parent_id INTEGER REFERENCES nodes(id) DEFERRABLE INITIALLY DEFERRED
 	)`).Error)
 
-	got, err := TransactionValue(ctx, p, func(txCtx context.Context) (int, error) {
+	got, err := TxValue(ctx, p, func(txCtx context.Context) (int, error) {
 		require.NoError(t, p.DB(txCtx).Exec("INSERT INTO nodes (id, parent_id) VALUES (?, ?)", 1, 99).Error)
 		return 1, nil
 	})
@@ -514,5 +514,26 @@ func TestDB_WithMaster(t *testing.T) {
 	}
 	if len(master) != 1 || master[0] != "on-primary" {
 		t.Fatalf("WithMaster read = %v, want [on-primary]", master)
+	}
+}
+
+func TestIsReadOnlySQL(t *testing.T) {
+	for _, sql := range []string{
+		"SELECT * FROM users", "  select id from users where id = 1", "(SELECT 1);",
+		"SAVEPOINT sp1", "RELEASE SAVEPOINT sp1", "ROLLBACK TO sp1",
+	} {
+		if !isReadOnlySQL(sql) {
+			t.Errorf("classified read-only SQL as a write: %q", sql)
+		}
+	}
+	for _, sql := range []string{
+		"SELECT * FROM users FOR UPDATE", "SELECT * FROM users for share",
+		"SELECT * FROM users FOR NO KEY UPDATE", "SELECT * FROM users LOCK IN SHARE MODE",
+		"SELECT id INTO archived FROM users", "SELECT 1; UPDATE users SET a=1", "WITH cte AS (UPDATE users SET a=1 RETURNING *) SELECT * FROM cte",
+		"INSERT INTO users (name) VALUES ('a')", "UPDATE users SET name = 'b'", "DELETE FROM users", "",
+	} {
+		if isReadOnlySQL(sql) {
+			t.Errorf("classified possible write as read-only: %q", sql)
+		}
 	}
 }

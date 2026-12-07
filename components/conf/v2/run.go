@@ -15,10 +15,13 @@ type Watcher interface {
 	Watch(context.Context) (<-chan struct{}, error)
 }
 
-// RunOptions configures the explicitly started event loop. Zero durations
-// select a 75ms quiet interval and a 1s to 30s exponential retry ceiling.
+// RunOptions configures the explicitly started event loop. By default Run
+// waits for 75ms of quiet and retries with a 1s to 30s exponential ceiling.
 type RunOptions struct {
-	Debounce     time.Duration
+	Debounce time.Duration
+	// MaxWait bounds debounce time from the first pending notification. Zero
+	// waits for quiet. A failed reload follows the configured retry backoff.
+	MaxWait      time.Duration
 	RetryInitial time.Duration
 	RetryMax     time.Duration
 	// OnError sees each failed reload before retry. With nil, Run returns
@@ -46,12 +49,13 @@ func Run(ctx context.Context, cfg interface{ Reload(context.Context) error }, op
 	if opts.RetryMax == 0 {
 		opts.RetryMax = 30 * time.Second
 	}
-	if opts.Debounce < 0 || opts.RetryInitial <= 0 || opts.RetryMax < opts.RetryInitial {
+	if opts.Debounce < 0 || opts.MaxWait < 0 || opts.RetryInitial <= 0 || opts.RetryMax < opts.RetryInitial {
 		return errors.New("conf: invalid reload interval")
 	}
 
 	ctx, cancel := context.WithCancel(ctx)
-	signals := make(chan struct{}, 1)
+	// Keep the first pending notification's time, including during a reload.
+	signals := make(chan time.Time, 1)
 	var workers sync.WaitGroup
 	defer func() {
 		cancel()
@@ -78,7 +82,7 @@ func Run(ctx context.Context, cfg interface{ Reload(context.Context) error }, op
 						return
 					}
 					select {
-					case signals <- struct{}{}:
+					case signals <- time.Now():
 					default:
 					}
 				}
@@ -92,6 +96,7 @@ func Run(ctx context.Context, cfg interface{ Reload(context.Context) error }, op
 
 	var timer *time.Timer
 	var tick <-chan time.Time
+	var maxWait <-chan time.Time
 	var retry backoff.Delay
 	defer func() {
 		if timer != nil {
@@ -102,7 +107,7 @@ func Run(ctx context.Context, cfg interface{ Reload(context.Context) error }, op
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case _, ok := <-signals:
+		case observedAt, ok := <-signals:
 			if !ok {
 				if err := ctx.Err(); err != nil {
 					return err
@@ -121,6 +126,9 @@ func Run(ctx context.Context, cfg interface{ Reload(context.Context) error }, op
 				return err
 			}
 			if retry == 0 {
+				if tick == nil && opts.MaxWait > 0 {
+					maxWait = time.After(time.Until(observedAt.Add(opts.MaxWait)))
+				}
 				if timer == nil {
 					timer = time.NewTimer(opts.Debounce)
 				} else {
@@ -128,24 +136,28 @@ func Run(ctx context.Context, cfg interface{ Reload(context.Context) error }, op
 				}
 				tick = timer.C
 			}
+			continue
 		case <-tick:
-			if err := ctx.Err(); err != nil {
-				return err
-			}
-			err := cfg.Reload(ctx)
-			if err == nil {
-				retry = 0
-				tick = nil
-				continue
-			}
-			if cause := ctx.Err(); cause != nil {
-				return cause
-			}
-			if opts.OnError == nil {
-				return err
-			}
-			opts.OnError(err)
-			timer.Reset(retry.Next(opts.RetryInitial, opts.RetryMax))
+		case <-maxWait:
+			timer.Stop()
 		}
+		maxWait = nil
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		err := cfg.Reload(ctx)
+		if err == nil {
+			retry = 0
+			tick = nil
+			continue
+		}
+		if cause := ctx.Err(); cause != nil {
+			return cause
+		}
+		if opts.OnError == nil {
+			return err
+		}
+		opts.OnError(err)
+		timer.Reset(retry.Next(opts.RetryInitial, opts.RetryMax))
 	}
 }
