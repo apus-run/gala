@@ -12,6 +12,9 @@ import (
 
 func writerClient(t *testing.T) *driver.Client {
 	t.Helper()
+	if testing.Short() {
+		t.Skip("requires MongoDB")
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	cli, err := driver.Connect(ctx, options.Client().ApplyURI("mongodb://root:example@localhost:27017/"))

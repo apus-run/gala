@@ -13,6 +13,10 @@ import (
 )
 
 func TestDatabase_Client(t *testing.T) {
+	if testing.Short() {
+		t.Skip("requires MongoDB")
+	}
+
 	client, err := NewClient(WithURI("mongodb://root:example@localhost:27017/"))
 	if err != nil {
 		t.Fatalf("连接客户端失败: %v", err)
@@ -31,10 +35,10 @@ func TestDatabase_Client(t *testing.T) {
 func TestRunCommand(t *testing.T) {
 	ast := require.New(t)
 	ctx := context.Background()
-	cli := initClient()
+	cli := initClient(t)
 
 	opts := options.RunCmd().SetReadPreference(readpref.Primary())
-	res := cli.RunCommand(ctx, bson.D{{"ping", 1}}, opts)
+	res := cli.RunCommand(ctx, bson.D{{Key: "ping", Value: 1}}, opts)
 	ast.NoError(res.Err())
 
 	defer cli.Close(ctx)

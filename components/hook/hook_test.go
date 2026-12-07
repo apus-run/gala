@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -117,17 +118,23 @@ func TestHookBindIds(t *testing.T) {
 
 	h := &Hook[*testEvent]{}
 
+	// Automatic ids must avoid ids that were explicitly registered first.
+	seen := make(map[string]struct{})
+	for i := 0; i < 50; i++ {
+		id := "h" + strconv.FormatInt(int64(i), 36)
+		h.Bind(&Handler[*testEvent]{Id: id, Func: step("explicit")})
+		seen[id] = struct{}{}
+	}
+
 	handler := &Handler[*testEvent]{Func: step("x")}
 	id := h.Bind(handler)
 	if id == "" || handler.Id != id {
 		t.Fatalf("expected the generated id to be returned and set on the handler, got %q / %q", id, handler.Id)
 	}
-
-	// auto ids must never collide with explicit ones, whatever they are
-	seen := map[string]struct{}{id: {}}
-	for i := 0; i < 50; i++ {
-		h.Bind(&Handler[*testEvent]{Id: fmt.Sprintf("h%s", strings36(i)), Func: step("explicit")})
+	if _, ok := seen[id]; ok {
+		t.Fatalf("duplicated id %q", id)
 	}
+	seen[id] = struct{}{}
 	for i := 0; i < 200; i++ {
 		id := h.BindFunc(step("auto"))
 		if _, ok := seen[id]; ok {
@@ -141,8 +148,6 @@ func TestHookBindIds(t *testing.T) {
 		t.Fatalf("expected %d handlers, got %d", want, got)
 	}
 }
-
-func strings36(i int) string { return fmt.Sprintf("%x", i) }
 
 func TestHookBindCopiesHandler(t *testing.T) {
 	t.Parallel()

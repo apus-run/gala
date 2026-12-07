@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"strings"
 	"testing"
 
 	conf "github.com/apus-run/gala/components/conf/v2"
@@ -42,7 +43,8 @@ func TestLoadModes(t *testing.T) {
 		t.Fatal(m, err)
 	}
 	raw = []byte("SECRET")
-	if _, err := src.Load(t.Context()); err == nil || err.Error() != "conf/document: decode failed at line 1, column 1" {
+	var syntax *file.SyntaxError
+	if _, err := src.Load(t.Context()); !errors.As(err, &syntax) || syntax.Line != 1 || syntax.Column != 1 || strings.Contains(err.Error(), string(raw)) {
 		t.Fatal(err)
 	}
 	var pairs api.KVPairs

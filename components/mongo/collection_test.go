@@ -15,7 +15,7 @@ func TestCollection_Insert(t *testing.T) {
 	ast := require.New(t)
 	ctx := context.Background()
 
-	cli := initClient()
+	cli := initClient(t)
 
 	defer cli.Close(ctx)
 	defer cli.DropCollection(ctx)
@@ -40,7 +40,7 @@ func TestCollection_Insert(t *testing.T) {
 
 func TestCollection_CreateIndexes(t *testing.T) {
 	ast := require.New(t)
-	cli := initClient()
+	cli := initClient(t)
 	defer cli.Close(context.Background())
 	defer cli.DropCollection(context.Background())
 
@@ -70,7 +70,7 @@ func TestCollection_CreateIndexes(t *testing.T) {
 func TestCollection_DropAllIndexes(t *testing.T) {
 	ast := require.New(t)
 
-	cli := initClient()
+	cli := initClient(t)
 	defer cli.DropCollection(context.Background())
 
 	var err error
@@ -81,7 +81,7 @@ func TestCollection_DropAllIndexes(t *testing.T) {
 func TestCollection_DropIndex(t *testing.T) {
 	ast := require.New(t)
 
-	cli := initClient()
+	cli := initClient(t)
 	defer cli.DropCollection(context.Background())
 
 	indexOpts := options.Index()
@@ -133,7 +133,7 @@ func TestCollection_InsertMany(t *testing.T) {
 
 	ctx := context.Background()
 	ast := require.New(t)
-	cli := initClient()
+	cli := initClient(t)
 	defer cli.Close(ctx)
 	defer cli.DropCollection(ctx)
 
@@ -189,7 +189,7 @@ func TestSliceInsert(t *testing.T) {
 
 func TestCollection_Update(t *testing.T) {
 	ast := require.New(t)
-	cli := initClient()
+	cli := initClient(t)
 	defer cli.Close(context.Background())
 	defer cli.DropCollection(context.Background())
 
@@ -258,7 +258,7 @@ func TestCollection_Update(t *testing.T) {
 
 func TestCollection_UpdateId(t *testing.T) {
 	ast := require.New(t)
-	cli := initClient()
+	cli := initClient(t)
 	defer cli.Close(context.Background())
 	defer cli.DropCollection(context.Background())
 
@@ -318,7 +318,7 @@ func TestCollection_UpdateId(t *testing.T) {
 
 func TestCollection_UpdateAll(t *testing.T) {
 	ast := require.New(t)
-	cli := initClient()
+	cli := initClient(t)
 	defer cli.Close(context.Background())
 	defer cli.DropCollection(context.Background())
 
@@ -394,7 +394,7 @@ func TestCollection_UpdateAll(t *testing.T) {
 
 func TestCollection_Remove(t *testing.T) {
 	ast := require.New(t)
-	cli := initClient()
+	cli := initClient(t)
 	defer cli.Close(context.Background())
 	defer cli.DropCollection(context.Background())
 
@@ -460,7 +460,7 @@ func TestCollection_Remove(t *testing.T) {
 
 func TestCollection_RemoveAll(t *testing.T) {
 	ast := require.New(t)
-	cli := initClient()
+	cli := initClient(t)
 	defer cli.Close(context.Background())
 	defer cli.DropCollection(context.Background())
 
@@ -529,7 +529,7 @@ func TestCollection_ReplaceOne(t *testing.T) {
 		Weight uint32             `bson:"weight"`
 	}
 	ast := require.New(t)
-	cli := initClient()
+	cli := initClient(t)
 	defer cli.Close(context.Background())
 	defer cli.DropCollection(context.Background())
 

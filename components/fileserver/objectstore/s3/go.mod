@@ -3,7 +3,7 @@ module github.com/apus-run/gala/components/fileserver/objectstore/s3
 go 1.27
 
 require (
-	github.com/apus-run/gala/components/fileserver v0.17.1
+	github.com/apus-run/gala/components/fileserver v0.18.1
 	github.com/aws/aws-sdk-go-v2 v1.47.3
 	github.com/aws/aws-sdk-go-v2/service/s3 v1.114.3
 	github.com/aws/smithy-go v1.28.5
@@ -22,4 +22,3 @@ require (
 
 // TODO(release): 根模块 fileserver 发布后删除本 replace，并把 require 提到该版本。
 // 发布顺序：先给 components/fileserver 打 tag，再改这里，最后给本模块打 tag（见 README.md 的“发布”）。
-replace github.com/apus-run/gala/components/fileserver => ../../

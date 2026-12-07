@@ -117,7 +117,7 @@ func ToUpdate(vals map[string]any) bson.M {
 func ToFilter(vals map[string]any) bson.D {
 	var res bson.D
 	for k, v := range vals {
-		res = append(res, bson.E{k, v})
+		res = append(res, bson.E{Key: k, Value: v})
 	}
 	return res
 }

@@ -3,6 +3,7 @@ package conf_test
 import (
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -177,26 +178,17 @@ type testConfigStruct struct {
 
 func TestConfig(t *testing.T) {
 	var (
-		path  = filepath.Join(os.TempDir(), "test_config")
+		path  = t.TempDir()
 		a     = filepath.Join(path, "test.json")
 		b     = filepath.Join(path, "config.json")
 		data  = []byte(testJSON)
 		data2 = []byte(testJSONUpdate)
 	)
-	defer os.Remove(path)
-	if err := os.MkdirAll(path, 0o700); err != nil {
-		t.Error(err)
-	}
 	if err := os.WriteFile(a, data, 0o666); err != nil {
-		t.Error(err)
+		t.Fatal(err)
 	}
-
 	if err := os.WriteFile(b, data2, 0o666); err != nil {
-		t.Error(err)
-	}
-
-	if err := os.MkdirAll(path, 0o700); err != nil {
-		t.Error(err)
+		t.Fatal(err)
 	}
 
 	c := conf.New([]file.Source{file.NewSource(path)})
@@ -214,8 +206,9 @@ func testConfig(t *testing.T, c conf.Conf) {
 	)
 
 	c.Load()
+	var watchCount atomic.Int32
 	c.Watch(func() {
-		t.Log("Watch")
+		watchCount.Add(1)
 	})
 
 	v := c.File("test").Get("server")
@@ -233,7 +226,7 @@ func testConfig(t *testing.T, c conf.Conf) {
 	appConf := c.File("test")
 	err := appConf.Unmarshal(&testConf)
 	if err != nil {
-		t.Errorf("error: %d", err)
+		t.Errorf("error: %v", err)
 	}
 	t.Logf("AppConfig: %v", testConf)
 

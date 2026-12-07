@@ -1,5 +1,7 @@
-github.com/apus-run/gala/pkg/lang v0.17.1 h1:rmEosIcZ1c2js1TDGZiRYKbTj8ZkRZ07Matrifn+gKc=
-github.com/apus-run/gala/pkg/lang v0.17.1/go.mod h1:lQnG6KrWb855DtSxRyCToAaGOilnXLGA+BNkmi6BYbw=
+github.com/apus-run/gala/pkg/lang v0.18.1 h1:s+wWjU3LDYtc0kjaD9bsXAGue7aF9Q79ZPKwktHDC8w=
+github.com/apus-run/gala/pkg/lang v0.18.1/go.mod h1:zbsVOuCfUV/l4IROjCGUe0TQs2B4tFoGU4YS9mwYC34=
+github.com/apus-run/gala/pkg/scope v0.18.1 h1:iptRQbTGFFi1aNpIoZo8OVtLDpvyupVJgO0S6ahmSxQ=
+github.com/apus-run/gala/pkg/scope v0.18.1/go.mod h1:NLIPqaQFxEhElN5rqhVJzEiH7Z5Vl0ck5j9fdWenRnk=
 github.com/guregu/null v4.0.0+incompatible h1:4zw0ckM7ECd6FNNddc3Fu4aty9nTlpkkzH7dPn4/4Gw=
 github.com/guregu/null v4.0.0+incompatible/go.mod h1:ePGpQaN9cw0tj45IR5E5ehMvsFlLlQZAkkOXZurJ3NM=
 github.com/json-iterator/go v1.1.12 h1:PV8peI4a0ysnczrg+LtxykD8LfKY9ML6u2jnxaEnrnM=
@@ -16,7 +18,7 @@ github.com/stretchr/testify v1.12.1 h1:EuwCh5fleGS7H32xRwO3wRGT7DxrDhLAT6FF8MpWD
 github.com/stretchr/testify v1.12.1/go.mod h1:MDEgiDPPsNp5cuIrHPPCyornHKgEVbtFUmoNlxoYthg=
 go.uber.org/mock v0.6.0 h1:hyF9dfmbgIX5EfOdasqLsWD6xqpNZlXblLB/Dbnwv3Y=
 go.uber.org/mock v0.6.0/go.mod h1:KiVJ4BqZJaMj4svdfmHM0AUx4NJYO8ZNpPnZn1Z+BBU=
-go.yaml.in/yaml/v3 v3.0.5 h1:N6y/pJk8buWs9NY5ERU2HSMfm+IuD/OtfdAnq6kESPw=
-go.yaml.in/yaml/v3 v3.0.5/go.mod h1:HVTZu1O7/Vkt2N+BFy8Zza+lnLsABggaTM2ZpNIGuKg=
+go.yaml.in/yaml/v3 v3.0.6 h1:zcDfvjXEqTQmpjniUBLc91xYJMB2c4QOFxEF/LCEckM=
+go.yaml.in/yaml/v3 v3.0.6/go.mod h1:HVTZu1O7/Vkt2N+BFy8Zza+lnLsABggaTM2ZpNIGuKg=
 golang.org/x/sync v0.23.0 h1:KameEIfc1IkluZyXWLn39Wd4tURc6GbCiISGiZm2bQk=
 golang.org/x/sync v0.23.0/go.mod h1:sUUOizhqBxiL6pEWpqNLUiaJn1ShEbZ6BBqskPbjZm0=

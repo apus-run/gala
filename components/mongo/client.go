@@ -124,7 +124,7 @@ func (c *Client) ServerVersion() string {
 	var buildInfo bson.Raw
 	err := c.client.Database("admin").RunCommand(
 		context.Background(),
-		bson.D{{"buildInfo", 1}},
+		bson.D{{Key: "buildInfo", Value: 1}},
 	).Decode(&buildInfo)
 	if err != nil {
 		fmt.Println("run command err", err)

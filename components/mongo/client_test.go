@@ -15,7 +15,11 @@ import (
 	"github.com/apus-run/gala/components/log/zlog"
 )
 
-func initClient() *Mongo {
+func initClient(t *testing.T) *Mongo {
+	t.Helper()
+	if testing.Short() {
+		t.Skip("requires MongoDB")
+	}
 	cli, err := Open(WithMongoConfig(func(options *Config) {
 		monitor := &event.CommandMonitor{
 			// 每个命令（查询）执行之前
@@ -54,7 +58,7 @@ func initClient() *Mongo {
 }
 
 func TestClient_ServerVersion(t *testing.T) {
-	cli := initClient()
+	cli := initClient(t)
 
 	version := cli.ServerVersion()
 	assert.NotEmpty(t, version)
@@ -62,6 +66,10 @@ func TestClient_ServerVersion(t *testing.T) {
 }
 
 func TestNewClientOpen(t *testing.T) {
+	if testing.Short() {
+		t.Skip("requires MongoDB")
+	}
+
 	ctx := context.TODO()
 	monitor := &event.CommandMonitor{
 		// 每个命令（查询）执行之前
@@ -135,6 +143,10 @@ func TestNewClientOpen(t *testing.T) {
 }
 
 func TestNewClient(t *testing.T) {
+	if testing.Short() {
+		t.Skip("requires MongoDB")
+	}
+
 	ctx := context.Background()
 	client, err := NewClient(WithURI("mongodb://root:example@localhost:27017/"))
 	if err != nil {

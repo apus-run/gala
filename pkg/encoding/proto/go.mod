@@ -3,8 +3,6 @@ module github.com/apus-run/gala/pkg/encoding/proto
 go 1.27
 
 require (
-	github.com/apus-run/gala/pkg/encoding v0.17.1
+	github.com/apus-run/gala/pkg/encoding v0.18.1
 	google.golang.org/protobuf v1.36.11
 )
-
-replace github.com/apus-run/gala/pkg/encoding => ..

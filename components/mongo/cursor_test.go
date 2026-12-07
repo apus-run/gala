@@ -22,7 +22,7 @@ func TestCursor(t *testing.T) {
 	}
 
 	ast := require.New(t)
-	cli := initClient()
+	cli := initClient(t)
 	defer cli.Close(context.Background())
 	defer cli.DropCollection(context.Background())
 

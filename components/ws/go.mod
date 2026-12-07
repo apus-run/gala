@@ -6,5 +6,3 @@ require (
 	github.com/gorilla/websocket v1.5.3
 	go.uber.org/mock v0.6.0
 )
-
-replace github.com/apus-run/gala/components/ws => ../ws

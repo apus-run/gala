@@ -1,3 +1,5 @@
+github.com/apus-run/gala/components/fileserver v0.18.1 h1:oe6YbOCIepOtp7PzldYIpoUQRjZY54MhHQ+Avq/bDJk=
+github.com/apus-run/gala/components/fileserver v0.18.1/go.mod h1:0PuQAjw7L42rTE6JB0Q3OlZXmkzTLcVPEYm8k/dhlkk=
 github.com/aws/aws-sdk-go-v2 v1.47.3 h1:HRoT/MkNi3bjO5xF4dCzLzvVmkvRGHj3/cLINDnJejk=
 github.com/aws/aws-sdk-go-v2 v1.47.3/go.mod h1:xSl+OSI5ZUw6bSMupWc218zE5Pl+65MCCu3ySWFY99A=
 github.com/aws/aws-sdk-go-v2/aws/protocol/eventstream v1.7.22 h1:oiEmPz/YMMeh/JvAE8xSxNCIsvWE6lpFe4ZPlyFykQI=

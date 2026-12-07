@@ -2,6 +2,4 @@ module github.com/apus-run/gala/pkg/encoding/json
 
 go 1.27
 
-require github.com/apus-run/gala/pkg/encoding v0.17.1
-
-replace github.com/apus-run/gala/pkg/encoding => ..
+require github.com/apus-run/gala/pkg/encoding v0.18.1

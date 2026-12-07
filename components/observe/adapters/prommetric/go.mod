@@ -3,12 +3,12 @@ module github.com/apus-run/gala/components/observe/adapters/prommetric
 go 1.27
 
 require (
-	github.com/apus-run/gala/components/observe/metrics v0.18.0
+	github.com/apus-run/gala/components/observe/metrics v0.18.1
 	github.com/prometheus/client_golang v1.23.2
 )
 
 require (
-	github.com/apus-run/gala/pkg/lazy v0.18.0 // indirect
+	github.com/apus-run/gala/pkg/lazy v0.18.1 // indirect
 	github.com/beorn7/perks v1.0.1 // indirect
 	github.com/cespare/xxhash/v2 v2.3.0 // indirect
 	github.com/klauspost/compress v1.20.3 // indirect
@@ -21,11 +21,7 @@ require (
 	github.com/rogpeppe/go-internal v1.14.1 // indirect
 	github.com/stretchr/testify v1.12.1 // indirect
 	go.yaml.in/yaml/v2 v2.4.2 // indirect
+	go.yaml.in/yaml/v3 v3.0.6 // indirect
 	golang.org/x/sys v0.48.0 // indirect
 	google.golang.org/protobuf v1.36.11 // indirect
-)
-
-replace (
-	github.com/apus-run/gala/components/observe/metrics => ../../metrics
-	github.com/apus-run/gala/pkg/lazy => ../../../../pkg/lazy
 )

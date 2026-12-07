@@ -4,12 +4,12 @@ go 1.27
 
 require (
 	github.com/a-h/templ v0.3.1070
-	github.com/apus-run/gala/components/conf v0.17.1
-	github.com/apus-run/gala/components/db v0.18.0
-	github.com/apus-run/gala/components/fileserver v0.17.1
-	github.com/apus-run/gala/components/fileserver/objectstore/s3 v0.17.1
-	github.com/apus-run/gala/components/ginx v0.17.1
-	github.com/apus-run/gala/pkg/errorsx v0.17.1
+	github.com/apus-run/gala/components/conf v0.18.1
+	github.com/apus-run/gala/components/db v0.18.1
+	github.com/apus-run/gala/components/fileserver v0.18.1
+	github.com/apus-run/gala/components/fileserver/objectstore/s3 v0.18.1
+	github.com/apus-run/gala/components/ginx v0.18.1
+	github.com/apus-run/gala/pkg/errorsx v0.18.1
 	github.com/aws/aws-sdk-go-v2 v1.47.3
 	github.com/aws/aws-sdk-go-v2/config v1.31.6
 	github.com/aws/aws-sdk-go-v2/service/s3 v1.114.3
@@ -20,8 +20,8 @@ require (
 )
 
 require (
-	github.com/apus-run/gala/components/sse v0.17.1 // indirect
-	github.com/apus-run/gala/pkg/lang v0.17.1 // indirect
+	github.com/apus-run/gala/components/sse v0.18.1 // indirect
+	github.com/apus-run/gala/pkg/lang v0.18.1 // indirect
 	github.com/aws/aws-sdk-go-v2/aws/protocol/eventstream v1.7.22 // indirect
 	github.com/aws/aws-sdk-go-v2/credentials v1.18.10 // indirect
 	github.com/aws/aws-sdk-go-v2/feature/ec2/imds v1.18.6 // indirect
@@ -100,11 +100,5 @@ replace github.com/apus-run/gala/components/fileserver => ../../
 
 replace github.com/apus-run/gala/components/fileserver/objectstore/s3 => ../../objectstore/s3
 
-// TODO(release): db、page、where 发布 v0.18.0 后移除对应的本地 replace。
+// TODO(release): db 发布后移除对应的本地 replace。
 replace github.com/apus-run/gala/components/db => ../../../db
-
-replace github.com/apus-run/gala/components/db/page => ../../../db/page
-
-replace github.com/apus-run/gala/components/db/where => ../../../db/where
-
-replace github.com/apus-run/gala/pkg/scope => ../../../../pkg/scope

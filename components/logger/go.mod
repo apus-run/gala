@@ -2,8 +2,6 @@ module github.com/apus-run/gala/components/logger
 
 go 1.27
 
-replace github.com/apus-run/gala/components/logger => ../logger
-
 require (
 	github.com/k0kubun/pp/v3 v3.5.3
 	gopkg.in/natefinch/lumberjack.v2 v2.2.1

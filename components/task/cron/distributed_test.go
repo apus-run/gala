@@ -2057,87 +2057,6 @@ func TestDistributedShutdownRetriesFailedRelease(t *testing.T) {
 		return backend.ownerOf(fakeJobID) == "A"
 	})
 
-<<<<<<< HEAD
-	if err := c.Shutdown(context.Background()); !errors.Is(err, errFakeUnlock) {
-		t.Fatalf("Shutdown() error = %v, want %v", err, errFakeUnlock)
-	}
-	if owner := backend.ownerOf(fakeJobID); owner != "A" {
-		t.Fatalf("failed Shutdown changed the lease owner to %q, want A", owner)
-	}
-	locker.failUnlock.Store(false)
-	if err := c.Shutdown(context.Background()); err != nil {
-		t.Fatalf("Shutdown() retry error = %v", err)
-	}
-	if owner := backend.ownerOf(fakeJobID); owner != "" {
-		t.Fatalf("Shutdown retry did not release the lease: owner %q", owner)
-	}
-}
-
-// shutdownWaitContext signals when a caller reaches the wait on its selected cycle.
-type shutdownWaitContext struct {
-	context.Context
-	waiting chan struct{}
-}
-
-func (c shutdownWaitContext) Done() <-chan struct{} {
-	select {
-	case c.waiting <- struct{}{}:
-	default:
-	}
-	return c.Context.Done()
-}
-
-func TestDistributedShutdownSharesReleaseError(t *testing.T) {
-	t.Parallel()
-
-	backend := newFakeBackend()
-	locker := newFakeLocker(backend, "A", fakeJobID)
-	unlock := make(chan struct{})
-	allowUnlock := sync.OnceFunc(func() { close(unlock) })
-	t.Cleanup(allowUnlock)
-	locker.unlockRelease = unlock
-	locker.blockUnlock.Store(true)
-	locker.failUnlock.Store(true)
-
-	c := New(WithLockerProvider(fixedProvider(locker), WithLockAcquireTimeout(5*time.Second)))
-	c.MustAdd(fakeJobID, "* * * * *", func() {})
-	c.runDue(time.Date(2026, 6, 1, 10, 0, 0, 0, time.UTC))
-	waitInflight(t, c)
-	if owner := backend.ownerOf(fakeJobID); owner != "A" {
-		t.Fatalf("lease owner before Shutdown = %q, want A", owner)
-	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	results := make(chan error, 2)
-	for range 2 {
-		waiter := shutdownWaitContext{Context: ctx, waiting: make(chan struct{}, 1)}
-		go func() { results <- c.Shutdown(waiter) }()
-		select {
-		case <-waiter.waiting:
-		case <-ctx.Done():
-			t.Fatal("Shutdown did not reach the shared wait")
-		}
-	}
-
-	allowUnlock()
-	for range 2 {
-		select {
-		case err := <-results:
-			if !errors.Is(err, errFakeUnlock) {
-				t.Errorf("Shutdown() error = %v, want %v", err, errFakeUnlock)
-			}
-		case <-ctx.Done():
-			t.Fatal("Shutdown did not return after Unlock")
-		}
-	}
-	if _, _, unlocks := backend.counts(); unlocks != 1 {
-		t.Errorf("Unlock called %d times, want 1 shared release", unlocks)
-||||||| parent of f632535 (feat: update error messages in registry plugins to include module prefixes)
-	err := c.Shutdown(context.Background())
-	if err == nil {
-		t.Fatalf("Shutdown() error = nil, want the failed release error (failUnlocks=%d owner=%q)", locker.failUnlocks.Load(), backend.ownerOf(fakeJobID))
-=======
 	if err := c.Shutdown(context.Background()); !errors.Is(err, errFakeUnlock) {
 		t.Fatalf("Shutdown() error = %v, want %v", err, errFakeUnlock)
 	}
@@ -2397,6 +2316,5 @@ func TestDistributedRemoveTombstoneSettledAfterSlowAcquire(t *testing.T) {
 
 	if err := c.Shutdown(context.Background()); err != nil {
 		t.Fatalf("Shutdown() = %v, want nil", err)
->>>>>>> f632535 (feat: update error messages in registry plugins to include module prefixes)
 	}
 }

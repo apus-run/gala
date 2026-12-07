@@ -6,13 +6,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/require"
 )
 
 // SetAndWait 的超时与匹配的通知同时到达时不能向已关闭的 channel 发送（panic）。
 func TestSetAndWaitTimeoutRacingNotificationDoesNotPanic(t *testing.T) {
-	rdb := redis.NewClient(&redis.Options{Addr: "localhost:16379", Password: redisPwd})
+	rdb := redisClient(t)
 	if err := rdb.Ping(context.Background()).Err(); err != nil {
 		t.Skipf("redis not available: %v", err)
 	}
@@ -37,7 +36,7 @@ func TestSetAndWaitTimeoutRacingNotificationDoesNotPanic(t *testing.T) {
 
 // Close 必须在有等待者时也能返回。
 func TestCloseReturnsWithPendingWaiter(t *testing.T) {
-	rdb := redis.NewClient(&redis.Options{Addr: "localhost:16379", Password: redisPwd})
+	rdb := redisClient(t)
 	if err := rdb.Ping(context.Background()).Err(); err != nil {
 		t.Skipf("redis not available: %v", err)
 	}

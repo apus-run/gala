@@ -25,10 +25,6 @@ vendor/
 # Dependency directories (remove the comment below to include it)
 # vendor/
 
-# Go workspace file (local development only, never commit)
-go.work
-go.work.sum
-
 # Build output
 output/
 dist/

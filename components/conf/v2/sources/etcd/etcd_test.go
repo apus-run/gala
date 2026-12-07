@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io/fs"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/apus-run/gala/components/conf/v2/sources/etcd"
@@ -40,7 +41,8 @@ func TestLoadModes(t *testing.T) {
 		t.Fatal(ch, err)
 	}
 	r.pairs[0].Value = []byte("SECRET")
-	if _, err := doc.Load(t.Context()); err == nil || err.Error() != "conf/document: decode failed at line 1, column 1" {
+	var syntax *file.SyntaxError
+	if _, err := doc.Load(t.Context()); !errors.As(err, &syntax) || syntax.Line != 1 || syntax.Column != 1 || strings.Contains(err.Error(), string(r.pairs[0].Value)) {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct{ prefix, key string }{{"app", "app/"}, {"app/", "app/"}, {"/app", "/app/"}, {"/", "/"}} {
@@ -65,7 +67,7 @@ func TestLoadModes(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.err = errors.New("SECRET")
-	if _, err := doc.Load(t.Context()); err == nil || err.Error() != "conf/remote: read failed" {
+	if _, err := doc.Load(t.Context()); err == nil || strings.TrimPrefix(err.Error(), "conf/remote: ") != "read failed" {
 		t.Fatal(err)
 	}
 }

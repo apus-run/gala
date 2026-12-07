@@ -21,8 +21,8 @@ func TestPrepSort(t *testing.T) {
 		out bson.D
 	}{
 		{nil, bson.D{}},
-		{[]string{"f1", " f2", "-f3 ", "+f4"}, bson.D{{"f1", 1}, {"f2", 1}, {"f3", -1}, {"f4", 1}}},
-		{[]string{"+f1", " -f2", "-f3", " f4 "}, bson.D{{"f1", 1}, {"f2", -1}, {"f3", -1}, {"f4", 1}}},
+		{[]string{"f1", " f2", "-f3 ", "+f4"}, bson.D{{Key: "f1", Value: 1}, {Key: "f2", Value: 1}, {Key: "f3", Value: -1}, {Key: "f4", Value: 1}}},
+		{[]string{"+f1", " -f2", "-f3", " f4 "}, bson.D{{Key: "f1", Value: 1}, {Key: "f2", Value: -1}, {Key: "f3", Value: -1}, {Key: "f4", Value: 1}}},
 	}
 
 	for i, tt := range tbl {
@@ -39,8 +39,8 @@ func TestPrepIndex(t *testing.T) {
 		out mongo.IndexModel
 	}{
 		{nil, mongo.IndexModel{Keys: bson.D{}}},
-		{[]string{"f1", " f2", "-f3 ", "+f4"}, mongo.IndexModel{Keys: bson.D{{"f1", 1}, {"f2", 1}, {"f3", -1}, {"f4", 1}}}},
-		{[]string{"+f1", " -f2", "-f3", " f4 "}, mongo.IndexModel{Keys: bson.D{{"f1", 1}, {"f2", -1}, {"f3", -1}, {"f4", 1}}}},
+		{[]string{"f1", " f2", "-f3 ", "+f4"}, mongo.IndexModel{Keys: bson.D{{Key: "f1", Value: 1}, {Key: "f2", Value: 1}, {Key: "f3", Value: -1}, {Key: "f4", Value: 1}}}},
+		{[]string{"+f1", " -f2", "-f3", " f4 "}, mongo.IndexModel{Keys: bson.D{{Key: "f1", Value: 1}, {Key: "f2", Value: -1}, {Key: "f3", Value: -1}, {Key: "f4", Value: 1}}}},
 	}
 
 	for i, tt := range tbl {
@@ -71,7 +71,7 @@ func TestBind(t *testing.T) {
 
 	assert.Equal(t, []string{"cusip", "acc"}, res.Fields) // nolint
 	assert.Equal(t, bson.M{"trade_dt": bson.M{"$gte": primitive.DateTime(1597636800000), "$lt": primitive.DateTime(1598068799000)}}, res.Filter)
-	assert.Equal(t, bson.D{{"day", int32(1)}, {"trade_id", int32(1)}}, res.Sort)
+	assert.Equal(t, bson.D{{Key: "day", Value: int32(1)}, {Key: "trade_id", Value: int32(1)}}, res.Sort)
 
 	assert.Equal(t, "DEMO", res.Psrc)
 
@@ -84,7 +84,7 @@ func TestBind(t *testing.T) {
 
 	assert.Equal(t, []string{"cusip", "acc"}, res.Fields)
 	assert.Equal(t, bson.M{"trade_dt": bson.M{"$gte": primitive.DateTime(1597636800000), "$lt": primitive.DateTime(1598068799000)}}, res.Filter)
-	assert.Equal(t, bson.D{{"trade_id", int32(1)}, {"day", int32(1)}}, res.Sort)
+	assert.Equal(t, bson.D{{Key: "trade_id", Value: int32(1)}, {Key: "day", Value: int32(1)}}, res.Sort)
 
 	assert.Equal(t, "DEMO", res.Psrc)
 

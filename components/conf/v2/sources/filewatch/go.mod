@@ -1,6 +1,6 @@
 module github.com/apus-run/gala/components/conf/v2/sources/filewatch
 
-go 1.26.11
+go 1.27
 
 require (
 	github.com/apus-run/gala/components/conf/v2 v2.0.0-rc.2

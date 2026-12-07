@@ -28,11 +28,18 @@ func init() {
 	}
 }
 
+func redisClient(t *testing.T) *redis.Client {
+	t.Helper()
+	if testing.Short() {
+		t.Skip("requires Redis")
+	}
+	client := redis.NewClient(&redis.Options{Addr: "localhost:16379", Password: redisPwd})
+	t.Cleanup(func() { _ = client.Close() })
+	return client
+}
+
 func TestMapLocal(t *testing.T) {
-	rdb := redis.NewClient(&redis.Options{
-		Addr:     "localhost:16379",
-		Password: redisPwd,
-	})
+	rdb := redisClient(t)
 
 	ctx := context.Background()
 
@@ -135,10 +142,7 @@ func TestMapLocal(t *testing.T) {
 }
 
 func TestSetAndWait(t *testing.T) {
-	rdb := redis.NewClient(&redis.Options{
-		Addr:     "localhost:16379",
-		Password: redisPwd,
-	})
+	rdb := redisClient(t)
 
 	ctx := context.Background()
 
@@ -194,10 +198,7 @@ func TestSetAndWait(t *testing.T) {
 }
 
 func TestReadAfterClose(t *testing.T) {
-	rdb := redis.NewClient(&redis.Options{
-		Addr:     "localhost:16379",
-		Password: redisPwd,
-	})
+	rdb := redisClient(t)
 
 	ctx := context.Background()
 
@@ -258,7 +259,7 @@ func TestReadAfterClose(t *testing.T) {
 }
 
 func TestWriteEmptyString(t *testing.T) {
-	rdb := redis.NewClient(&redis.Options{Addr: "localhost:16379", Password: redisPwd})
+	rdb := redisClient(t)
 	ctx := context.Background()
 	m, err := Join(ctx, "test", rdb)
 	require.NoError(t, err)
@@ -278,7 +279,7 @@ func TestWriteEmptyString(t *testing.T) {
 }
 
 func TestAppendUniqueValues(t *testing.T) {
-	rdb := redis.NewClient(&redis.Options{Addr: "localhost:16379", Password: redisPwd})
+	rdb := redisClient(t)
 	ctx := context.Background()
 	m, err := Join(ctx, "test", rdb)
 	require.NoError(t, err)
@@ -322,7 +323,7 @@ func TestAppendUniqueValues(t *testing.T) {
 }
 
 func TestTestAndDelete(t *testing.T) {
-	rdb := redis.NewClient(&redis.Options{Addr: "localhost:16379", Password: redisPwd})
+	rdb := redisClient(t)
 	ctx := context.Background()
 	m, err := Join(ctx, "test", rdb)
 	require.NoError(t, err)
@@ -360,7 +361,7 @@ func TestTestAndDelete(t *testing.T) {
 }
 
 func TestTestAndSet(t *testing.T) {
-	rdb := redis.NewClient(&redis.Options{Addr: "localhost:16379", Password: redisPwd})
+	rdb := redisClient(t)
 	ctx := context.Background()
 	m, err := Join(ctx, "test", rdb)
 	require.NoError(t, err)
@@ -385,7 +386,7 @@ func TestTestAndSet(t *testing.T) {
 }
 
 func TestTestAndReset(t *testing.T) {
-	rdb := redis.NewClient(&redis.Options{Addr: "localhost:16379", Password: redisPwd})
+	rdb := redisClient(t)
 	ctx := context.Background()
 	m, err := Join(ctx, "test", rdb)
 	require.NoError(t, err)
@@ -441,7 +442,7 @@ func TestTestAndReset(t *testing.T) {
 }
 
 func TestArrays(t *testing.T) {
-	rdb := redis.NewClient(&redis.Options{Addr: "localhost:16379", Password: redisPwd})
+	rdb := redisClient(t)
 	ctx := context.Background()
 	m, err := Join(ctx, "test", rdb)
 	require.NoError(t, err)
@@ -477,7 +478,7 @@ func TestArrays(t *testing.T) {
 }
 
 func TestIncrement(t *testing.T) {
-	rdb := redis.NewClient(&redis.Options{Addr: "localhost:16379", Password: redisPwd})
+	rdb := redisClient(t)
 	ctx := context.Background()
 	m, err := Join(ctx, "test", rdb)
 	require.NoError(t, err)
@@ -503,7 +504,7 @@ func TestIncrement(t *testing.T) {
 }
 
 func TestLogs(t *testing.T) {
-	rdb := redis.NewClient(&redis.Options{Addr: "localhost:16379", Password: redisPwd})
+	rdb := redisClient(t)
 
 	ctx := context.Background()
 
@@ -547,7 +548,7 @@ func TestJoinErrors(t *testing.T) {
 }
 
 func TestSetErrors(t *testing.T) {
-	rdb := redis.NewClient(&redis.Options{Addr: "localhost:16379", Password: redisPwd})
+	rdb := redisClient(t)
 	ctx := t.Context()
 
 	m, err := Join(ctx, "test", rdb)
@@ -564,7 +565,7 @@ func TestSetErrors(t *testing.T) {
 }
 
 func TestAppendValuesErrors(t *testing.T) {
-	rdb := redis.NewClient(&redis.Options{Addr: "localhost:16379", Password: redisPwd})
+	rdb := redisClient(t)
 	ctx := context.Background()
 
 	m, err := Join(ctx, "test", rdb)
@@ -580,7 +581,7 @@ func TestAppendValuesErrors(t *testing.T) {
 }
 
 func TestRemoveValuesErrors(t *testing.T) {
-	rdb := redis.NewClient(&redis.Options{Addr: "localhost:16379", Password: redisPwd})
+	rdb := redisClient(t)
 	ctx := context.Background()
 
 	m, err := Join(ctx, "test", rdb)
@@ -598,7 +599,7 @@ func TestRemoveValuesErrors(t *testing.T) {
 }
 
 func TestReconnect(t *testing.T) {
-	rdb := redis.NewClient(&redis.Options{Addr: "localhost:16379", Password: redisPwd})
+	rdb := redisClient(t)
 	ctx := context.Background()
 
 	// map.go logs through the slog default logger; route it into buf so the

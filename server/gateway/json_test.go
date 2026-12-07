@@ -30,7 +30,7 @@ func TestParalusJSONMarshaller(t *testing.T) {
 		t.Error(err)
 	}
 
-	t.Log(t2)
+	t.Log(&t2)
 
 	bb1 := new(bytes.Buffer)
 
@@ -43,7 +43,7 @@ func TestParalusJSONMarshaller(t *testing.T) {
 		t.Error(err)
 		return
 	}
-	t.Log(t2)
+	t.Log(&t3)
 
 	bb2 := new(bytes.Buffer)
 

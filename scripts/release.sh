@@ -270,10 +270,19 @@ for module in "${MODULES[@]}"; do
         fi
     fi
 
-    if [ -z "$prefix" ]; then
+    tag_prefix="$prefix"
+    if [ "$mod_major" -ge 2 ]; then
+        if [ "$tag_prefix" = "v${mod_major}" ]; then
+            tag_prefix=""
+        else
+            tag_prefix="${tag_prefix%/v${mod_major}}"
+        fi
+    fi
+
+    if [ -z "$tag_prefix" ]; then
         tag_name="$VERSION"
     else
-        tag_name="${prefix}/${VERSION}"
+        tag_name="${tag_prefix}/${VERSION}"
     fi
 
     if tag_exists "$tag_name"; then

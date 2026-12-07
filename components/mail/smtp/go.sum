@@ -1,3 +1,5 @@
+github.com/apus-run/gala/components/mail v0.18.1 h1:UEkroTGFQNIukciMJwyjSWuh41b17OEPOc101etJdGk=
+github.com/apus-run/gala/components/mail v0.18.1/go.mod h1:iGBOtBGE3FYrD/xNDsXIaOUhFGkuN2LkWuG5I9PANVg=
 github.com/wneessen/go-mail v0.8.1 h1:tVcncj02/QySVFw3zr/kXOzZcuFQqBNT6K+Rbgm/pcM=
 github.com/wneessen/go-mail v0.8.1/go.mod h1:dWZ61zadzCIyvB4y1/YzC5O7MrbbzBfPkARmbosdf8w=
 golang.org/x/crypto v0.57.0 h1:3ZVCjf8Ggz7zneR/EHRVx68Ctf+2pmIMP2UFhh9cC6M=

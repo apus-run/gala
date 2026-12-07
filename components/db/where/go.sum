@@ -1,3 +1,5 @@
+github.com/apus-run/gala/components/db/page v0.18.1 h1:DwvOztesusDABGLQ5Awio714KgOjNU56LRZPajcm7Kg=
+github.com/apus-run/gala/components/db/page v0.18.1/go.mod h1:HsGDhxrM58p04/tYeZ1sl/SVwN5GzOvInkTYZCFix2o=
 github.com/jinzhu/inflection v1.0.0 h1:K317FqzuhWc8YvSVlFMCCUb36O/S9MCKRDI7QkRKD/E=
 github.com/jinzhu/inflection v1.0.0/go.mod h1:h+uFLlag+Qp1Va5pdKtLDYj+kHp5pxUVkryuEj+Srlc=
 github.com/jinzhu/now v1.1.5 h1:/o9tlHleP7gOFmsnYNz3RGnqzefHA47wQpKrrdTIwXQ=

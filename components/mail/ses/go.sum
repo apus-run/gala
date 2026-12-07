@@ -1,3 +1,5 @@
+github.com/apus-run/gala/components/mail v0.18.1 h1:UEkroTGFQNIukciMJwyjSWuh41b17OEPOc101etJdGk=
+github.com/apus-run/gala/components/mail v0.18.1/go.mod h1:iGBOtBGE3FYrD/xNDsXIaOUhFGkuN2LkWuG5I9PANVg=
 github.com/aws/aws-sdk-go-v2 v1.47.3 h1:HRoT/MkNi3bjO5xF4dCzLzvVmkvRGHj3/cLINDnJejk=
 github.com/aws/aws-sdk-go-v2 v1.47.3/go.mod h1:xSl+OSI5ZUw6bSMupWc218zE5Pl+65MCCu3ySWFY99A=
 github.com/aws/aws-sdk-go-v2/internal/configsources v1.5.6 h1:CqL8NN3p4I0JTwwV5MEoatIl4Y2amZ2X9dRD+0hbRL0=

@@ -1,3 +1,7 @@
+github.com/apus-run/gala/components/mq v0.18.1 h1:+q09dwQsYx2G9jkba1ulVTgj33ArTmAsh77Nh5yurJY=
+github.com/apus-run/gala/components/mq v0.18.1/go.mod h1:Z52krSQS6eAnXBQ+bZk1bWFxg6SXXDXmjjGi7Vd4K6o=
+github.com/apus-run/gala/pkg/scope v0.18.1 h1:iptRQbTGFFi1aNpIoZo8OVtLDpvyupVJgO0S6ahmSxQ=
+github.com/apus-run/gala/pkg/scope v0.18.1/go.mod h1:NLIPqaQFxEhElN5rqhVJzEiH7Z5Vl0ck5j9fdWenRnk=
 github.com/klauspost/compress v1.20.3 h1:zWNoFqq/lSuYQRim3dUXlXeA0IqwuZGicdG5ZTfY5j4=
 github.com/klauspost/compress v1.20.3/go.mod h1:LUdAzn7YLVvxLpc7y3V1m40wESHTgc1422pwwBSKYuI=
 github.com/pierrec/lz4/v4 v4.1.33 h1:GjG1TJ1V4IzKP8L96muuuDNpTwd7D+l2ccXrjAbe014=
