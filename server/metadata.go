@@ -3,11 +3,9 @@ package server
 import (
 	"context"
 	"maps"
-	"reflect"
 	"slices"
 	"strings"
 
-	"github.com/apus-run/gala/internal/requestmetadata"
 	"github.com/apus-run/gala/pkg/ctxkey"
 )
 
@@ -59,44 +57,7 @@ type metadataEntry struct {
 
 type metadataEntries map[string]metadataEntry
 
-type requestMetadataState struct {
-	entries metadataEntries
-	legacy  requestmetadata.RequestMetadata
-}
-
-var requestMetadataKey = ctxkey.NewContextKey[requestMetadataState]()
-
-func requestEntries(ctx context.Context) (metadataEntries, bool) {
-	state, hasState := requestMetadataKey.FromContext(ctx)
-	legacy, hasLegacy := requestmetadata.LegacyKey.FromContext(ctx)
-	if !hasLegacy {
-		return state.entries, hasState
-	}
-	// A new map written directly through the legacy key replaces the snapshot,
-	// even if its values equal the previous first values.
-	if hasState && reflect.ValueOf(legacy).Pointer() == reflect.ValueOf(state.legacy).Pointer() {
-		return state.entries, true
-	}
-	if legacy == nil {
-		return nil, true
-	}
-	entries := make(metadataEntries, len(legacy))
-	for key, value := range legacy {
-		entries[key] = metadataEntry{values: []string{value}}
-	}
-	return entries, true
-}
-
-func withRequestEntries(ctx context.Context, entries metadataEntries) context.Context {
-	legacy := make(requestmetadata.RequestMetadata, len(entries))
-	for key, entry := range entries {
-		if len(entry.values) > 0 {
-			legacy[key] = entry.values[0]
-		}
-	}
-	ctx = requestmetadata.LegacyKey.NewContext(ctx, legacy)
-	return requestMetadataKey.NewContext(ctx, requestMetadataState{entries: entries, legacy: legacy})
-}
+var requestMetadataKey = ctxkey.NewContextKey[metadataEntries]()
 
 // lookupKey prefers exact application keys and resolves extracted headers by lowercase name.
 // lookupKey 优先精确匹配应用键，并按小写名称查找已提取的请求头。
@@ -114,7 +75,7 @@ func (m metadataEntries) lookupKey(key string) string {
 // editableEntries copies the index. Immutable value slices can be shared by derived contexts.
 // editableEntries 复制索引；派生上下文可共享不可变的值切片。
 func editableEntries(ctx context.Context, extra int) metadataEntries {
-	old, _ := requestEntries(ctx)
+	old, _ := requestMetadataKey.FromContext(ctx)
 	entries := make(metadataEntries, len(old)+extra)
 	maps.Copy(entries, old)
 	return entries
@@ -152,14 +113,14 @@ func ExtractRequestHeaders(ctx context.Context, names []string, values func(stri
 	for key, vs := range headers {
 		next[key] = metadataEntry{values: vs, header: true}
 	}
-	return withRequestEntries(ctx, next), true
+	return requestMetadataKey.NewContext(ctx, next), true
 }
 
 // RequestMetadataFromContext returns an independent snapshot of incoming request metadata.
 // The boolean reports whether metadata was attached.
 // RequestMetadataFromContext 返回入站元数据的独立快照，并报告是否设置过入站元数据。
 func RequestMetadataFromContext(ctx context.Context) (RequestMetadata, bool) {
-	entries, ok := requestEntries(ctx)
+	entries, ok := requestMetadataKey.FromContext(ctx)
 	if !ok {
 		return nil, false
 	}
@@ -173,7 +134,7 @@ func RequestMetadataFromContext(ctx context.Context) (RequestMetadata, bool) {
 // GetRequestMetadata returns the first value or an empty string if none exists.
 // GetRequestMetadata 返回首个值，无值时返回空串。
 func GetRequestMetadata(ctx context.Context, key string) string {
-	entries, _ := requestEntries(ctx)
+	entries, _ := requestMetadataKey.FromContext(ctx)
 	if vs := entries[entries.lookupKey(key)].values; len(vs) > 0 {
 		return vs[0]
 	}
@@ -184,7 +145,7 @@ func GetRequestMetadata(ctx context.Context, key string) string {
 // match case-insensitively, while application keys are matched exactly.
 // GetRequestMetadataValues 按顺序返回所有值的副本，请求头忽略大小写，应用键精确匹配。
 func GetRequestMetadataValues(ctx context.Context, key string) []string {
-	entries, _ := requestEntries(ctx)
+	entries, _ := requestMetadataKey.FromContext(ctx)
 	return slices.Clone(entries[entries.lookupKey(key)].values)
 }
 
@@ -206,7 +167,7 @@ func AppendRequestMetadata(ctx context.Context, key string, values ...string) co
 	entry := next[key]
 	entry.values = slices.Concat(entry.values, values)
 	next[key] = entry
-	return withRequestEntries(ctx, next)
+	return requestMetadataKey.NewContext(ctx, next)
 }
 
 // WithRequestMetadata replaces the value lists for the supplied exact keys.
@@ -220,13 +181,13 @@ func WithRequestMetadata(ctx context.Context, md RequestMetadata) context.Contex
 	for key, vs := range md {
 		next[key] = metadataEntry{values: slices.Clone(vs)}
 	}
-	return withRequestEntries(ctx, next)
+	return requestMetadataKey.NewContext(ctx, next)
 }
 
 // WithoutRequestMetadata removes all values of each matching key from a derived context.
 // WithoutRequestMetadata 在派生上下文中删除各匹配键及其全部值。
 func WithoutRequestMetadata(ctx context.Context, keys ...string) context.Context {
-	entries, _ := requestEntries(ctx)
+	entries, _ := requestMetadataKey.FromContext(ctx)
 	if len(entries) == 0 || len(keys) == 0 {
 		return ctx
 	}
@@ -234,7 +195,7 @@ func WithoutRequestMetadata(ctx context.Context, keys ...string) context.Context
 	for _, key := range keys {
 		delete(next, entries.lookupKey(key))
 	}
-	return withRequestEntries(ctx, next)
+	return requestMetadataKey.NewContext(ctx, next)
 }
 
 // WithTraceID returns a new context with the given trace ID set in its
@@ -289,7 +250,7 @@ var outgoingMetadataKey = ctxkey.NewContextKey[RequestMetadata]()
 // ForwardRequestMetadata 从指定入站键重新选择本次调用的出站元数据，跳过缺失键。
 // 不传键会清空上次选择。出站键统一为小写，重名时最后一个匹配项优先。
 func ForwardRequestMetadata(ctx context.Context, keys ...string) context.Context {
-	incoming, _ := requestEntries(ctx)
+	incoming, _ := requestMetadataKey.FromContext(ctx)
 	selected := SelectRequestHeaders(keys, func(key string) []string {
 		return incoming[incoming.lookupKey(key)].values
 	})

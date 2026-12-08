@@ -4,34 +4,10 @@ import (
 	"context"
 	"slices"
 	"testing"
-
-	"github.com/apus-run/gala/pkg/ctxkey"
-	"github.com/apus-run/gala/server"
 )
 
-func TestLegacyRequestMetadataAPI(t *testing.T) {
-	var key *ctxkey.ContextKey[RequestMetadata] = RequestMetadataKey
-	var merge func(context.Context, RequestMetadata) context.Context = WithRequestMetadata
-
-	ctx := key.NewContext(t.Context(), RequestMetadata{"tenant": "one"})
-	ctx = WithRequestMetadataValue(ctx, "single", "two")
-	ctx = WithRequestMetadataValues(ctx, "tag", "red", "blue")
-	ctx = merge(ctx, RequestMetadata{"single": "three"})
-
-	md, ok := key.FromContext(ctx)
-	if !ok || md["tenant"] != "one" || md["single"] != "three" || md["tag"] != "red" {
-		t.Fatalf("legacy metadata = %v, present = %v", md, ok)
-	}
-	if got := server.GetRequestMetadataValues(ctx, "tag"); !slices.Equal(got, []string{"red", "blue"}) {
-		t.Fatalf("multi-value metadata = %v", got)
-	}
-	if got := GetRequestMetadataValues(key.NewContext(ctx, md.Clone()), "tag"); !slices.Equal(got, []string{"red"}) {
-		t.Fatalf("legacy replacement values = %v, want [red]", got)
-	}
-}
-
 func TestRequestMetadataRoundTrip(t *testing.T) {
-	ctx := WithRequestMetadataLists(context.Background(), RequestMetadataLists{HeaderTraceID: {"t-1"}})
+	ctx := WithRequestMetadata(context.Background(), RequestMetadata{HeaderTraceID: {"t-1"}})
 	md, ok := RequestMetadataFromContext(ctx)
 	if !ok || !slices.Equal(md[HeaderTraceID], []string{"t-1"}) {
 		t.Fatalf("round-trip failed: ok=%v md=%v", ok, md)
@@ -42,8 +18,8 @@ func TestRequestMetadataRoundTrip(t *testing.T) {
 }
 
 func TestWithRequestMetadataDeepCopies(t *testing.T) {
-	src := RequestMetadataLists{HeaderUserID: {"u-1"}}
-	ctx := WithRequestMetadataLists(context.Background(), src)
+	src := RequestMetadata{HeaderUserID: {"u-1"}}
+	ctx := WithRequestMetadata(context.Background(), src)
 	src[HeaderUserID][0] = "mutated" // isolate caller mutations | 隔离调用方的修改
 
 	if got := GetRequestMetadata(ctx, HeaderUserID); got != "u-1" {
@@ -52,7 +28,7 @@ func TestWithRequestMetadataDeepCopies(t *testing.T) {
 }
 
 func TestGetRequestMetadata(t *testing.T) {
-	ctx := WithRequestMetadataLists(context.Background(), RequestMetadataLists{HeaderUserID: {"u-1"}})
+	ctx := WithRequestMetadata(context.Background(), RequestMetadata{HeaderUserID: {"u-1"}})
 	if got := GetRequestMetadata(ctx, HeaderUserID); got != "u-1" {
 		t.Fatalf("got %q, want u-1", got)
 	}
@@ -65,7 +41,7 @@ func TestGetRequestMetadata(t *testing.T) {
 }
 
 func TestWithRequestMetadataValuesIsCopyOnWrite(t *testing.T) {
-	base := WithRequestMetadataLists(context.Background(), RequestMetadataLists{HeaderTraceID: {"t-1"}})
+	base := WithRequestMetadata(context.Background(), RequestMetadata{HeaderTraceID: {"t-1"}})
 	derived := WithRequestMetadataValues(base, HeaderUserID, "u-1")
 
 	// The parent retains its values. 父上下文保留原值。
@@ -86,8 +62,8 @@ func TestWithRequestMetadataValuesIsCopyOnWrite(t *testing.T) {
 }
 
 func TestWithRequestMetadataMerges(t *testing.T) {
-	base := WithRequestMetadataLists(context.Background(), RequestMetadataLists{HeaderTraceID: {"t-1"}})
-	merged := WithRequestMetadataLists(base, RequestMetadataLists{HeaderTraceID: {"t-2"}, HeaderUserID: {"u-1"}})
+	base := WithRequestMetadata(context.Background(), RequestMetadata{HeaderTraceID: {"t-1"}})
+	merged := WithRequestMetadata(base, RequestMetadata{HeaderTraceID: {"t-2"}, HeaderUserID: {"u-1"}})
 
 	m := mustMD(t, merged)
 	if !slices.Equal(m[HeaderTraceID], []string{"t-2"}) || !slices.Equal(m[HeaderUserID], []string{"u-1"}) {
@@ -96,13 +72,13 @@ func TestWithRequestMetadataMerges(t *testing.T) {
 	if !slices.Equal(mustMD(t, base)[HeaderTraceID], []string{"t-1"}) {
 		t.Fatal("WithRequestMetadata mutated the parent context")
 	}
-	if WithRequestMetadataLists(base, nil) != base {
-		t.Fatal("WithRequestMetadataLists(empty) should return ctx unchanged")
+	if WithRequestMetadata(base, nil) != base {
+		t.Fatal("WithRequestMetadata(empty) should return ctx unchanged")
 	}
 }
 
 func TestWithoutRequestMetadata(t *testing.T) {
-	base := WithRequestMetadataLists(context.Background(), RequestMetadataLists{
+	base := WithRequestMetadata(context.Background(), RequestMetadata{
 		HeaderTraceID: {"t-1"},
 		HeaderUserID:  {"u-1"},
 	})
@@ -122,7 +98,7 @@ func TestWithoutRequestMetadata(t *testing.T) {
 	}
 }
 
-func mustMD(t *testing.T, ctx context.Context) RequestMetadataLists {
+func mustMD(t *testing.T, ctx context.Context) RequestMetadata {
 	t.Helper()
 	md, ok := RequestMetadataFromContext(ctx)
 	if !ok {
@@ -134,8 +110,8 @@ func mustMD(t *testing.T, ctx context.Context) RequestMetadataLists {
 // TestMetadataValueOwnership checks ordering and isolates every read and write boundary.
 // TestMetadataValueOwnership 验证值的顺序，并检查读写两端的切片隔离。
 func TestMetadataValueOwnership(t *testing.T) {
-	src := RequestMetadataLists{"tag": {"red", "", "blue"}}
-	parent := WithRequestMetadataLists(t.Context(), src)
+	src := RequestMetadata{"tag": {"red", "", "blue"}}
+	parent := WithRequestMetadata(t.Context(), src)
 	clone := src.Clone()
 	clone["tag"][0] = "changed"
 	if src["tag"][0] != "red" {
@@ -164,7 +140,7 @@ func TestMetadataValueOwnership(t *testing.T) {
 // TestForwardRequestMetadata verifies selection and ownership across sibling calls.
 // TestForwardRequestMetadata 验证不同下游调用的选键和数据隔离。
 func TestForwardRequestMetadata(t *testing.T) {
-	parent := WithRequestMetadataLists(t.Context(), RequestMetadataLists{
+	parent := WithRequestMetadata(t.Context(), RequestMetadata{
 		"Tags": {"a", "", "a"}, "private": {"local"},
 	})
 	if md := OutgoingMetadataFromContext(parent); len(md) != 0 {

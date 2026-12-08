@@ -3,7 +3,6 @@ package gala
 import (
 	"context"
 
-	"github.com/apus-run/gala/internal/requestmetadata"
 	"github.com/apus-run/gala/pkg/ctxkey"
 	"github.com/apus-run/gala/server"
 )
@@ -23,23 +22,18 @@ const (
 	HeaderColorTag = server.HeaderColorTag
 )
 
-// RequestMetadata holds one value per key for the legacy API.
-// RequestMetadata 是旧版 API 使用的单值元数据。
-type RequestMetadata = requestmetadata.RequestMetadata
+// RequestMetadata holds all values for each key in arrival order.
+// RequestMetadata 按接收顺序保存每个键的全部值。
+type RequestMetadata = server.RequestMetadata
 
-// RequestMetadataKey reads and writes legacy request metadata. It exposes the
-// first value of each key when reading metadata added through the multi-value API.
-// RequestMetadataKey 读写旧版单值元数据，读取多值元数据时每个键只提供首值。
-var RequestMetadataKey = requestmetadata.LegacyKey
-
-// RequestMetadataLists holds all values for each key in arrival order.
-// RequestMetadataLists 按接收顺序保存每个键的全部值。
-type RequestMetadataLists = server.RequestMetadata
+// RequestMetadataLists is the multi-value type name introduced in v0.19.0.
+// RequestMetadataLists 是 v0.19.0 引入的多值元数据类型名。
+type RequestMetadataLists = RequestMetadata
 
 // RequestMetadataFromContext returns an independent snapshot of incoming request metadata.
 // The boolean reports whether metadata was attached.
 // RequestMetadataFromContext 返回入站元数据的独立快照，并报告是否设置过入站元数据。
-func RequestMetadataFromContext(ctx context.Context) (RequestMetadataLists, bool) {
+func RequestMetadataFromContext(ctx context.Context) (RequestMetadata, bool) {
 	return server.RequestMetadataFromContext(ctx)
 }
 
@@ -56,12 +50,6 @@ func GetRequestMetadataValues(ctx context.Context, key string) []string {
 	return server.GetRequestMetadataValues(ctx, key)
 }
 
-// WithRequestMetadataValue sets one value for a request metadata key.
-// WithRequestMetadataValue 为请求元数据键设置一个值。
-func WithRequestMetadataValue(ctx context.Context, key, value string) context.Context {
-	return WithRequestMetadataValues(ctx, key, value)
-}
-
 // WithRequestMetadataValues replaces all values of an exact application key.
 // WithRequestMetadataValues 按精确键名替换应用属性的所有值。
 func WithRequestMetadataValues(ctx context.Context, key string, values ...string) context.Context {
@@ -75,23 +63,16 @@ func AppendRequestMetadata(ctx context.Context, key string, values ...string) co
 	return server.AppendRequestMetadata(ctx, key, values...)
 }
 
-// WithRequestMetadata sets one value for each supplied key.
-// WithRequestMetadata 为传入的每个键设置一个值。
+// WithRequestMetadata replaces the supplied keys with copies of their value lists.
+// WithRequestMetadata 复制传入的值列表，更新对应的键。
 func WithRequestMetadata(ctx context.Context, md RequestMetadata) context.Context {
-	if len(md) == 0 {
-		return ctx
-	}
-	values := make(RequestMetadataLists, len(md))
-	for key, value := range md {
-		values[key] = []string{value}
-	}
-	return WithRequestMetadataLists(ctx, values)
+	return server.WithRequestMetadata(ctx, md)
 }
 
-// WithRequestMetadataLists replaces the supplied keys with copies of their value lists.
-// WithRequestMetadataLists 复制传入的值列表，更新对应的键。
+// WithRequestMetadataLists is the multi-value setter introduced in v0.19.0.
+// WithRequestMetadataLists 是 v0.19.0 引入的多值元数据写入函数。
 func WithRequestMetadataLists(ctx context.Context, md RequestMetadataLists) context.Context {
-	return server.WithRequestMetadata(ctx, md)
+	return WithRequestMetadata(ctx, md)
 }
 
 // WithoutRequestMetadata removes all values of each matching key from a derived context.
@@ -117,7 +98,7 @@ func WithOutgoingMetadataValues(ctx context.Context, key string, values ...strin
 
 // OutgoingMetadataFromContext returns an independent snapshot of this call's outgoing values.
 // OutgoingMetadataFromContext 返回本次调用出站元数据的独立快照。
-func OutgoingMetadataFromContext(ctx context.Context) RequestMetadataLists {
+func OutgoingMetadataFromContext(ctx context.Context) RequestMetadata {
 	return server.OutgoingMetadataFromContext(ctx)
 }
 
