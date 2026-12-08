@@ -108,6 +108,11 @@ type Server struct {
 	srv        *http.Server
 	sse        *mcpserver.SSEServer
 	lis        net.Listener
+	cancelBase context.CancelFunc
+	sseCtx     context.Context
+	sseCancel  context.CancelFunc
+	stopped    bool
+	stopping   atomic.Bool
 	healthy    atomic.Bool
 	middleware MiddlewareFunc
 	address    string
@@ -118,9 +123,12 @@ type Server struct {
 
 // NewServer creates a new MCP server | NewServer 创建一个新的 MCP 服务.
 func NewServer(name, version string, opts ...ServerOption) *Server {
+	sseCtx, sseCancel := context.WithCancel(context.Background())
 	srv := &Server{
 		address:    ":8000",
 		middleware: func(next http.Handler) http.Handler { return next },
+		sseCtx:     sseCtx,
+		sseCancel:  sseCancel,
 	}
 	for _, o := range opts {
 		o.apply(srv)
@@ -134,6 +142,17 @@ func NewServer(name, version string, opts ...ServerOption) *Server {
 // ServeHTTP implements the http.Handler interface | ServeHTTP 实现 http.Handler
 // 接口.
 func (s *Server) ServeHTTP(res http.ResponseWriter, req *http.Request) {
+	if s.stopping.Load() {
+		http.Error(res, http.StatusText(http.StatusServiceUnavailable), http.StatusServiceUnavailable)
+		return
+	}
+	if req.Method == http.MethodGet {
+		ctx, cancel := context.WithCancel(req.Context())
+		defer cancel()
+		stop := context.AfterFunc(s.sseCtx, cancel)
+		defer stop()
+		req = req.WithContext(ctx)
+	}
 	s.sse.ServeHTTP(res, req)
 }
 
@@ -160,15 +179,56 @@ func (s *Server) Endpoint() (*url.URL, error) {
 
 // Start start the MCP server | Start 启动 MCP 服务.
 func (s *Server) Start(ctx context.Context) error {
+	s.mu.Lock()
+	if s.stopped {
+		lis := s.lis
+		s.lis = nil
+		s.mu.Unlock()
+		if lis != nil {
+			_ = lis.Close()
+		}
+		return nil
+	}
+	s.mu.Unlock()
+
 	if err := s.listenAndEndpoint(); err != nil {
+		if errors.Is(err, http.ErrServerClosed) {
+			return nil
+		}
 		return err
 	}
 
+	// Detach request base from lifecycle cancellation while preserving any
+	// caller deadline so in-flight requests finish draining during Stop;
+	// Stop cancels it once Shutdown completes.
+	// 将请求基础上下文与生命周期取消解耦并保留调用方截止时间，使在途请求在
+	// Stop 排空期间保持存活，待 Shutdown 结束后由 Stop 统一取消。
+	detached := context.WithoutCancel(ctx)
+	var (
+		reqBase    context.Context
+		cancelBase context.CancelFunc
+	)
+	if deadline, ok := ctx.Deadline(); ok {
+		reqBase, cancelBase = context.WithDeadline(detached, deadline)
+	} else {
+		reqBase, cancelBase = context.WithCancel(detached)
+	}
 	s.srv.BaseContext = func(net.Listener) context.Context {
-		return ctx
+		return reqBase
 	}
 
 	s.mu.Lock()
+	if s.stopped {
+		lis := s.lis
+		s.lis = nil
+		s.mu.Unlock()
+		cancelBase()
+		if lis != nil {
+			_ = lis.Close()
+		}
+		return nil
+	}
+	s.cancelBase = cancelBase
 	lis := s.lis
 	s.mu.Unlock()
 
@@ -177,6 +237,7 @@ func (s *Server) Start(ctx context.Context) error {
 
 	if err := s.srv.Serve(lis); err != nil {
 		if !errors.Is(err, http.ErrServerClosed) {
+			cancelBase()
 			return err
 		}
 	}
@@ -185,10 +246,53 @@ func (s *Server) Start(ctx context.Context) error {
 
 // Stop stop the MCP server | Stop 停止 MCP 服务.
 func (s *Server) Stop(ctx context.Context) error {
+	s.stopping.Store(true)
+	s.sseCancel()
+	s.mu.Lock()
+	s.stopped = true
+	s.mu.Unlock()
+
 	err := s.sse.Shutdown(ctx)
 	s.mu.Lock()
+	cancelBase := s.cancelBase
+	s.cancelBase = nil
 	lis := s.lis
+	if !s.healthy.Load() {
+		s.lis = nil
+	}
 	s.mu.Unlock()
+	if cancelBase != nil {
+		cancelBase()
+	}
+	if err != nil {
+		_ = s.srv.Close()
+	}
+	if !s.healthy.Load() && lis != nil {
+		if closeErr := lis.Close(); err == nil && !errors.Is(closeErr, net.ErrClosed) {
+			err = closeErr
+		}
+	}
+	return err
+}
+
+// Close releases the MCP server and any pre-bound listener that never entered Serve.
+// Close 释放 MCP 服务以及尚未进入 Serve 的预绑定监听器.
+func (s *Server) Close() error {
+	s.stopping.Store(true)
+	s.sseCancel()
+	s.mu.Lock()
+	s.stopped = true
+	cancelBase := s.cancelBase
+	s.cancelBase = nil
+	lis := s.lis
+	if !s.healthy.Load() {
+		s.lis = nil
+	}
+	s.mu.Unlock()
+	if cancelBase != nil {
+		cancelBase()
+	}
+	err := s.srv.Close()
 	if !s.healthy.Load() && lis != nil {
 		if closeErr := lis.Close(); err == nil && !errors.Is(closeErr, net.ErrClosed) {
 			err = closeErr
@@ -205,6 +309,9 @@ func (s *Server) Health() bool {
 func (s *Server) listenAndEndpoint() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.stopped {
+		return http.ErrServerClosed
+	}
 	if s.lis == nil {
 		lis, err := net.Listen("tcp", s.address)
 		if err != nil {

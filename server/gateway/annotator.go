@@ -3,8 +3,11 @@ package gateway
 import (
 	"context"
 	"net/http"
+	"slices"
 
 	"google.golang.org/grpc/metadata"
+
+	"github.com/apus-run/gala/server"
 )
 
 // Paralus Gateway annotations | Paralus 网关注解.
@@ -31,17 +34,59 @@ const (
 	RemoteAddr = "x-gateway-remote-addr"
 )
 
-// ParalusGatewayAnnotator adds paralus gateway specific annotations | ParalusGatewayAnnotator 注入 paralus 网关特有的元数据.
-var ParalusGatewayAnnotator = func(ctx context.Context, r *http.Request) metadata.MD {
-	return metadata.New(map[string]string{
-		GatewayRequest: "true",
-		GatewayURL:     r.URL.EscapedPath(),
-		GatewayAPIKey:  r.Header.Get(GatewayAPIKey),
-		APIKey:         r.Header.Get(APIKey),
-		APIKeyToken:    r.Header.Get(APIKeyToken),
-		GatewayMethod:  r.Method,
-		UserAgent:      r.UserAgent(),
-		Host:           r.Host,
-		RemoteAddr:     r.RemoteAddr,
-	})
+// ParalusGatewayAnnotator adds paralus gateway specific annotations, skipping
+// empty values and safely handling nil requests.
+// ParalusGatewayAnnotator 注入 paralus 网关特有的元数据，自动跳过空值并安全处理 nil 请求.
+var ParalusGatewayAnnotator AnnotatorFunc = func(_ context.Context, r *http.Request) metadata.MD {
+	md := metadata.MD{}
+	if r == nil {
+		return md
+	}
+	set := func(k, v string) {
+		if v != "" {
+			md.Set(k, v)
+		}
+	}
+	md.Set(GatewayRequest, "true")
+	if r.URL != nil {
+		set(GatewayURL, r.URL.EscapedPath())
+	}
+	set(GatewayAPIKey, r.Header.Get(GatewayAPIKey))
+	set(APIKey, r.Header.Get(APIKey))
+	set(APIKeyToken, r.Header.Get(APIKeyToken))
+	set(GatewayMethod, r.Method)
+	set(UserAgent, r.UserAgent())
+	set(Host, r.Host)
+	set(RemoteAddr, r.RemoteAddr)
+	return md
 }
+
+// DefaultMetadataHeaders are the standard gala request-metadata headers
+// forwarded from HTTP requests into gRPC incoming metadata by
+// [DefaultMetadataAnnotator].
+// DefaultMetadataHeaders 是 [DefaultMetadataAnnotator] 默认从 HTTP 请求头透传到
+// gRPC metadata 的标准 gala 请求元数据头。
+var DefaultMetadataHeaders = []string{
+	server.HeaderTraceID,
+	server.HeaderUserID,
+	server.HeaderColorTag,
+}
+
+// HeaderAnnotator returns an [AnnotatorFunc] that copies the specified HTTP
+// request headers into lowercase gRPC metadata keys, preserving repeated values in order.
+// HeaderAnnotator 返回一个 [AnnotatorFunc]，将指定 HTTP 请求头按小写键名透传到
+// gRPC metadata，保留重复值及其顺序。
+func HeaderAnnotator(headers ...string) AnnotatorFunc {
+	keys := slices.Clone(headers)
+	return func(_ context.Context, r *http.Request) metadata.MD {
+		if r == nil {
+			return nil
+		}
+		return metadata.MD(server.SelectRequestHeaders(keys, r.Header.Values))
+	}
+}
+
+// DefaultMetadataAnnotator explicitly opts into forwarding [DefaultMetadataHeaders] from HTTP requests
+// into gRPC metadata.
+// 显式启用 DefaultMetadataAnnotator 时，将 [DefaultMetadataHeaders] 从 HTTP 请求透传到 gRPC metadata。
+var DefaultMetadataAnnotator = HeaderAnnotator(DefaultMetadataHeaders...)

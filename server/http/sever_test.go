@@ -7,7 +7,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -67,13 +66,14 @@ func TestWithHandlerNilKeepsDefaultHandler(t *testing.T) {
 func startTestServer(t *testing.T) (string, *httpServer.Server) {
 	t.Helper()
 
-	g := gin.New()
-	g.Handle(http.MethodGet, "/", func(c *gin.Context) {
-		c.String(http.StatusOK, "OK")
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("OK"))
 	})
 
 	srv := httpServer.NewServer(
-		httpServer.WithHandler(g),
+		httpServer.WithHandler(mux),
 		httpServer.WithAddress("127.0.0.1:0"),
 	)
 	endpoint, err := srv.Endpoint()

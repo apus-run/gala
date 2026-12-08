@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"time"
 
 	"github.com/grpc-ecosystem/grpc-gateway/v2/runtime"
 	"google.golang.org/grpc"
@@ -57,6 +58,11 @@ type ServerOptions struct {
 	endpoint *url.URL
 	err      error
 
+	readTimeout    time.Duration
+	writeTimeout   time.Duration
+	idleTimeout    time.Duration
+	maxHeaderBytes int
+
 	conn                    *grpc.ClientConn
 	serveMuxOpts            []runtime.ServeMuxOption
 	registerServiceHandlers []HandlerFunc
@@ -66,9 +72,12 @@ type ServerOptions struct {
 // DefaultOptions returns a new ServerOptions holding the package defaults | DefaultOptions 返回持有包默认值的 ServerOptions.
 func DefaultOptions() *ServerOptions {
 	return &ServerOptions{
-		network:      "tcp",
-		addr:         ":0",
-		shutdownFunc: func() {},
+		network:        "tcp",
+		addr:           ":0",
+		shutdownFunc:   func() {},
+		readTimeout:    5 * time.Second,
+		idleTimeout:    60 * time.Second,
+		maxHeaderBytes: 1 << 20,
 	}
 }
 
@@ -127,6 +136,8 @@ func WithAddress(addr string) ServerOption {
 func WithShutdownFunc(shutdownFunc func()) ServerOption {
 	return ServerOptionFunc(func(o *ServerOptions) {
 		if shutdownFunc == nil {
+			// shutdownFunc 是一个在服务器关闭时调用的函数，用于执行清理操作。
+			// shutdownFunc runs when the server shuts down, for cleanup.
 			shutdownFunc = func() {}
 		}
 		o.shutdownFunc = shutdownFunc
@@ -158,6 +169,34 @@ func WithRegisterServiceHandlers(handlers ...HandlerFunc) ServerOption {
 func WithAnnotators(annotators ...AnnotatorFunc) ServerOption {
 	return ServerOptionFunc(func(o *ServerOptions) {
 		o.annotators = annotators
+	})
+}
+
+// WithReadTimeout sets the HTTP read timeout | WithReadTimeout 设置 HTTP 读取超时。
+func WithReadTimeout(timeout time.Duration) ServerOption {
+	return ServerOptionFunc(func(o *ServerOptions) {
+		o.readTimeout = timeout
+	})
+}
+
+// WithWriteTimeout sets the HTTP write timeout | WithWriteTimeout 设置 HTTP 写入超时。
+func WithWriteTimeout(timeout time.Duration) ServerOption {
+	return ServerOptionFunc(func(o *ServerOptions) {
+		o.writeTimeout = timeout
+	})
+}
+
+// WithIdleTimeout sets the HTTP idle timeout | WithIdleTimeout 设置 HTTP 空闲超时。
+func WithIdleTimeout(timeout time.Duration) ServerOption {
+	return ServerOptionFunc(func(o *ServerOptions) {
+		o.idleTimeout = timeout
+	})
+}
+
+// WithMaxHeaderBytes sets the maximum HTTP header size | WithMaxHeaderBytes 设置最大 HTTP 请求头大小。
+func WithMaxHeaderBytes(maxBytes int) ServerOption {
+	return ServerOptionFunc(func(o *ServerOptions) {
+		o.maxHeaderBytes = maxBytes
 	})
 }
 

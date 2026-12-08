@@ -99,5 +99,5 @@ func Extract(hostPort string, lis net.Listener) (string, error) {
 	if result != nil {
 		return net.JoinHostPort(result.String(), port), nil
 	}
-	return "", nil
+	return net.JoinHostPort("127.0.0.1", port), nil
 }

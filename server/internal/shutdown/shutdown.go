@@ -29,16 +29,18 @@ func ShutdownWithContext(ctx context.Context, shutdownFunc func(ctx context.Cont
 
 	// Wait for either the context to be done or shutdownFunc to complete
 	// 等待 ctx 结束或 shutdownFunc 完成
+	var err error
 	select {
-	case <-ctx.Done(): // Context timeout reached | ctx 超时
-		err := ctx.Err()
-
-		if forceCloseFunc != nil {
-			err = errors.Join(err, forceCloseFunc()) // Attempt force close if available | 可用时尝试强制关闭
+	case <-ctx.Done():
+	case err = <-errCh:
+		if ctx.Err() == nil {
+			return err
 		}
-
-		return err
-	case err := <-errCh:
-		return err
 	}
+	// Shutdown may report the deadline before the select observes Done.
+	// 即使优雅关闭先返回截止时间错误，也要执行强制关闭。
+	if forceCloseFunc != nil {
+		err = errors.Join(err, forceCloseFunc())
+	}
+	return errors.Join(ctx.Err(), err)
 }

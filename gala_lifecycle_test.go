@@ -3,12 +3,17 @@ package gala
 import (
 	"context"
 	"errors"
+	"fmt"
+	"net/url"
+	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
+	"github.com/apus-run/gala/registry"
 	"github.com/apus-run/gala/server"
 )
 
@@ -800,3 +805,1013 @@ func TestTask_ServerStopContextKeepsCallerDeadline(t *testing.T) {
 		t.Fatalf("server Stop deadline = %v, want %v", got, deadline)
 	}
 }
+
+type countingRegistry struct {
+	registerCalls   atomic.Int32
+	deregisterCalls atomic.Int32
+	closeCalls      atomic.Int32
+}
+
+func (r *countingRegistry) Register(context.Context, *registry.ServiceInstance) error {
+	r.registerCalls.Add(1)
+	return nil
+}
+
+func (r *countingRegistry) Deregister(context.Context, *registry.ServiceInstance) error {
+	r.deregisterCalls.Add(1)
+	return nil
+}
+
+func (r *countingRegistry) Close() error {
+	r.closeCalls.Add(1)
+	return nil
+}
+
+type ctxWatchServer struct {
+	started          chan struct{}
+	startCtxCanceled atomic.Bool
+	stopCh           chan struct{}
+	stopOnce         sync.Once
+}
+
+func (s *ctxWatchServer) Start(ctx context.Context) error {
+	close(s.started)
+	<-s.stopCh
+	s.startCtxCanceled.Store(ctx.Err() == context.Canceled)
+	return nil
+}
+
+func (s *ctxWatchServer) Stop(context.Context) error {
+	s.stopOnce.Do(func() { close(s.stopCh) })
+	return nil
+}
+
+func (s *ctxWatchServer) Health() bool { return true }
+
+func TestService_ConcurrentStopDeregistersOnce(t *testing.T) {
+	t.Parallel()
+
+	reg := &countingRegistry{}
+	var beforeStopCalls atomic.Int32
+	var afterStopCtxErr error
+	var afterStopHadDeadline bool
+	started := make(chan struct{})
+
+	srv := &ctxWatchServer{started: make(chan struct{}), stopCh: make(chan struct{})}
+	app := New(
+		WithName("stop-idempotent-test"),
+		WithServers(srv),
+		WithRegistry(reg),
+		WithStopTimeout(time.Second),
+		AfterStart(func(context.Context) error {
+			close(started)
+			return nil
+		}),
+		BeforeStop(func(context.Context) error {
+			beforeStopCalls.Add(1)
+			return nil
+		}),
+		AfterStop(func(ctx context.Context) error {
+			afterStopCtxErr = ctx.Err()
+			_, afterStopHadDeadline = ctx.Deadline()
+			return nil
+		}),
+	)
+
+	runErr := make(chan error, 1)
+	go func() { runErr <- app.Run() }()
+
+	waitForSignal(t, started, "afterStart")
+
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if err := app.Stop(); err != nil {
+				t.Errorf("Stop() error = %v", err)
+			}
+		}()
+	}
+	wg.Wait()
+
+	if err := waitRun(t, runErr); err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+	if !srv.startCtxCanceled.Load() {
+		t.Fatal("server Start context was not canceled on Stop()")
+	}
+	if got := beforeStopCalls.Load(); got != 1 {
+		t.Fatalf("beforeStop calls = %d, want 1", got)
+	}
+	if got := reg.deregisterCalls.Load(); got != 1 {
+		t.Fatalf("Deregister calls = %d, want 1", got)
+	}
+	if got := reg.closeCalls.Load(); got != 0 {
+		t.Fatalf("Registry.Close calls = %d, want 0", got)
+	}
+	if afterStopCtxErr != nil || !afterStopHadDeadline {
+		t.Fatalf("AfterStop ctx err=%v hadDeadline=%v, want live context with stopTimeout deadline", afterStopCtxErr, afterStopHadDeadline)
+	}
+}
+
+func TestService_DefensiveCopies(t *testing.T) {
+	t.Parallel()
+
+	md := map[string]string{"env": "prod"}
+	ep, _ := url.Parse("http://127.0.0.1:8080")
+	app := New(WithMetadata(md), WithEndpoint(ep))
+	md["env"] = "mutated"
+
+	gotMD := app.Metadata()
+	if gotMD["env"] != "prod" {
+		t.Fatalf("WithMetadata did not clone input map: got %v", gotMD)
+	}
+	gotMD["env"] = "mutated-again"
+	if app.Metadata()["env"] != "prod" {
+		t.Fatal("Metadata() did not return a defensive copy")
+	}
+
+	inst, err := app.registryService()
+	if err != nil {
+		t.Fatalf("registryService() error = %v", err)
+	}
+	app.instance = inst
+	gotEP := app.Endpoint()
+	gotEP[0] = "http://evil"
+	if app.Endpoint()[0] != "http://127.0.0.1:8080" {
+		t.Fatal("Endpoint() did not return a defensive copy")
+	}
+}
+
+type failingServer struct {
+	startErr  error
+	started   chan struct{}
+	failAfter <-chan struct{}
+}
+
+func (s *failingServer) Start(context.Context) error {
+	if s.started != nil {
+		close(s.started)
+	}
+	if s.failAfter != nil {
+		<-s.failAfter
+	}
+	return s.startErr
+}
+
+func (s *failingServer) Stop(context.Context) error { return nil }
+func (s *failingServer) Health() bool               { return false }
+
+func TestService_DrainDelay(t *testing.T) {
+	t.Parallel()
+
+	events := &eventLog{}
+	reg := &countingRegistry{}
+	srv := newFakeServer(events)
+	const delay = 60 * time.Millisecond
+	registered := make(chan struct{})
+
+	app := New(
+		WithName("drain-delay-test"),
+		AfterStart(func(context.Context) error { close(registered); return nil }),
+		WithServers(srv),
+		WithRegistry(reg),
+		WithDrainDelay(delay),
+	)
+
+	runErr := make(chan error, 1)
+	go func() { runErr <- app.Run() }()
+
+	waitForSignal(t, registered, "registration")
+	begin := time.Now()
+	if err := app.Stop(); err != nil {
+		t.Fatalf("Stop() error = %v", err)
+	}
+	elapsed := time.Since(begin)
+	if elapsed < delay {
+		t.Fatalf("Stop() returned in %v, want at least drainDelay %v", elapsed, delay)
+	}
+	if err := waitRun(t, runErr); err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+	if reg.closeCalls.Load() != 0 {
+		t.Fatal("service closed a borrowed registry")
+	}
+	if got := reg.deregisterCalls.Load(); got != 1 {
+		t.Fatalf("Deregister calls = %d, want 1", got)
+	}
+}
+
+func TestService_CrashStillRunsAllBeforeStopAndDeregister(t *testing.T) {
+	t.Parallel()
+
+	reg := &countingRegistry{}
+	registered := make(chan struct{})
+	boom := errors.New("server crashed")
+	hookErr1 := errors.New("beforeStop 1 failed")
+	var hook2Ran atomic.Bool
+
+	app := New(
+		WithName("crash-cleanup-test"),
+		WithServers(&failingServer{startErr: boom, failAfter: registered}),
+		AfterStart(func(context.Context) error { close(registered); return nil }),
+		WithRegistry(reg),
+		WithDrainDelay(2*time.Second), // Must be skipped on crash.
+		BeforeStop(func(context.Context) error {
+			return hookErr1
+		}),
+		BeforeStop(func(context.Context) error {
+			hook2Ran.Store(true)
+			return nil
+		}),
+	)
+
+	begin := time.Now()
+	err := app.Run()
+	if elapsed := time.Since(begin); elapsed >= time.Second {
+		t.Fatalf("crash shutdown waited %v, expected drainDelay to be skipped", elapsed)
+	}
+	if !errors.Is(err, boom) {
+		t.Fatalf("Run() error = %v, want %v", err, boom)
+	}
+	if !errors.Is(err, hookErr1) {
+		t.Fatalf("Run() error = %v, want %v", err, hookErr1)
+	}
+	if !hook2Ran.Load() {
+		t.Fatal("second BeforeStop hook was skipped after first hook errored")
+	}
+	if got := reg.deregisterCalls.Load(); got != 1 {
+		t.Fatalf("Deregister calls = %d, want 1", got)
+	}
+}
+
+func TestService_ServerEarlyNilExitTriggersShutdown(t *testing.T) {
+	t.Parallel()
+
+	events := &eventLog{}
+	peer := newFakeServer(events)
+	early := &failingServer{startErr: nil}
+
+	app := New(
+		WithName("early-exit-test"),
+		WithServers(peer, early),
+	)
+
+	runErr := make(chan error, 1)
+	go func() { runErr <- app.Run() }()
+
+	err := waitRun(t, runErr)
+	if err == nil || !strings.Contains(err.Error(), "exited unexpectedly") {
+		t.Fatalf("Run() error = %v, want unexpected exit error", err)
+	}
+	if events.index("server:stop") < 0 {
+		t.Fatalf("peer server was not stopped after early nil exit, events = %v", events.snapshot())
+	}
+}
+
+// readyFailure never becomes ready and fails when released by the test.
+// readyFailure 在测试放行后返回启动错误，始终不报告就绪。
+type readyFailure struct {
+	failingServer
+	ready   chan struct{}
+	stopErr error
+}
+
+func (r *readyFailure) Ready() <-chan struct{}     { return r.ready }
+func (r *readyFailure) Stop(context.Context) error { return r.stopErr }
+
+// TestReadinessRollback checks that startup and cleanup failures all survive rollback.
+// TestReadinessRollback 验证等待就绪失败时执行清理并保留各阶段的错误。
+func TestReadinessRollback(t *testing.T) {
+	startErr, stopErr := errors.New("start"), errors.New("transport stop")
+	before, after := errors.New("before"), errors.New("after")
+	reg := &countingRegistry{}
+	srv := &readyFailure{failingServer: failingServer{startErr: startErr}, ready: make(chan struct{}), stopErr: stopErr}
+	app := New(WithServers(srv), WithRegistry(reg), BeforeStop(func(context.Context) error { return before }), AfterStop(func(context.Context) error { return after }))
+	err := app.Run()
+	for _, want := range []error{before, after, startErr, stopErr} {
+		if !errors.Is(err, want) {
+			t.Errorf("Run = %v, missing %v", err, want)
+		}
+	}
+	if reg.registerCalls.Load() != 0 || reg.deregisterCalls.Load() != 0 || reg.closeCalls.Load() != 0 {
+		t.Fatal("rollback touched an unregistered borrowed registry")
+	}
+}
+
+// TestBeforeStopBudget checks both a configured budget and an earlier parent deadline.
+// TestBeforeStopBudget 验证停机钩子受清理预算与更早的调用方截止时间约束。
+func TestBeforeStopBudget(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		parent, budget time.Duration
+	}{
+		{"parent", 20 * time.Millisecond, time.Minute}, {"budget", time.Minute, 20 * time.Millisecond},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			base, cancel := context.WithTimeout(t.Context(), tc.parent)
+			defer cancel()
+			app := New(WithContext(base), WithStopTimeout(tc.budget), BeforeStop(func(ctx context.Context) error {
+				if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) > min(tc.parent, tc.budget) {
+					return errors.New("incorrect hook deadline")
+				}
+				<-ctx.Done()
+				return ctx.Err()
+			}))
+			if err := app.Stop(); !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("Stop = %v", err)
+			}
+		})
+	}
+}
+
+// TestReadyAfterTaskStart requires all tasks to finish startup before reporting ready.
+// TestReadyAfterTaskStart 验证所有任务启动成功后服务才进入就绪状态。
+func TestReadyAfterTaskStart(t *testing.T) {
+	gate := make(chan struct{})
+	task := newLifecycleTask("pending", &eventLog{}, gate)
+	app := New(WithTasks(task))
+	done := make(chan error, 1)
+	go func() { done <- app.Run() }()
+	waitForSignal(t, task.startedCh, "task startup")
+	if app.Ready() {
+		t.Error("ready during task startup")
+	}
+	close(gate)
+	for deadline := time.Now().Add(time.Second); !app.Ready() && time.Now().Before(deadline); {
+		time.Sleep(time.Millisecond)
+	}
+	if !app.Ready() {
+		t.Error("never ready after task startup")
+	}
+	_ = app.Stop()
+	if err := waitRun(t, done); err != nil {
+		t.Fatal(err)
+	}
+}
+
+type stopErrorServer struct {
+	*fakeServer
+	err error
+}
+
+func (s stopErrorServer) Stop(ctx context.Context) error { _ = s.fakeServer.Stop(ctx); return s.err }
+
+// TestRunReportsTransportErrors preserves errors from each concurrent transport drain.
+// TestRunReportsTransportErrors 验证多个传输服务并发排空时的错误均由 Run 返回。
+func TestRunReportsTransportErrors(t *testing.T) {
+	a, b := errors.New("http drain"), errors.New("grpc drain")
+	started := make(chan struct{})
+	app := New(WithServers(stopErrorServer{newFakeServer(&eventLog{}), a}, stopErrorServer{newFakeServer(&eventLog{}), b}), AfterStart(func(context.Context) error { close(started); return nil }))
+	done := make(chan error, 1)
+	go func() { done <- app.Run() }()
+	waitForSignal(t, started, "after start")
+	_ = app.Stop()
+	if err := waitRun(t, done); !errors.Is(err, a) || !errors.Is(err, b) {
+		t.Fatalf("Run = %v", err)
+	}
+}
+
+// pendingRegistration models a registry that observes cancellation but may already have committed.
+// pendingRegistration 模拟能响应取消的注册中心；取消到达时，注册也可能已提交。
+type pendingRegistration struct {
+	countingRegistry
+	entered   chan struct{}
+	release   chan struct{}
+	committed bool
+}
+
+func (r *pendingRegistration) Register(ctx context.Context, _ *registry.ServiceInstance) error {
+	close(r.entered)
+	<-ctx.Done()
+	<-r.release
+	if r.committed {
+		return nil
+	}
+	return fmt.Errorf("register: %w", ctx.Err())
+}
+
+// TestStopCancelsRegistration covers both outcomes without waiting for the registration timeout.
+// TestStopCancelsRegistration 验证主动停机立即取消在途注册，且只注销成功提交的实例。
+func TestStopCancelsRegistration(t *testing.T) {
+	for _, committed := range []bool{true, false} {
+		t.Run(fmt.Sprint(committed), func(t *testing.T) {
+			r := &pendingRegistration{entered: make(chan struct{}), release: make(chan struct{}), committed: committed}
+			release := sync.OnceFunc(func() { close(r.release) })
+			defer release()
+			app := New(WithRegistry(r), WithRegistryTimeout(10*time.Second))
+			run, stop := make(chan error, 1), make(chan error, 1)
+			go func() { run <- app.Run() }()
+			waitForSignal(t, r.entered, "registration")
+			go func() { stop <- app.Stop() }()
+			if err := waitRun(t, stop); err != nil {
+				t.Fatal(err)
+			}
+			if n := r.deregisterCalls.Load(); n != 0 {
+				t.Fatalf("deregister calls before Register returned = %d, want 0", n)
+			}
+			release()
+			if err := waitRun(t, run); err != nil {
+				t.Fatal(err)
+			}
+			var want int32
+			if committed {
+				want = 1
+			}
+			if n := r.deregisterCalls.Load(); n != want {
+				t.Fatalf("deregister calls = %d, want %d", n, want)
+			}
+		})
+	}
+}
+
+// TestStopClosesStartupAdmission holds shutdown open after an AfterStart hook begins.
+// TestStopClosesStartupAdmission 在 AfterStart 执行期间触发并暂停停机，验证不会启动后续步骤。
+func TestStopClosesStartupAdmission(t *testing.T) {
+	entered, startReleased := make(chan struct{}), make(chan struct{})
+	stopping, stopReleased := make(chan struct{}), make(chan struct{})
+	task := &fakeTask{name: "pending", events: &eventLog{}, started: make(chan struct{})}
+	laterHook := make(chan struct{})
+	app := New(WithTasks(task), AfterStart(func(context.Context) error { close(entered); <-startReleased; return nil }),
+		AfterStart(func(context.Context) error { close(laterHook); return nil }),
+		BeforeStop(func(context.Context) error { close(stopping); <-stopReleased; return nil }))
+	run, stop := make(chan error, 1), make(chan error, 1)
+	go func() { run <- app.Run() }()
+	waitForSignal(t, entered, "first hook")
+	go func() { stop <- app.Stop() }()
+	waitForSignal(t, stopping, "shutdown hook")
+	close(startReleased)
+	select {
+	case <-laterHook:
+		t.Error("started a hook while stopping")
+	case <-time.After(30 * time.Millisecond):
+	}
+	close(stopReleased)
+	if err := waitRun(t, stop); err != nil {
+		t.Fatal(err)
+	}
+	if err := waitRun(t, run); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-task.started:
+		t.Fatal("started a task while stopping")
+	default:
+	}
+}
+
+// cancelWorker can act as a task or transport which wraps cancellation on exit.
+// cancelWorker 可模拟启动退出时包装取消错误的任务或传输服务。
+type cancelWorker struct {
+	entered chan struct{}
+	extra   error
+}
+
+func (w cancelWorker) Start(ctx context.Context) error {
+	close(w.entered)
+	<-ctx.Done()
+	return fmt.Errorf("startup: %w", errors.Join(ctx.Err(), w.extra))
+}
+func (cancelWorker) Stop(context.Context) error { return nil }
+func (cancelWorker) Health() bool               { return true }
+
+// TestWrappedCancellation distinguishes a normal stop from a joined independent failure.
+// TestWrappedCancellation 区分正常取消和与取消同时发生的独立错误。
+func TestWrappedCancellation(t *testing.T) {
+	for _, transport := range []bool{false, true} {
+		for _, extra := range []error{nil, errors.New("independent failure")} {
+			w := cancelWorker{make(chan struct{}), extra}
+			opt := WithTasks(w)
+			if transport {
+				opt = WithServers(w)
+			}
+			app := New(opt)
+			run := make(chan error, 1)
+			go func() { run <- app.Run() }()
+			waitForSignal(t, w.entered, "startup")
+			if err := app.Stop(); err != nil {
+				t.Fatal(err)
+			}
+			if err := waitRun(t, run); !errors.Is(err, extra) {
+				t.Fatalf("transport=%t: Run = %v, want %v", transport, err, extra)
+			}
+		}
+	}
+}
+
+// TestRunExpiredParent verifies that Run reports context.DeadlineExceeded
+// without running BeforeStart hooks when the parent context is already expired.
+// TestRunExpiredParent 验证父 context 在 Run() 前已超时时，无论是否配置 BeforeStart
+// 钩子，Run() 都返回 context.DeadlineExceeded 且不执行启动钩子。
+func TestRunExpiredParent(t *testing.T) {
+	for _, name := range []string{"without_hook", "with_hook"} {
+		t.Run(name, func(t *testing.T) {
+			parent, cancel := context.WithDeadline(context.Background(), time.Unix(1, 0))
+			defer cancel()
+			opts := []Option{WithContext(parent)}
+			if name == "with_hook" {
+				opts = append(opts, BeforeStart(func(context.Context) error {
+					t.Error("BeforeStart ran after the parent deadline")
+					return nil
+				}))
+			}
+			if err := New(opts...).Run(); !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("Run() = %v, want context.DeadlineExceeded", err)
+			}
+		})
+	}
+}
+
+// TestStartupHooksCanceledByStop verifies that BeforeStart and AfterStart hooks
+// returning wrapped context.Canceled during Stop exit cleanly, while an
+// independent error joined with cancellation is still surfaced.
+// TestStartupHooksCanceledByStop 验证停机打断 BeforeStart 与 AfterStart 钩子时，
+// 仅返回包装的 context.Canceled 会干净退出，而合并的独立错误仍会被返回。
+func TestStartupHooksCanceledByStop(t *testing.T) {
+	for _, stage := range []string{"before_start", "after_start"} {
+		for _, extra := range []error{nil, errors.New("independent hook failure")} {
+			name := stage + "/clean"
+			if extra != nil {
+				name = stage + "/with_extra"
+			}
+			t.Run(name, func(t *testing.T) {
+				entered := make(chan struct{})
+				hook := func(ctx context.Context) error {
+					close(entered)
+					<-ctx.Done()
+					return fmt.Errorf("%s: %w", stage, errors.Join(ctx.Err(), extra))
+				}
+				var opt Option
+				if stage == "before_start" {
+					opt = BeforeStart(hook)
+				} else {
+					opt = AfterStart(hook)
+				}
+				app := New(opt)
+				run := make(chan error, 1)
+				go func() { run <- app.Run() }()
+				waitForSignal(t, entered, stage+" hook")
+				if err := app.Stop(); err != nil {
+					t.Fatalf("Stop() = %v", err)
+				}
+				err := waitRun(t, run)
+				if extra == nil {
+					if err != nil {
+						t.Fatalf("Run() = %v, want nil", err)
+					}
+					return
+				}
+				if !errors.Is(err, extra) {
+					t.Fatalf("Run() = %v, want %v", err, extra)
+				}
+			})
+		}
+	}
+}
+
+// TestRegisterCompletesDuringBeforeStop verifies that Stop cancels an in-flight
+// registration before BeforeStop finishes, and when no drainDelay is configured
+// a registration that commits during BeforeStop is deregistered once after
+// BeforeStop with its error returned by Run rather than Stop.
+// TestRegisterCompletesDuringBeforeStop 验证 Stop 在 BeforeStop 返回前立即取消在途
+// 注册；无排空延迟时，若注册在 BeforeStop 期间提交成功，会在 BeforeStop 结束后由 Run
+// 补注销一次并返回补注销错误，而不是由 Stop 返回。
+func TestRegisterCompletesDuringBeforeStop(t *testing.T) {
+	regEntered, regCanceled := make(chan struct{}), make(chan struct{})
+	stopEntered, stopRelease := make(chan struct{}), make(chan struct{})
+	deregErr := errors.New("late deregister failed")
+	events := &eventLog{}
+	reg := &callbackRegistry{
+		register: func(ctx context.Context, _ *registry.ServiceInstance) error {
+			close(regEntered)
+			<-ctx.Done()
+			close(regCanceled)
+			events.add("register:done")
+			return nil
+		},
+		deregister: func(context.Context, *registry.ServiceInstance) error {
+			events.add("deregister")
+			return deregErr
+		},
+	}
+	app := New(
+		WithRegistry(reg),
+		BeforeStop(func(context.Context) error {
+			events.add("beforeStop:start")
+			close(stopEntered)
+			<-stopRelease
+			events.add("beforeStop:end")
+			return nil
+		}),
+	)
+	run, stop := make(chan error, 1), make(chan error, 1)
+	go func() { run <- app.Run() }()
+	waitForSignal(t, regEntered, "registration")
+	go func() { stop <- app.Stop() }()
+	waitForSignal(t, stopEntered, "beforeStop")
+	waitForSignal(t, regCanceled, "registration canceled during beforeStop")
+	close(stopRelease)
+	if err := waitRun(t, stop); err != nil {
+		t.Fatalf("Stop() = %v, want nil", err)
+	}
+	if err := waitRun(t, run); !errors.Is(err, deregErr) {
+		t.Fatalf("Run() = %v, want %v", err, deregErr)
+	}
+	if n := reg.deregisterCalls.Load(); n != 1 {
+		t.Fatalf("deregister calls = %d, want 1", n)
+	}
+	assertEventOrder(t, events, "beforeStop:start", "beforeStop:end", "deregister")
+}
+
+type observedCancelError struct {
+	err     error
+	checked chan struct{}
+	once    sync.Once
+}
+
+func (e *observedCancelError) Error() string { return "register: " + e.err.Error() }
+
+func (e *observedCancelError) Unwrap() error {
+	e.once.Do(func() { close(e.checked) })
+	return e.err
+}
+
+// TestStopCancelsRegistrationDuringBeforeStop verifies that when Stop cancels
+// an in-flight registration while BeforeStop is still running and Register
+// returns wrapped context.Canceled, Run evaluates and filters the cancellation
+// before BeforeStop finishes and exits cleanly with nil error.
+// TestStopCancelsRegistrationDuringBeforeStop 验证 Stop 在 BeforeStop 仍在运行
+// 时取消在途注册且 Register 返回包装的 context.Canceled 时，Run 在 BeforeStop 结束前
+// 即完成取消判定并正常返回 nil。
+func TestStopCancelsRegistrationDuringBeforeStop(t *testing.T) {
+	regEntered, errChecked := make(chan struct{}), make(chan struct{})
+	stopEntered, stopRelease := make(chan struct{}), make(chan struct{})
+	reg := &callbackRegistry{
+		register: func(ctx context.Context, _ *registry.ServiceInstance) error {
+			close(regEntered)
+			<-ctx.Done()
+			return &observedCancelError{err: ctx.Err(), checked: errChecked}
+		},
+	}
+	app := New(
+		WithRegistry(reg),
+		BeforeStop(func(context.Context) error {
+			close(stopEntered)
+			<-stopRelease
+			return nil
+		}),
+	)
+	run, stop := make(chan error, 1), make(chan error, 1)
+	go func() { run <- app.Run() }()
+	waitForSignal(t, regEntered, "registration")
+	go func() { stop <- app.Stop() }()
+	waitForSignal(t, stopEntered, "beforeStop")
+	waitForSignal(t, errChecked, "Run evaluating registration cancel error during beforeStop")
+	close(stopRelease)
+	if err := waitRun(t, stop); err != nil {
+		t.Fatalf("Stop() = %v, want nil", err)
+	}
+	if err := waitRun(t, run); err != nil {
+		t.Fatalf("Run() = %v, want nil", err)
+	}
+	if n := reg.deregisterCalls.Load(); n != 0 {
+		t.Fatalf("deregister calls = %d, want 0", n)
+	}
+}
+
+// TestLateRegistrationGetsFullDrain verifies that Stop with drainDelay cancels
+// an in-flight registration, waits for it to settle, deregisters if it
+// committed, and then waits the full drainDelay from actual deregistration.
+// TestLateRegistrationGetsFullDrain 验证配置排空延迟的 Stop 会取消并等待在途注册，
+// 成功时先注销，再从实际注销时刻起等待完整排空延迟。
+func TestLateRegistrationGetsFullDrain(t *testing.T) {
+	const delay = 60 * time.Millisecond
+	srvStarted := make(chan struct{})
+	regEntered := make(chan struct{})
+	var deregAt atomic.Int64
+	var transportAliveDuringDereg atomic.Bool
+	var transportCtx atomic.Value
+
+	srv := &callbackServer{
+		start: func(ctx context.Context) error {
+			transportCtx.Store(ctx)
+			close(srvStarted)
+			<-ctx.Done()
+			return nil
+		},
+	}
+	reg := &callbackRegistry{
+		register: func(ctx context.Context, _ *registry.ServiceInstance) error {
+			close(regEntered)
+			<-ctx.Done()
+			time.Sleep(25 * time.Millisecond)
+			return nil
+		},
+		deregister: func(context.Context, *registry.ServiceInstance) error {
+			if ctx, ok := transportCtx.Load().(context.Context); ok && ctx.Err() == nil {
+				transportAliveDuringDereg.Store(true)
+			}
+			deregAt.Store(time.Now().UnixNano())
+			return nil
+		},
+	}
+
+	app := New(
+		WithServers(srv),
+		WithRegistry(reg),
+		WithDrainDelay(delay),
+	)
+	run, stop := make(chan error, 1), make(chan error, 1)
+	go func() { run <- app.Run() }()
+	waitForSignal(t, srvStarted, "server start")
+	waitForSignal(t, regEntered, "registration")
+	go func() { stop <- app.Stop() }()
+	if err := waitRun(t, stop); err != nil {
+		t.Fatalf("Stop() = %v", err)
+	}
+	stopFinished := time.Now()
+	if err := waitRun(t, run); err != nil {
+		t.Fatalf("Run() = %v", err)
+	}
+	if n := reg.deregisterCalls.Load(); n != 1 {
+		t.Fatalf("deregister calls = %d, want 1", n)
+	}
+	if !transportAliveDuringDereg.Load() {
+		t.Fatal("transport lifecycle context was canceled before deregistration/drain")
+	}
+	drained := stopFinished.Sub(time.Unix(0, deregAt.Load()))
+	if drained < delay {
+		t.Fatalf("drained for %v after deregister, want at least %v", drained, delay)
+	}
+}
+
+// TestSIGTERMDuringStartup verifies that SIGTERM received while waiting for
+// server readiness runs BeforeStop, server Stop, and AfterStop hooks.
+// TestSIGTERMDuringStartup 验证等待服务就绪期间收到 SIGTERM 时仍执行停机钩子与清理。
+func TestSIGTERMDuringStartup(t *testing.T) {
+	started := make(chan struct{})
+	events := &eventLog{}
+	srv := &unreadyServer{
+		ready:   make(chan struct{}),
+		started: started,
+		events:  events,
+	}
+	app := New(
+		WithServers(srv),
+		WithSignal(syscall.SIGTERM),
+		BeforeStop(func(context.Context) error {
+			events.add("beforeStop")
+			return nil
+		}),
+		AfterStop(func(context.Context) error {
+			events.add("afterStop")
+			return nil
+		}),
+	)
+	run := make(chan error, 1)
+	go func() { run <- app.Run() }()
+	waitForSignal(t, started, "server start")
+	p, err := os.FindProcess(os.Getpid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Signal(syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	if err := waitRun(t, run); err != nil {
+		t.Fatalf("Run() = %v, want nil", err)
+	}
+	assertEventOrder(t, events, "beforeStop", "server:stop", "afterStop")
+}
+
+// TestAfterStartCanceledByServerFailure verifies that a server startup failure
+// cancels the context passed to a blocking AfterStart hook and surfaces the
+// server error.
+// TestAfterStartCanceledByServerFailure 验证传输服务启动失败会取消阻塞中的
+// AfterStart 钩子上下文并返回服务错误。
+func TestAfterStartCanceledByServerFailure(t *testing.T) {
+	boom := errors.New("server start boom")
+	hookEntered := make(chan struct{})
+	app := New(
+		WithServers(&failingServer{startErr: boom, failAfter: hookEntered}),
+		AfterStart(func(ctx context.Context) error {
+			close(hookEntered)
+			<-ctx.Done()
+			return ctx.Err()
+		}),
+	)
+	run := make(chan error, 1)
+	go func() { run <- app.Run() }()
+	if err := waitRun(t, run); !errors.Is(err, boom) {
+		t.Fatalf("Run() = %v, want %v", err, boom)
+	}
+}
+
+type callbackRegistry struct {
+	countingRegistry
+	register   func(context.Context, *registry.ServiceInstance) error
+	deregister func(context.Context, *registry.ServiceInstance) error
+}
+
+func (r *callbackRegistry) Register(ctx context.Context, inst *registry.ServiceInstance) error {
+	r.registerCalls.Add(1)
+	if r.register != nil {
+		return r.register(ctx, inst)
+	}
+	return nil
+}
+
+func (r *callbackRegistry) Deregister(ctx context.Context, inst *registry.ServiceInstance) error {
+	r.deregisterCalls.Add(1)
+	if r.deregister != nil {
+		return r.deregister(ctx, inst)
+	}
+	return nil
+}
+
+type callbackServer struct {
+	start func(context.Context) error
+	stop  func(context.Context) error
+}
+
+func (s *callbackServer) Start(ctx context.Context) error { return s.start(ctx) }
+func (s *callbackServer) Stop(ctx context.Context) error {
+	if s.stop != nil {
+		return s.stop(ctx)
+	}
+	return nil
+}
+func (s *callbackServer) Health() bool { return true }
+
+type unreadyServer struct {
+	ready   chan struct{}
+	started chan struct{}
+	events  *eventLog
+}
+
+func (s *unreadyServer) Start(ctx context.Context) error {
+	close(s.started)
+	<-ctx.Done()
+	return nil
+}
+func (s *unreadyServer) Stop(context.Context) error {
+	s.events.add("server:stop")
+	return nil
+}
+func (s *unreadyServer) Health() bool           { return false }
+func (s *unreadyServer) Ready() <-chan struct{} { return s.ready }
+
+// TestServerSelfCancelNotSwallowed verifies that a server failing on its own
+// with context.Canceled while the service is not stopping is reported by Run.
+// TestServerSelfCancelNotSwallowed 验证传输服务自身返回 context.Canceled 时不会被
+// Run 误当成正常停机吞掉。
+func TestServerSelfCancelNotSwallowed(t *testing.T) {
+	app := New(WithServers(&failingServer{startErr: context.Canceled}))
+	run := make(chan error, 1)
+	go func() { run <- app.Run() }()
+	if err := waitRun(t, run); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Run() = %v, want context.Canceled", err)
+	}
+}
+
+// TestExplicitEndpointAvailableInBeforeStart verifies that explicitly
+// configured endpoints are already visible via Service.Endpoint in BeforeStart.
+// TestExplicitEndpointAvailableInBeforeStart 验证显式配置的端点在 BeforeStart 中
+// 即可通过 Service.Endpoint 读取。
+func TestExplicitEndpointAvailableInBeforeStart(t *testing.T) {
+	ep, err := url.Parse("http://127.0.0.1:8080")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	app := New(
+		WithEndpoint(ep),
+		BeforeStart(func(ctx context.Context) error {
+			svc, ok := ServiceContextKey.FromContext(ctx)
+			if !ok {
+				return errors.New("missing service in context")
+			}
+			got = svc.Endpoint()
+			return nil
+		}),
+		AfterStart(func(ctx context.Context) error {
+			svc, _ := ServiceContextKey.FromContext(ctx)
+			return svc.Stop()
+		}),
+	)
+	if err := app.Run(); err != nil {
+		t.Fatalf("Run() = %v", err)
+	}
+	if len(got) != 1 || got[0] != "http://127.0.0.1:8080" {
+		t.Fatalf("Endpoint() in BeforeStart = %v, want [http://127.0.0.1:8080]", got)
+	}
+}
+
+// TestBeforeStartStopClosesPreboundServer verifies that stopping during
+// BeforeStart does not call Stop on never-started custom servers (which may
+// block waiting for Start), while still calling Close on io.Closer servers to
+// release pre-bound listeners.
+// TestBeforeStartStopClosesPreboundServer 验证在 BeforeStart 期间停机时不会对
+// 从未启动的自定义服务器调用 Stop（避免挂住回滚），但会调用实现 io.Closer 的服务器
+// 的 Close 以释放预绑定监听器。
+func TestBeforeStartStopClosesPreboundServer(t *testing.T) {
+	var closeCalls atomic.Int32
+	customSrv := &callbackServer{
+		start: func(context.Context) error {
+			t.Error("custom server Start should not run when stopped during BeforeStart")
+			return nil
+		},
+		stop: func(context.Context) error {
+			t.Error("custom server Stop should not be called when Start never ran")
+			return nil
+		},
+	}
+	closableSrv := &closableCallbackServer{
+		callbackServer: callbackServer{
+			start: func(context.Context) error {
+				t.Error("closable server Start should not run when stopped during BeforeStart")
+				return nil
+			},
+			stop: func(context.Context) error {
+				t.Error("closable server Stop should not be called when Start never ran")
+				return nil
+			},
+		},
+		closeFn: func() error {
+			closeCalls.Add(1)
+			return nil
+		},
+	}
+	entered := make(chan struct{})
+	app := New(
+		WithServers(customSrv, closableSrv),
+		BeforeStart(func(ctx context.Context) error {
+			close(entered)
+			<-ctx.Done()
+			return ctx.Err()
+		}),
+	)
+	run := make(chan error, 1)
+	go func() { run <- app.Run() }()
+	waitForSignal(t, entered, "BeforeStart")
+	if err := app.Stop(); err != nil {
+		t.Fatalf("Stop() = %v", err)
+	}
+	if err := waitRun(t, run); err != nil {
+		t.Fatalf("Run() = %v, want nil", err)
+	}
+	if got := closeCalls.Load(); got != 1 {
+		t.Fatalf("server Close calls = %d, want 1", got)
+	}
+}
+
+type closableCallbackServer struct {
+	callbackServer
+	closeFn func() error
+}
+
+func (s *closableCallbackServer) Close() error { return s.closeFn() }
+
+// TestTaskStartSelfCancelSurvivesConcurrentStop verifies that a task failing
+// on its own with context.Canceled is not swallowed when a concurrent Stop
+// arrives during task cleanup.
+// TestTaskStartSelfCancelSurvivesConcurrentStop 验证任务自身返回 context.Canceled
+// 后，即使在任务清理期间收到并发 Stop，也不会被吞掉。
+func TestTaskStartSelfCancelSurvivesConcurrentStop(t *testing.T) {
+	stopEntered, stopRelease := make(chan struct{}), make(chan struct{})
+	task := &callbackTask{
+		start: func(context.Context) error {
+			return context.Canceled
+		},
+		stop: func(context.Context) error {
+			close(stopEntered)
+			<-stopRelease
+			return nil
+		},
+	}
+	app := New(WithTasks(task))
+	run := make(chan error, 1)
+	go func() { run <- app.Run() }()
+	waitForSignal(t, stopEntered, "task Stop")
+	stopDone := make(chan error, 1)
+	go func() { stopDone <- app.Stop() }()
+	for app.readyState.Load() < 2 {
+		time.Sleep(time.Millisecond)
+	}
+	close(stopRelease)
+	if err := waitRun(t, stopDone); err != nil {
+		t.Fatalf("Stop() = %v", err)
+	}
+	if err := waitRun(t, run); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Run() = %v, want context.Canceled", err)
+	}
+}
+
+type callbackTask struct {
+	start func(context.Context) error
+	stop  func(context.Context) error
+}
+
+func (t *callbackTask) Start(ctx context.Context) error { return t.start(ctx) }
+func (t *callbackTask) Stop(ctx context.Context) error  { return t.stop(ctx) }

@@ -26,3 +26,10 @@ type Server interface {
 type Endpointer interface {
 	Endpoint() (*url.URL, error)
 }
+
+// Readier is optionally implemented by servers that signal once their listener
+// is bound and serving has started.
+// Readier 是可选接口，供服务器在完成监听并开始服务后发出就绪信号.
+type Readier interface {
+	Ready() <-chan struct{}
+}

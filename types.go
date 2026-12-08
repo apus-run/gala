@@ -2,6 +2,7 @@ package gala
 
 import (
 	"context"
+	"maps"
 	"net/url"
 	"os"
 	"syscall"
@@ -26,7 +27,11 @@ type Gala interface {
 
 	// Run starts the application and blocks until it stops | 启动应用并阻塞至其停止.
 	Run() error
-	// Stop drains and shuts the application down | 排空并停止应用.
+	// Stop drains and shuts the application down. Do not call Stop synchronously
+	// from inside Register, Deregister, or BeforeStop callbacks; return an error
+	// or invoke Stop in a separate goroutine instead.
+	// 排空并停止应用。请勿在 Register、Deregister 或 BeforeStop 回调内同步调用 Stop；
+	// 如需中止启动，请返回错误或在独立 goroutine 中调用 Stop.
 	Stop() error
 }
 
@@ -89,6 +94,8 @@ type Options struct {
 	stopTimeout time.Duration
 	// per-task stop timeout | 每个后台任务的停止超时
 	taskStopTimeout time.Duration
+	// drain delay waited after deregistration and before stopping servers | 注销后、停止服务器前的排空等待时长
+	drainDelay time.Duration
 	// services | 承载服务的服务器列表
 	servers []server.Server
 	// background tasks managed alongside the servers | 与服务器一同托管的后台任务
@@ -173,10 +180,10 @@ func WithVersion(version string) Option {
 	})
 }
 
-// WithMetadata with service metadata | WithMetadata 设置服务元数据.
+// WithMetadata with service metadata (defensively cloned) | WithMetadata 设置服务元数据（防御性拷贝）.
 func WithMetadata(md map[string]string) Option {
 	return OptionFunc(func(o *Options) {
-		o.metadata = md
+		o.metadata = maps.Clone(md)
 	})
 }
 
@@ -219,7 +226,8 @@ func WithSignal(sigs ...os.Signal) Option {
 	return OptionFunc(func(o *Options) { o.signals = sigs })
 }
 
-// WithRegistry with service registry | WithRegistry 设置服务注册器.
+// WithRegistry borrows a registry. The caller owns its lifetime.
+// WithRegistry 借用注册中心，由调用方负责关闭。
 func WithRegistry(r registry.Registry) Option {
 	return OptionFunc(func(o *Options) {
 		o.registry = r
@@ -258,6 +266,20 @@ func WithTaskStopTimeout(timeout time.Duration) Option {
 	})
 }
 
+// WithDrainDelay sets how long Stop waits after deregistering from the registry
+// before cancelling the application context and draining servers. Non-positive
+// values are ignored.
+// WithDrainDelay 设置 Stop 在注册中心注销之后、取消应用 context 并排空服务器之前的
+// 等待时长，用于等待上游负载均衡摘除流量；非正值会被忽略.
+func WithDrainDelay(delay time.Duration) Option {
+	return OptionFunc(func(o *Options) {
+		if delay <= 0 {
+			return
+		}
+		o.drainDelay = delay
+	})
+}
+
 // Before and Afters | 启停前后钩子
 
 // BeforeStart run func before app starts | BeforeStart 在应用启动前执行 fn.
@@ -267,7 +289,10 @@ func BeforeStart(fn func(context.Context) error) Option {
 	})
 }
 
-// BeforeStop run func before app stops | BeforeStop 在应用停止前执行 fn.
+// BeforeStop runs fn before deregistration. Hooks share the stop timeout (30s by default)
+// and respect an earlier application deadline, even during startup rollback.
+// BeforeStop 在注销前执行 fn。所有钩子共享停机预算（默认 30 秒），
+// 并遵守更早的应用截止时间；启动回滚时也适用。
 func BeforeStop(fn func(context.Context) error) Option {
 	return OptionFunc(func(o *Options) {
 		o.beforeStop = append(o.beforeStop, fn)

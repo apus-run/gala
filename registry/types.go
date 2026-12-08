@@ -156,12 +156,18 @@ type Event struct {
 type Registry interface {
 	// Register registers the instance and starts any keepalive needed. If the
 	// backend assigns an ID, it is written back to instance.ID. A nil instance
-	// returns an error.
+	// returns an error. Implementations should respect ctx cancellation and must
+	// not synchronously call the owning service's Stop; return an error or
+	// trigger shutdown asynchronously instead.
 	// Register 注册实例并按需启动保活。后端代为分配 ID 时写回 instance.ID；
-	// 实例为 nil 时返回错误.
+	// 实例为 nil 时返回错误。实现应响应 ctx 取消，且不得在回调内同步调用所属服务的
+	// Stop；如需中止启动，请直接返回错误或异步触发停机.
 	Register(ctx context.Context, instance *ServiceInstance) error
-	// Deregister removes the instance and stops its keepalive.
-	// Deregister 移除实例并停止其保活.
+	// Deregister removes the instance and stops its keepalive. Implementations
+	// must not synchronously call the owning service's Stop from inside
+	// Deregister.
+	// Deregister 移除实例并停止其保活。实现不得在 Deregister 回调内同步调用
+	// 所属服务的 Stop.
 	Deregister(ctx context.Context, instance *ServiceInstance) error
 	// Close deregisters every instance still kept alive and releases
 	// resources. It is idempotent.

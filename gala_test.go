@@ -11,8 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/gin-gonic/gin"
-
 	"github.com/apus-run/gala/registry"
 	"github.com/apus-run/gala/server/grpc"
 	galahttp "github.com/apus-run/gala/server/http"
@@ -324,21 +322,15 @@ func TestApp_Context(t *testing.T) {
 }
 
 func Test_App_Service(t *testing.T) {
-	// gin server
-	e := gin.New()
-	e.GET("/hello", func(c *gin.Context) {
-		c.String(200, "hello world")
-	})
-	e.Use(func(c *gin.Context) {
-		c.Writer.WriteString("gin middleware")
-	})
-	e.GET("/panic", func(c *gin.Context) {
-		panic("panic error")
+	mux := nethttp.NewServeMux()
+	mux.HandleFunc("GET /hello", func(w nethttp.ResponseWriter, _ *nethttp.Request) {
+		w.WriteHeader(nethttp.StatusOK)
+		_, _ = w.Write([]byte("hello world"))
 	})
 
 	srv := galahttp.NewServer(
 		galahttp.WithAddress(":0"),
-		galahttp.WithHandler(e),
+		galahttp.WithHandler(mux),
 	)
 	endpoint, err := srv.Endpoint()
 	if err != nil {

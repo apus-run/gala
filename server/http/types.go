@@ -5,7 +5,10 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"time"
+
+	"github.com/apus-run/gala/server"
 )
 
 // ServerOption 是一个函数类型，用于设置 ServerOptions 的各个字段。
@@ -32,41 +35,40 @@ type ServerOptions struct {
 	// addr 指定服务器监听的地址。
 	// addr is the listening address.
 	addr string
-
 	// lis is the server listener | lis 是服务器的监听器.
 	lis net.Listener
-
 	// handler 指定 HTTP 服务器的处理器。
 	// handler is the HTTP request handler.
 	handler http.Handler
-
 	// tlsConf 指定 TLS 配置。
 	// tlsConf is the TLS configuration.
 	tlsConf *tls.Config
-
 	// endpoint is the resolved registry endpoint | endpoint 是解析出的注册端点.
 	endpoint *url.URL
 	// err holds a listener/endpoint error for later return | err 暂存监听或端点错误以便稍后返回.
 	err error
-
 	// 核心性能配置（精简版）
 	// Core performance settings (trimmed).
 	readTimeout    time.Duration // read timeout | 读取超时
 	writeTimeout   time.Duration // write timeout | 写入超时
 	idleTimeout    time.Duration // idle timeout | 空闲超时
 	maxHeaderBytes int           // max header size | 最大请求头大小
+	// metadataHeaders lists request headers to extract; an empty list disables extraction.
+	// metadataHeaders 指定要提取的请求头；空列表禁用提取。
+	metadataHeaders []string
 }
 
 // DefaultOptions returns a new ServerOptions holding the package defaults | DefaultOptions 返回持有包默认值的 ServerOptions.
 func DefaultOptions() *ServerOptions {
 	return &ServerOptions{
-		network:        "tcp",
-		addr:           ":0",
-		handler:        http.DefaultServeMux,
-		readTimeout:    5 * time.Second,  // 5s read timeout | 5 秒读取超时
-		writeTimeout:   30 * time.Second, // 30s write timeout | 30 秒写入超时
-		idleTimeout:    60 * time.Second, // 60s idle timeout | 60 秒空闲超时
-		maxHeaderBytes: 1 << 20,          // 1MB header limit | 1MB 请求头限制
+		network:         "tcp",
+		addr:            ":0",
+		handler:         http.DefaultServeMux,
+		readTimeout:     5 * time.Second,  // 5s read timeout | 5 秒读取超时
+		writeTimeout:    30 * time.Second, // 30s write timeout | 30 秒写入超时
+		idleTimeout:     60 * time.Second, // 60s idle timeout | 60 秒空闲超时
+		maxHeaderBytes:  1 << 20,          // 1MB header limit | 1MB 请求头限制
+		metadataHeaders: slices.Clone(server.DefaultMetadataHeaders),
 	}
 }
 
@@ -165,6 +167,16 @@ func WithIdleTimeout(timeout time.Duration) ServerOption {
 func WithMaxHeaderBytes(maxBytes int) ServerOption {
 	return ServerOptionFunc(func(options *ServerOptions) {
 		options.maxHeaderBytes = maxBytes
+	})
+}
+
+// WithMetadataHeaders sets the HTTP request headers automatically extracted
+// into [server.RequestMetadata]. Passing no headers disables extraction.
+// WithMetadataHeaders 设置自动提取到 [server.RequestMetadata] 的 HTTP 请求头；
+// 不传参数时禁用自动提取。
+func WithMetadataHeaders(headers ...string) ServerOption {
+	return ServerOptionFunc(func(options *ServerOptions) {
+		options.metadataHeaders = slices.Clone(headers)
 	})
 }
 
