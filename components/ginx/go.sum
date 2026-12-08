@@ -1,5 +1,3 @@
-github.com/apus-run/gala/components/sse v0.18.1 h1:LKFkC/Uf1yv1z+K/snUF5TgBSeOBBKT7AgOatg0DYT4=
-github.com/apus-run/gala/components/sse v0.18.1/go.mod h1:i9NiWEyfoLLyTWRXni47SE+Y8ohgR9cbYzjpJlic8OA=
 github.com/apus-run/gala/pkg/lang v0.18.1 h1:s+wWjU3LDYtc0kjaD9bsXAGue7aF9Q79ZPKwktHDC8w=
 github.com/apus-run/gala/pkg/lang v0.18.1/go.mod h1:zbsVOuCfUV/l4IROjCGUe0TQs2B4tFoGU4YS9mwYC34=
 github.com/bytedance/gopkg v0.1.3 h1:TPBSwH8RsouGCBcMBktLt1AymVo2TVsBVCY4b6TnZ/M=

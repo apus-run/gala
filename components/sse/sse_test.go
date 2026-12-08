@@ -344,6 +344,100 @@ func TestWriteErrorIsSticky(t *testing.T) {
 	}
 }
 
+type failingControlWriter struct {
+	*httptest.ResponseRecorder
+	deadlineErr    func(time.Time) error
+	flushErr       func() error
+	flushCallCount int
+}
+
+func (f *failingControlWriter) SetWriteDeadline(t time.Time) error {
+	if f.deadlineErr != nil {
+		return f.deadlineErr(t)
+	}
+	return nil
+}
+
+func (f *failingControlWriter) FlushError() error {
+	f.flushCallCount++
+	if f.flushErr != nil {
+		return f.flushErr()
+	}
+	f.ResponseRecorder.Flush()
+	return nil
+}
+
+func TestWriterControlErrors(t *testing.T) {
+	t.Run("NewWriter fails when clearing write deadline fails", func(t *testing.T) {
+		fw := &failingControlWriter{
+			ResponseRecorder: httptest.NewRecorder(),
+			deadlineErr:      func(time.Time) error { return errBoom },
+		}
+		w, err := sse.NewWriter(fw)
+		if w != nil || !errors.Is(err, errBoom) {
+			t.Fatalf("NewWriter = (%v, %v), want errBoom", w, err)
+		}
+	})
+
+	t.Run("NewWriter fails when header flush fails", func(t *testing.T) {
+		fw := &failingControlWriter{
+			ResponseRecorder: httptest.NewRecorder(),
+			flushErr:         func() error { return errBoom },
+		}
+		w, err := sse.NewWriter(fw)
+		if w != nil || !errors.Is(err, errBoom) || errors.Is(err, sse.ErrFlushUnsupported) {
+			t.Fatalf("NewWriter = (%v, %v), want wrapped errBoom", w, err)
+		}
+	})
+
+	t.Run("Send fails and sticks when SetWriteDeadline fails", func(t *testing.T) {
+		fw := &failingControlWriter{
+			ResponseRecorder: httptest.NewRecorder(),
+			deadlineErr: func(tm time.Time) error {
+				if !tm.IsZero() {
+					return errBoom
+				}
+				return nil
+			},
+		}
+		w, err := sse.NewWriter(fw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		w.WriteTimeout = time.Second
+		if err := w.Send(sse.Event{Data: []byte("x")}); !errors.Is(err, errBoom) {
+			t.Fatalf("first Send err = %v, want errBoom", err)
+		}
+		if err := w.Send(sse.Event{Data: []byte("y")}); !errors.Is(err, errBoom) {
+			t.Fatalf("second Send err = %v, want sticky errBoom", err)
+		}
+	})
+
+	t.Run("Send fails and sticks when Flush fails after Write", func(t *testing.T) {
+		var fw *failingControlWriter
+		fw = &failingControlWriter{
+			ResponseRecorder: httptest.NewRecorder(),
+			flushErr: func() error {
+				if fw.flushCallCount > 1 {
+					return errBoom
+				}
+				fw.ResponseRecorder.Flush()
+				return nil
+			},
+		}
+		w, err := sse.NewWriter(fw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := w.Send(sse.Event{Data: []byte("x")}); !errors.Is(err, errBoom) {
+			t.Fatalf("first Send err = %v, want errBoom", err)
+		}
+		if err := w.Send(sse.Event{Data: []byte("y")}); !errors.Is(err, errBoom) {
+			t.Fatalf("second Send err = %v, want sticky errBoom", err)
+		}
+	})
+}
+
 func TestConcurrentSends(t *testing.T) {
 	const goroutines, each = 8, 50
 	rec := httptest.NewRecorder()

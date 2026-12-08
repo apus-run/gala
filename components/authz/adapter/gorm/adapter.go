@@ -70,8 +70,10 @@ const (
 	defaultTableName    = "casbin_rule"
 )
 
-const disableMigrateKey = "disableMigrateKey"
-const customTableKey = "customTableKey"
+type (
+	disableMigrateKey struct{}
+	customTableKey    struct{}
+)
 
 // CasbinRule is one row of the policy table | CasbinRule 是策略表的一行.
 type CasbinRule struct {
@@ -390,7 +392,7 @@ func TurnOffAutoMigrate(db *gorm.DB) {
 		ctx = context.Background()
 	}
 
-	ctx = context.WithValue(ctx, disableMigrateKey, false)
+	ctx = context.WithValue(ctx, disableMigrateKey{}, false)
 
 	*db = *db.WithContext(ctx)
 }
@@ -403,7 +405,7 @@ func NewAdapterByDBWithCustomTable(db *gorm.DB, t interface{}, tableName ...stri
 		ctx = context.Background()
 	}
 
-	ctx = context.WithValue(ctx, customTableKey, t)
+	ctx = context.WithValue(ctx, customTableKey{}, t)
 
 	curTableName := defaultTableName
 	if len(tableName) > 0 {
@@ -540,12 +542,12 @@ func (a *Adapter) casbinRuleTable() func(db *gorm.DB) *gorm.DB {
 }
 
 func (a *Adapter) createTable() error {
-	disableMigrate := a.db.Statement.Context.Value(disableMigrateKey)
+	disableMigrate := a.db.Statement.Context.Value(disableMigrateKey{})
 	if disableMigrate != nil {
 		return nil
 	}
 
-	t := a.db.Statement.Context.Value(customTableKey)
+	t := a.db.Statement.Context.Value(customTableKey{})
 
 	if t != nil {
 		return a.db.AutoMigrate(t)
@@ -571,7 +573,7 @@ func (a *Adapter) createTable() error {
 }
 
 func (a *Adapter) dropTable() error {
-	t := a.db.Statement.Context.Value(customTableKey)
+	t := a.db.Statement.Context.Value(customTableKey{})
 	if t == nil {
 		return a.db.Migrator().DropTable(a.getTableInstance())
 	}

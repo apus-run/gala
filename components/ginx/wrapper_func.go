@@ -18,7 +18,6 @@
 // - WC/BC: claim-aware variants behind SetClaims | 基于 SetClaims 的 claims 变体
 // - ErrNoResponse and ErrUnauthorized sentinel handling | ErrNoResponse/ErrUnauthorized 哨兵处理
 // - Context wraps gin.Context with typed accessors | Context 提供类型化取参助手
-// - Context.EventStream bridges components/sse for event streams | Context.EventStream 用 components/sse 提供事件流
 // - Reverse-proxy and static/embed asset helpers | 反向代理与静态资源辅助
 //
 // # Example | 示例
@@ -138,14 +137,14 @@ func bindRequest[Req any](ctx *gin.Context) (Req, bool) {
 			ctx.AbortWithStatusJSON(http.StatusRequestEntityTooLarge, Result{
 				Code: http.StatusRequestEntityTooLarge,
 				Msg:  http.StatusText(http.StatusRequestEntityTooLarge),
-				Data: gin.H{},
+				Data: nil,
 			})
 			return req, false
 		}
 		ctx.AbortWithStatusJSON(http.StatusBadRequest, Result{
 			Code: http.StatusBadRequest,
-			Msg:  err.Error(),
-			Data: gin.H{},
+			Msg:  http.StatusText(http.StatusBadRequest),
+			Data: nil,
 		})
 		return req, false
 	}
@@ -167,6 +166,12 @@ func writeResult(ctx *gin.Context, res Result, err error) {
 		slog.Error("执行业务逻辑失败",
 			slog.Any("err", err),
 			slog.Int("http_status", httpStatus))
+		if res.Code == CodeOK {
+			res.Code = httpStatus
+		}
+		if res.Msg == "" {
+			res.Msg = http.StatusText(httpStatus)
+		}
 		ctx.AbortWithStatusJSON(httpStatus, res)
 		return
 	}

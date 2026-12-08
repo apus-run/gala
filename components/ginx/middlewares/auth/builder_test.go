@@ -10,6 +10,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/apus-run/gala/components/authn"
+	"github.com/apus-run/gala/components/ginx"
 )
 
 func testAuthFunc(_ context.Context, r *http.Request) (*authn.SessionClaims, error) {
@@ -84,10 +85,11 @@ func TestBuilderAuthenticationAndIdentity(t *testing.T) {
 		header    string
 		want      int
 		challenge string
+		wantBody  string
 	}{
-		{name: "missing", want: http.StatusUnauthorized, challenge: "Bearer"},
-		{name: "invalid", header: "Bearer bad", want: http.StatusUnauthorized, challenge: `Bearer error="invalid_token"`},
-		{name: "storage failure", header: "Bearer storage-down", want: http.StatusServiceUnavailable},
+		{name: "missing", want: http.StatusUnauthorized, challenge: "Bearer", wantBody: `{"code":401,"msg":"Unauthorized","data":null}`},
+		{name: "invalid", header: "Bearer bad", want: http.StatusUnauthorized, challenge: `Bearer error="invalid_token"`, wantBody: `{"code":401,"msg":"Unauthorized","data":null}`},
+		{name: "storage failure", header: "Bearer storage-down", want: http.StatusServiceUnavailable, wantBody: `{"code":503,"msg":"Service Unavailable","data":null}`},
 		{name: "valid", header: "Bearer good", want: http.StatusNoContent},
 	}
 	for _, tt := range tests {
@@ -104,6 +106,64 @@ func TestBuilderAuthenticationAndIdentity(t *testing.T) {
 			if got := w.Header().Get("WWW-Authenticate"); got != tt.challenge {
 				t.Fatalf("want challenge %q, got %q", tt.challenge, got)
 			}
+			if tt.wantBody != "" && w.Body.String() != tt.wantBody {
+				t.Fatalf("want body %s, got %s", tt.wantBody, w.Body.String())
+			}
 		})
 	}
+}
+
+func TestBuilderEdgeCases(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	t.Run("nil auth func returns 503", func(t *testing.T) {
+		r := gin.New()
+		r.Use(NewBuilder[*authn.SessionClaims](nil).Build())
+		r.GET("/any", func(c *gin.Context) { c.Status(http.StatusNoContent) })
+
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/any", nil))
+		if w.Code != http.StatusServiceUnavailable {
+			t.Fatalf("want 503, got %d", w.Code)
+		}
+	})
+
+	t.Run("empty whitelist entries, root prefix, and unmatched route", func(t *testing.T) {
+		r := gin.New()
+		r.Use(NewBuilder(testAuthFunc).
+			IgnorePaths("", "/health").
+			IgnorePrefix("", "///").
+			Build())
+
+		// Unmatched route has empty FullPath, so skipped falls back to URL.Path.
+		// 未匹配路由的 FullPath 为空，skipped 回退到 URL.Path。
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/health", nil))
+		if w.Code != http.StatusNotFound {
+			t.Fatalf("expected whitelisted unmatched path to reach 404, got %d", w.Code)
+		}
+
+		// Root prefix "/" exempts all paths.
+		// 根前缀 "/" 豁免所有路径。
+		r2 := gin.New()
+		r2.Use(NewBuilder(testAuthFunc).IgnorePrefix("/").Build())
+		r2.GET("/anything", func(c *gin.Context) { c.Status(http.StatusNoContent) })
+		w2 := httptest.NewRecorder()
+		r2.ServeHTTP(w2, httptest.NewRequest(http.MethodGet, "/anything", nil))
+		if w2.Code != http.StatusNoContent {
+			t.Fatalf("want 204 for root prefix, got %d", w2.Code)
+		}
+	})
+
+	t.Run("abortUnauthenticated falls back on unknown status text", func(t *testing.T) {
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		abortUnauthenticated(&ginx.Context{Context: c}, 599)
+		if w.Code != 599 {
+			t.Fatalf("want 599, got %d", w.Code)
+		}
+		if got := w.Body.String(); got != `{"code":599,"msg":"Unauthorized","data":null}` {
+			t.Fatalf("unexpected body: %s", got)
+		}
+	})
 }

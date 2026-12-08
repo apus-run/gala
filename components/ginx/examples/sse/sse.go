@@ -1,9 +1,9 @@
 // Package sse demonstrates streaming Server-Sent Events from a gin handler
-// through ginx.Context.EventStream: the handler writes events, never touches
-// the response writer directly, and returns ErrNoResponse so the wrapper does
-// not append a JSON body after the stream.
-// Package sse 演示在 gin handler 里通过 ginx.Context.EventStream 推送 SSE：
-// handler 只写事件，不直接碰响应写入器，并返回 ErrNoResponse，
+// using components/sse directly with ginx.ErrNoResponse: the handler opens an
+// sse.Writer on ctx.Writer, writes events, and returns ErrNoResponse so the
+// wrapper does not append a JSON body after the stream.
+// Package sse 演示在 gin handler 里直接结合 components/sse 与 ginx.ErrNoResponse
+// 推送 SSE：handler 在 ctx.Writer 上创建 sse.Writer 写事件，并返回 ErrNoResponse，
 // 避免包装器在流后面再追加 JSON 响应体。
 //
 // Parameters come from the typed accessors (Query/Param/Cookie → value.AnyValue),
@@ -21,7 +21,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/apus-run/gala/components/ginx"
-	sselib "github.com/apus-run/gala/components/sse"
+	"github.com/apus-run/gala/components/sse"
 )
 
 // New builds the demo engine | New 构建示例引擎.
@@ -64,13 +64,13 @@ func stream(ctx *ginx.Context) (ginx.Result, error) {
 	// Resume after the last delivered event; the client sends this header on
 	// reconnect. 从最后送达的事件之后继续；客户端重连时会带上这个请求头。
 	start := 0
-	if last := sselib.LastEventID(ctx.Request); last != "" {
+	if last := sse.LastEventID(ctx.Request); last != "" {
 		if n, err := strconv.Atoi(last); err == nil {
 			start = n + 1
 		}
 	}
 
-	sw, err := ctx.EventStream()
+	sw, err := sse.NewWriter(ctx.Writer)
 	if err != nil {
 		// Nothing has been written yet, so the wrapper can still render an error.
 		// 此时还没写出任何内容，包装器仍能正常输出错误响应。
@@ -83,7 +83,7 @@ func stream(ctx *ginx.Context) (ginx.Result, error) {
 		return ginx.Result{}, ginx.ErrNoResponse
 	}
 	for i := start; i < start+count; i++ {
-		event := sselib.Event{
+		event := sse.Event{
 			ID:   strconv.Itoa(i),
 			Type: "tick",
 			Data: []byte(room + "-" + strconv.Itoa(i)),

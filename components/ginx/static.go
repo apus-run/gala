@@ -34,23 +34,27 @@ func SetupEmbedAssets(rg *gin.RouterGroup, fs http.FileSystem, relativePaths ...
 // SetupStaticAssets 遍历 dir，把顶层子目录注册为静态路由，并把 index.html
 // 注册为根文件。遍历错误作为返回值交给调用方决定如何处理，不再直接退出进程。
 func SetupStaticAssets(rg *gin.RouterGroup, dir string) error {
-	_, rootDirName := filepath.Split(dir)
-	staticLoader := func(path string, info os.FileInfo, err error) error {
+	cleanDir := filepath.Clean(dir)
+	staticLoader := func(p string, info os.FileInfo, err error) error {
 		if err != nil {
 			return err
 		}
 
-		if info.IsDir() && info.Name() != rootDirName {
-			rg.Static(info.Name(), path)
+		if p == cleanDir {
+			return nil
+		}
+
+		if info.IsDir() {
+			rg.Static(info.Name(), p)
 			return filepath.SkipDir
 		}
 
 		if info.Name() == "index.html" {
-			rg.StaticFile("/", path)
+			rg.StaticFile("/", p)
 		}
 
 		return nil
 	}
 
-	return filepath.Walk(dir, staticLoader)
+	return filepath.Walk(cleanDir, staticLoader)
 }

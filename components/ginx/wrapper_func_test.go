@@ -50,6 +50,10 @@ func TestW(t *testing.T) {
 			wantStatus: http.StatusInternalServerError, wantBody: `"msg":"failed"`},
 		{name: "status error", err: statusErr{http.StatusTeapot}, res: Result{Code: CodeErr, Msg: "failed"},
 			wantStatus: http.StatusTeapot, wantBody: `"msg":"failed"`},
+		{name: "zero res with error avoids code 0", err: errors.New("sql: secret db error"),
+			wantStatus: http.StatusInternalServerError, wantBody: `{"code":500,"msg":"Internal Server Error","data":null}`},
+		{name: "zero res with status error avoids code 0", err: statusErr{http.StatusBadRequest},
+			wantStatus: http.StatusBadRequest, wantBody: `{"code":400,"msg":"Bad Request","data":null}`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -76,16 +80,17 @@ func TestB(t *testing.T) {
 		assert.Contains(t, w.Body.String(), "gala")
 	})
 
-	t.Run("binding failure is 400", func(t *testing.T) {
+	t.Run("binding failure is 400 without leaking raw validator error", func(t *testing.T) {
 		w := serve(t, "/", "/", `{}`, B(func(*Context, req) (Result, error) {
 			t.Fatal("handler must not run on a binding failure")
 			return Result{}, nil
 		}))
 		assert.Equal(t, http.StatusBadRequest, w.Code)
-		assert.Contains(t, w.Body.String(), `"code":400`)
+		assert.JSONEq(t, `{"code":400,"msg":"Bad Request","data":null}`, w.Body.String())
+		assert.NotContains(t, w.Body.String(), "Field validation")
 	})
 
-	t.Run("max bytes error is 413", func(t *testing.T) {
+	t.Run("max bytes error is 413 with null data", func(t *testing.T) {
 		gin.SetMode(gin.TestMode)
 		r := gin.New()
 		r.Use(func(c *gin.Context) {
@@ -101,6 +106,7 @@ func TestB(t *testing.T) {
 		w := httptest.NewRecorder()
 		r.ServeHTTP(w, req)
 		assert.Equal(t, http.StatusRequestEntityTooLarge, w.Code)
+		assert.JSONEq(t, `{"code":413,"msg":"Request Entity Too Large","data":null}`, w.Body.String())
 	})
 
 	for _, tt := range []struct {

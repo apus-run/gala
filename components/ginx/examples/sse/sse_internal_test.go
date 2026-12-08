@@ -46,7 +46,7 @@ func failingContext(t *testing.T, fw *failingWriter) *ginx.Context {
 	return &ginx.Context{Context: c}
 }
 
-func TestStreamEventStreamFailure(t *testing.T) {
+func TestStreamOpenFailure(t *testing.T) {
 	fw := &failingWriter{flushErr: errors.New("flush broke")}
 	_, err := stream(failingContext(t, fw))
 	require.Error(t, err)

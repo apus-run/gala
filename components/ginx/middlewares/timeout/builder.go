@@ -19,7 +19,7 @@ package timeout
 
 import (
 	"context"
-	"log"
+	"log/slog"
 	"net/http"
 	"time"
 
@@ -68,7 +68,9 @@ func (b *Builder) Build() gin.HandlerFunc {
 			// JSON blob would be appended after the already-sent body.
 			// 已经写出响应头时不能再改状态码，否则会在已发出的响应体后追加一段 JSON
 			if timedOut && !c.Writer.Written() {
-				log.Println("server timeout:", c.Request.Method, c.Request.URL.Path)
+				slog.WarnContext(origReq.Context(), "server timeout",
+					slog.String("method", c.Request.Method),
+					slog.String("path", c.Request.URL.Path))
 
 				// write response and abort the request
 				// 写响应并中止请求

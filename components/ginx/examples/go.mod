@@ -5,12 +5,12 @@ go 1.27
 require (
 	github.com/alicebob/miniredis/v2 v2.40.0
 	github.com/apus-run/gala/components/authn v0.18.1
-	github.com/apus-run/gala/components/ginx v0.18.1
+	github.com/apus-run/gala/components/ginx v0.19.0
 	github.com/apus-run/gala/components/ginx/middlewares/accesslog v0.18.1
 	github.com/apus-run/gala/components/ginx/middlewares/activelimit/locallimit v0.18.1
 	github.com/apus-run/gala/components/ginx/middlewares/activelimit/ratelimit v0.18.1
 	github.com/apus-run/gala/components/ginx/middlewares/activelimit/redislimit v0.18.1
-	github.com/apus-run/gala/components/ginx/middlewares/auth v0.18.1
+	github.com/apus-run/gala/components/ginx/middlewares/auth v0.19.0
 	github.com/apus-run/gala/components/ginx/middlewares/casbin v0.18.1
 	github.com/apus-run/gala/components/ginx/middlewares/circuitbreaker v0.18.1
 	github.com/apus-run/gala/components/ginx/middlewares/cors v0.18.1
@@ -27,6 +27,7 @@ require (
 	github.com/apus-run/gala/components/ginx/middlewares/timeout v0.18.1
 	github.com/apus-run/gala/components/ginx/middlewares/tracing v0.18.1
 	github.com/apus-run/gala/components/sse v0.18.1
+	github.com/apus-run/gala/components/token v0.18.1
 	github.com/apus-run/gala/pkg/errcode v0.18.1
 	github.com/gin-gonic/gin v1.12.0
 	github.com/redis/go-redis/v9 v9.23.0
@@ -35,7 +36,6 @@ require (
 
 require (
 	github.com/apus-run/gala/components/ecache v0.18.1 // indirect
-	github.com/apus-run/gala/components/token v0.18.1 // indirect
 	github.com/apus-run/gala/pkg/jwtx v0.18.1 // indirect
 	github.com/apus-run/gala/pkg/lang v0.18.1 // indirect
 	github.com/apus-run/gala/pkg/option v0.18.1 // indirect

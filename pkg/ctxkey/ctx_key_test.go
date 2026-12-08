@@ -36,3 +36,21 @@ func TestCtxCache(t *testing.T) {
 	}
 	t.Logf("info: %+v", Name(ctx))
 }
+
+func TestFromContextNilAndDistinctKeys(t *testing.T) {
+	var nilCtx context.Context
+	if v, ok := infoKey.FromContext(nilCtx); ok || v != nil {
+		t.Fatalf("expect (nil, false) for nil ctx, got (%v, %v)", v, ok)
+	}
+
+	k1 := NewContextKey[string]()
+	k2 := NewContextKey[string]()
+	ctx := k1.NewContext(context.Background(), "v1")
+
+	if v, ok := k1.FromContext(ctx); !ok || v != "v1" {
+		t.Fatalf("expect (v1, true), got (%q, %v)", v, ok)
+	}
+	if v, ok := k2.FromContext(ctx); ok || v != "" {
+		t.Fatalf("distinct key must not collide: got (%q, %v)", v, ok)
+	}
+}

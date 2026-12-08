@@ -50,6 +50,9 @@ func (k *ContextKey[T]) NewContext(ctx context.Context, v T) context.Context {
 // The value is the zero value for T when the key is absent.
 // 键不存在时返回 T 的零值。
 func (k *ContextKey[T]) FromContext(ctx context.Context) (v T, ok bool) {
+	if ctx == nil {
+		return v, false
+	}
 	v, ok = ctx.Value(k.key).(T)
 	return
 }

@@ -152,9 +152,13 @@ func hasPathPrefix(path, prefix string) bool {
 }
 
 func abortUnauthenticated(ctx *ginx.Context, code int) {
+	msg := http.StatusText(code)
+	if msg == "" {
+		msg = http.StatusText(http.StatusUnauthorized)
+	}
 	ctx.AbortWithStatusJSON(code, ginx.Result{
 		Code: code,
-		Msg:  "unauthenticated",
-		Data: gin.H{},
+		Msg:  msg,
+		Data: nil,
 	})
 }

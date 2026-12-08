@@ -64,6 +64,8 @@ func TestNewResponseReader(t *testing.T) {
 		{"200 HTML", http.StatusOK, "text/html", "<html>Sign in</html>\n", false},
 		{"503 event stream", http.StatusServiceUnavailable, "text/event-stream", "data: unavailable\n\n", false},
 		{"206 event stream", http.StatusPartialContent, "text/event-stream", "data: partial\n\n", false},
+		{"200 missing content-type", http.StatusOK, "", "data: x\n\n", false},
+		{"200 malformed content-type", http.StatusOK, "text/event-stream; bad=", "data: x\n\n", false},
 		{"200 event stream with charset", http.StatusOK, "text/event-stream; charset=utf-8", "id: 7\ndata: tick\n\n", true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -98,6 +100,15 @@ func TestNewResponseReader(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("nil response or nil body", func(t *testing.T) {
+		if r, err := sse.NewResponseReader(nil); r != nil || err == nil {
+			t.Fatalf("nil resp = (%v, %v), want error", r, err)
+		}
+		if r, err := sse.NewResponseReader(&http.Response{StatusCode: http.StatusOK}); r != nil || err == nil {
+			t.Fatalf("nil body = (%v, %v), want error", r, err)
+		}
+	})
 }
 
 func TestReaderParsing(t *testing.T) {
@@ -121,8 +132,8 @@ func TestReaderParsing(t *testing.T) {
 		{"block without data is skipped and resets type", "event: x\n\ndata: a\n\n", []ev{{Type: "message", Data: "a"}}},
 		{"id with NUL ignored", "id: a\x00b\ndata: x\n\n", []ev{{Type: "message", Data: "x"}}},
 		{"unterminated final event discarded", "data: a\n\ndata: b", []ev{{Type: "message", Data: "a"}}},
-		{"invalid retry ignored", "retry: abc\ndata: x\n\nretry: 12x\ndata: y\n\n",
-			[]ev{{Type: "message", Data: "x"}, {Type: "message", Data: "y"}}},
+		{"invalid retry ignored", "retry: abc\ndata: x\n\nretry: 12x\ndata: y\n\nretry:\ndata: z\n\nretry: 99999999999999999999\ndata: o1\n\nretry: 9223372036854775807\ndata: o2\n\n",
+			[]ev{{Type: "message", Data: "x"}, {Type: "message", Data: "y"}, {Type: "message", Data: "z"}, {Type: "message", Data: "o1"}, {Type: "message", Data: "o2"}}},
 		{"empty stream", "", nil},
 	}
 	for _, tt := range tests {

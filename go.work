@@ -50,6 +50,7 @@ use (
 	./components/ginx/middlewares/recovery
 	./components/ginx/middlewares/requstid
 	./components/ginx/middlewares/secure
+	./components/ginx/middlewares/sse
 	./components/ginx/middlewares/static
 	./components/ginx/middlewares/timeout
 	./components/ginx/middlewares/tracing
