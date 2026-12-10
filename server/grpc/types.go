@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/tls"
 	"net"
-	"net/url"
 	"slices"
 
 	"google.golang.org/grpc"
@@ -48,13 +47,13 @@ type ServerOptions struct {
 	// tlsConf 指定 TLS 配置。
 	// tlsConf is the TLS configuration.
 	tlsConf *tls.Config
-	// endpoint is the resolved registry endpoint | endpoint 是解析出的注册端点.
-	endpoint *url.URL
-	// err holds a listener/endpoint error for later return | err 暂存监听或端点错误以便稍后返回.
-	err error
+
 	// disableReflection 指定是否禁用 gRPC 反射服务。
 	// disableReflection disables the gRPC reflection service.
 	disableReflection bool
+	// hideInternalErrors 指定是否启用生产环境内部错误脱敏拦截器（默认关闭）。
+	// hideInternalErrors enables redacting internal errors before sending them to clients.
+	hideInternalErrors bool
 	// metadataHeaders lists incoming metadata keys to extract; an empty list disables extraction.
 	// metadataHeaders 指定要提取的入站元数据键；空列表禁用提取。
 	metadataHeaders []string
@@ -87,7 +86,9 @@ func NewOptions(opts ...ServerOption) *ServerOptions {
 // Apply applies the options in place, in order; it neither resets defaults nor validates.
 func (o *ServerOptions) Apply(opts ...ServerOption) {
 	for _, opt := range opts {
-		opt.apply(o)
+		if opt != nil {
+			opt.apply(o)
+		}
 	}
 }
 
@@ -146,5 +147,17 @@ func WithGrpcOptions(grpcOpts ...grpc.ServerOption) ServerOption {
 func WithMetadataHeaders(headers ...string) ServerOption {
 	return ServerOptionFunc(func(options *ServerOptions) {
 		options.metadataHeaders = slices.Clone(headers)
+	})
+}
+
+// WithHideInternalErrors enables or disables production error redaction for
+// unary and streaming RPCs (default false). When enabled, the redaction
+// interceptor is mounted after baseContextInterceptor and before options.grpcOpts,
+// logging original redacted errors via slog.ErrorContext.
+// WithHideInternalErrors 开关生产环境内部错误脱敏（默认关闭）。启用时挂载在
+// baseContextInterceptor 之后、options.grpcOpts 之前，并默认通过 slog.ErrorContext 记录原始错误。
+func WithHideInternalErrors(hide bool) ServerOption {
+	return ServerOptionFunc(func(options *ServerOptions) {
+		options.hideInternalErrors = hide
 	})
 }

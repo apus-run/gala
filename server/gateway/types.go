@@ -5,7 +5,6 @@ import (
 	"crypto/tls"
 	"net"
 	"net/http"
-	"net/url"
 	"time"
 
 	"github.com/grpc-ecosystem/grpc-gateway/v2/runtime"
@@ -55,9 +54,6 @@ type ServerOptions struct {
 	// shutdownFunc runs when the server shuts down, for cleanup.
 	shutdownFunc func()
 
-	endpoint *url.URL
-	err      error
-
 	readTimeout    time.Duration
 	writeTimeout   time.Duration
 	idleTimeout    time.Duration
@@ -100,7 +96,9 @@ func NewOptions(opts ...ServerOption) *ServerOptions {
 // Apply applies the options in place, in order; it neither resets defaults nor validates.
 func (o *ServerOptions) Apply(opts ...ServerOption) {
 	for _, opt := range opts {
-		opt.apply(o)
+		if opt != nil {
+			opt.apply(o)
+		}
 	}
 }
 
@@ -205,6 +203,9 @@ func CombineAnnotators(annotators ...AnnotatorFunc) AnnotatorFunc {
 	return func(ctx context.Context, r *http.Request) metadata.MD {
 		mds := make([]metadata.MD, 0, len(annotators))
 		for _, annotator := range annotators {
+			if annotator == nil {
+				continue
+			}
 			mds = append(mds, annotator(ctx, r))
 		}
 		return metadata.Join(mds...)

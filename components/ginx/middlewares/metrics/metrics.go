@@ -143,13 +143,18 @@ func Metrics(r *gin.Engine, opts ...Option) gin.HandlerFunc {
 		respSize := max(c.Writer.Size(), 0)
 
 		// Use the route template rather than the raw path, otherwise every path
-		// would add a new time series; unmatched routes share one label.
-		// 用路由模板而不是原始路径，否则任意路径都会新增一组时间序列；未匹配的路由归到同一个标签
+		// would add a new time series; unmatched routes also collapse the method
+		// because Gin only sets FullPath when the request matched a registered
+		// (bounded) method tree.
+		// 用路由模板而不是原始路径，避免基数爆炸；未匹配路由同时折叠 method，
+		// 因为 Gin 仅在命中已注册方法树时才设置 FullPath，已注册路由的方法集合天然有界。
 		path := c.FullPath()
+		method := c.Request.Method
 		if path == "" {
 			path = "unmatched"
+			method = "_OTHER"
 		}
-		lvs := []string{strconv.Itoa(c.Writer.Status()), path, c.Request.Method}
+		lvs := []string{strconv.Itoa(c.Writer.Status()), path, method}
 		reqCount.WithLabelValues(lvs...).Inc()
 		reqDuration.WithLabelValues(lvs...).Observe(time.Since(start).Seconds())
 		reqSizeBytes.WithLabelValues(lvs...).Observe(calcRequestSize(c.Request))

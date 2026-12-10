@@ -178,6 +178,9 @@ func (s *Service) Ready() bool {
 		return false
 	}
 	for _, srv := range s.opts.servers {
+		if srv == nil {
+			continue
+		}
 		if !srv.Health() {
 			return false
 		}
@@ -206,6 +209,9 @@ func (s *Service) Endpoint() []string {
 	}
 	endpoints := make([]string, 0, len(s.opts.endpoints))
 	for _, e := range s.opts.endpoints {
+		if e == nil {
+			continue
+		}
 		endpoints = append(endpoints, e.String())
 	}
 	return endpoints
@@ -261,6 +267,9 @@ func (s *Service) Run() (runErr error) {
 			defer cancel()
 		}
 		for _, fn := range s.opts.afterStop {
+			if fn == nil {
+				continue
+			}
 			runErr = errors.Join(runErr, fn(afterStopCtx))
 		}
 	}()
@@ -295,6 +304,9 @@ func (s *Service) Run() (runErr error) {
 		return errors.Join(errs...)
 	}
 	for _, fn := range s.opts.beforeStart {
+		if fn == nil {
+			continue
+		}
 		if stopping() {
 			cleanupErr := s.stop(true)
 			return errors.Join(startupErr(s.ctx.Err()), cleanupErr, closeUnstartedServers(0))
@@ -360,6 +372,9 @@ func (s *Service) Run() (runErr error) {
 			break
 		}
 		startedServers++
+		if srv == nil {
+			continue
+		}
 		eg.Go(func() error {
 			<-ctx.Done()   // wait for stop signal | 等待停止信号
 			<-stopDone     // beforeStop and deregistration finish first | 先完成 beforeStop 与注销
@@ -457,6 +472,9 @@ func (s *Service) Run() (runErr error) {
 		close(regDone)
 	}
 	for _, fn := range s.opts.afterStart {
+		if fn == nil {
+			continue
+		}
 		if stopping() {
 			return shutdownStartedServers(nil)
 		}
@@ -610,6 +628,9 @@ func (s *Service) stop(skipDrain bool) error {
 		}
 		hookCtx, cancel := context.WithDeadline(detached, deadline)
 		for _, fn := range s.opts.beforeStop {
+			if fn == nil {
+				continue
+			}
 			if err := fn(hookCtx); err != nil {
 				errs = append(errs, err)
 			}
@@ -648,6 +669,9 @@ func (s *Service) stop(skipDrain bool) error {
 func (s *Service) registryService() (*registry.ServiceInstance, error) {
 	endpoints := make([]string, 0, len(s.opts.endpoints))
 	for _, e := range s.opts.endpoints {
+		if e == nil {
+			continue
+		}
 		endpoints = append(endpoints, e.String())
 	}
 	if len(endpoints) == 0 {

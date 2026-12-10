@@ -249,8 +249,8 @@ func TestTickStopBudgetIncludesFinalRun(t *testing.T) {
 		stopped := make(chan error, 1)
 		go func() { stopped <- task.Stop(budget) }()
 		<-entered
-		if err := task.Start(t.Context()); err != nil {
-			t.Error(err)
+		if err := task.Start(t.Context()); !errors.Is(err, ErrTickStopping) {
+			t.Errorf("Start during Stop = %v, want ErrTickStopping", err)
 		}
 		time.Sleep(2 * time.Second)
 		synctest.Wait()
@@ -270,4 +270,287 @@ func TestTickStopBudgetIncludesFinalRun(t *testing.T) {
 			t.Fatal(err)
 		}
 	})
+}
+
+func TestTickStopTimeoutTakeoverRunOnShutdown(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		started := make(chan struct{})
+		release := make(chan struct{})
+		flushErr := errors.New("final flush error")
+		var calls int
+		var shutdownCtxErr error
+
+		task := &Tick{
+			Every:         time.Hour,
+			Immediately:   true,
+			RunOnShutdown: true,
+			Run: func(ctx context.Context) error {
+				calls++
+				if calls == 1 {
+					close(started)
+					<-release
+					return nil
+				}
+				shutdownCtxErr = ctx.Err()
+				return flushErr
+			},
+		}
+
+		if err := task.Start(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		<-started
+
+		shortCtx, shortCancel := context.WithTimeout(t.Context(), time.Second)
+		defer shortCancel()
+		if err := task.Stop(shortCtx); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("first Stop = %v, want DeadlineExceeded", err)
+		}
+
+		// Calling Stop again with an already-expired context must not claim RunOnShutdown.
+		if err := task.Stop(shortCtx); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("expired retry Stop = %v, want DeadlineExceeded", err)
+		}
+
+		longDone := make(chan error, 1)
+		go func() { longDone <- task.Stop(t.Context()) }()
+		synctest.Wait()
+
+		close(release)
+		if err := <-longDone; !errors.Is(err, flushErr) {
+			t.Fatalf("takeover Stop = %v, want %v", err, flushErr)
+		}
+		if calls != 2 {
+			t.Fatalf("calls = %d, want 2 (1 regular + 1 RunOnShutdown)", calls)
+		}
+		if shutdownCtxErr != nil {
+			t.Fatalf("RunOnShutdown received expired ctx: %v", shutdownCtxErr)
+		}
+		// Subsequent Stop is idempotent.
+		if err := task.Stop(t.Context()); err != nil {
+			t.Fatalf("idempotent Stop = %v, want nil", err)
+		}
+		if calls != 2 {
+			t.Fatalf("calls after idempotent Stop = %d, want 2", calls)
+		}
+	})
+}
+
+func TestTickStartDuringStopReturnsErrTickStopping(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		started := make(chan struct{})
+		release := make(chan struct{})
+		var calls int
+
+		task := &Tick{
+			Every:       time.Second,
+			Immediately: true,
+			Run: func(ctx context.Context) error {
+				calls++
+				if calls == 1 {
+					close(started)
+					<-release
+				}
+				return nil
+			},
+		}
+
+		if err := task.Start(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		<-started
+
+		stopDone := make(chan error, 1)
+		go func() { stopDone <- task.Stop(t.Context()) }()
+		synctest.Wait()
+
+		if err := task.Start(t.Context()); !errors.Is(err, ErrTickStopping) {
+			t.Fatalf("Start while stopping = %v, want ErrTickStopping", err)
+		}
+
+		close(release)
+		if err := <-stopDone; err != nil {
+			t.Fatal(err)
+		}
+
+		// After Stop completes, Start succeeds and runs a new loop.
+		if err := task.Start(t.Context()); err != nil {
+			t.Fatalf("Start after Stop = %v, want nil", err)
+		}
+		synctest.Wait()
+		if calls != 2 {
+			t.Fatalf("calls after restart = %d, want 2", calls)
+		}
+		if err := task.Stop(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
+func TestTickCoverageEdgeBranches(t *testing.T) {
+	bad := &Tick{Every: 0, Run: func(context.Context) error { return nil }}
+	if err := bad.Start(context.Background()); err == nil {
+		t.Fatal("expected Start error for Every <= 0")
+	}
+
+	canceled, cancel := context.WithCancel(context.Background())
+	cancel()
+	tk := &Tick{Every: time.Second, Run: func(context.Context) error { return nil }}
+	if err := tk.Start(canceled); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Start(canceled) = %v, want context.Canceled", err)
+	}
+
+	if err := tk.Start(nil); err != nil {
+		t.Fatalf("Start(nil) = %v", err)
+	}
+	if err := tk.Start(context.Background()); err != nil {
+		t.Fatalf("idempotent Start() = %v", err)
+	}
+	if err := tk.Stop(nil); err != nil {
+		t.Fatalf("Stop(nil) = %v", err)
+	}
+
+	idle := &Tick{Every: time.Second, Run: func(context.Context) error { return nil }}
+	if err := idle.Stop(context.Background()); err != nil {
+		t.Fatalf("Stop before Start = %v, want nil", err)
+	}
+
+	// Restart after parent context canceled without calling Stop.
+	parent, cancelParent := context.WithCancel(context.Background())
+	reusable := &Tick{Every: time.Hour, Run: func(context.Context) error { return nil }}
+	if err := reusable.Start(parent); err != nil {
+		t.Fatalf("Start(parent) = %v", err)
+	}
+	cancelParent()
+	reusable.mu.Lock()
+	doneCh := reusable.active.done
+	reusable.mu.Unlock()
+	<-doneCh
+	if err := reusable.Start(context.Background()); err != nil {
+		t.Fatalf("restart after parent cancel = %v", err)
+	}
+	if err := reusable.Stop(context.Background()); err != nil {
+		t.Fatalf("Stop() = %v", err)
+	}
+
+	// !RunOnShutdown tick: Start returns ErrTickStopping during drain, then cleans up once done.
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	noShutdown := &Tick{
+		Every:         time.Hour,
+		Immediately:   true,
+		RunOnShutdown: false,
+		Run: func(context.Context) error {
+			select {
+			case <-entered:
+			default:
+				close(entered)
+			}
+			<-release
+			return nil
+		},
+	}
+	if err := noShutdown.Start(context.Background()); err != nil {
+		t.Fatalf("Start() = %v", err)
+	}
+	<-entered
+	shortCtx, cancelShort := context.WithTimeout(context.Background(), 5*time.Millisecond)
+	defer cancelShort()
+	if err := noShutdown.Stop(shortCtx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Stop(shortCtx) = %v, want DeadlineExceeded", err)
+	}
+	if err := noShutdown.Start(context.Background()); !errors.Is(err, ErrTickStopping) {
+		t.Fatalf("Start during active stop = %v, want ErrTickStopping", err)
+	}
+	close(release)
+	noShutdown.mu.Lock()
+	doneCh = noShutdown.active.done
+	noShutdown.mu.Unlock()
+	<-doneCh
+	if err := noShutdown.Start(context.Background()); err != nil {
+		t.Fatalf("Start after !RunOnShutdown done = %v, want nil", err)
+	}
+	if err := noShutdown.Stop(context.Background()); err != nil {
+		t.Fatalf("final Stop() = %v", err)
+	}
+
+	// RunOnShutdown tick whose Stop timed out before drain: once run.done closes,
+	// Start must succeed instead of staying permanently stuck in ErrTickStopping.
+	entered2 := make(chan struct{})
+	release2 := make(chan struct{})
+	withShutdown := &Tick{
+		Every:         time.Hour,
+		Immediately:   true,
+		RunOnShutdown: true,
+		Run: func(context.Context) error {
+			select {
+			case <-entered2:
+			default:
+				close(entered2)
+			}
+			<-release2
+			return nil
+		},
+	}
+	if err := withShutdown.Start(context.Background()); err != nil {
+		t.Fatalf("Start() = %v", err)
+	}
+	<-entered2
+	shortCtx2, cancelShort2 := context.WithTimeout(context.Background(), 5*time.Millisecond)
+	defer cancelShort2()
+	if err := withShutdown.Stop(shortCtx2); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Stop(shortCtx2) = %v, want DeadlineExceeded", err)
+	}
+	close(release2)
+	withShutdown.mu.Lock()
+	doneCh2 := withShutdown.active.done
+	withShutdown.mu.Unlock()
+	<-doneCh2
+	if err := withShutdown.Start(context.Background()); err != nil {
+		t.Fatalf("Start after drained RunOnShutdown stop timeout = %v, want nil", err)
+	}
+	if err := withShutdown.Stop(context.Background()); err != nil {
+		t.Fatalf("final Stop() = %v", err)
+	}
+
+	// Concurrent Stop waiting on an active finalizer wakes on finalDone and takes over
+	// when the first finalizer aborts before starting Run because its ctx expired.
+	var takeoverCalls int
+	skipTick := &Tick{
+		Every:         time.Second,
+		RunOnShutdown: true,
+		Run: func(context.Context) error {
+			takeoverCalls++
+			return nil
+		},
+	}
+	doneClosed := make(chan struct{})
+	close(doneClosed)
+	finalDone := make(chan struct{})
+	canceledRun := &tickRun{
+		done:         doneClosed,
+		stopped:      make(chan struct{}),
+		finalDone:    finalDone,
+		stopping:     true,
+		finalStarted: true,
+	}
+	skipTick.active = canceledRun
+	stopErrCh := make(chan error, 1)
+	go func() { stopErrCh <- skipTick.Stop(context.Background()) }()
+	for {
+		skipTick.mu.Lock()
+		waiters := canceledRun.stopWaiters
+		skipTick.mu.Unlock()
+		if waiters == 1 {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	skipTick.finishShutdown(canceled, canceledRun, finalDone)
+	if err := <-stopErrCh; err != nil {
+		t.Fatalf("concurrent takeover Stop() = %v", err)
+	}
+	if takeoverCalls != 1 {
+		t.Fatalf("takeoverCalls = %d, want 1", takeoverCalls)
+	}
 }

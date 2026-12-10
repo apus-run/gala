@@ -2,6 +2,7 @@ package shutdown
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -38,4 +39,24 @@ func TestShutdownWithContext_SuccessfulShutdown(t *testing.T) {
 	err := ShutdownWithContext(ctx, mockShutdownFunc, nil)
 
 	require.NoError(t, err, "Expected successful shutdown without error")
+}
+
+func TestShutdownWithContext_AlreadyCanceledReturnsErrorAndForcesClose(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	gracefulErr := errors.New("graceful failed")
+	forceErr := errors.New("force failed")
+	forced := false
+
+	err := ShutdownWithContext(ctx,
+		func(context.Context) error { return gracefulErr },
+		func() error {
+			forced = true
+			return forceErr
+		},
+	)
+	require.True(t, forced, "expected forceCloseFunc to run when ctx is already canceled")
+	require.ErrorIs(t, err, context.Canceled)
+	require.ErrorIs(t, err, forceErr)
 }

@@ -101,6 +101,14 @@ func sameEndpoints(a, b []string) bool {
 	if len(a) != len(b) {
 		return false
 	}
+	switch len(a) {
+	case 0:
+		return true
+	case 1:
+		return a[0] == b[0]
+	case 2:
+		return (a[0] == b[0] && a[1] == b[1]) || (a[0] == b[1] && a[1] == b[0])
+	}
 	return slices.Equal(
 		slices.Sorted(slices.Values(a)),
 		slices.Sorted(slices.Values(b)),

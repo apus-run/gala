@@ -3,6 +3,7 @@ package grpc
 import (
 	"context"
 	"maps"
+	"strings"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/metadata"
@@ -33,7 +34,7 @@ func callContext(ctx context.Context) (context.Context, bool) {
 	}
 	native, _ := metadata.FromOutgoingContext(ctx)
 	for key := range native {
-		delete(outgoing, key)
+		delete(outgoing, strings.ToLower(key))
 	}
 	if len(outgoing) == 0 {
 		return ctx, false

@@ -30,21 +30,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
-	"net"
 	"net/http"
 	"net/url"
 	"strings"
-	"sync"
-	"sync/atomic"
 
 	"github.com/grpc-ecosystem/grpc-gateway/v2/runtime"
 	"google.golang.org/grpc/metadata"
 
 	"github.com/apus-run/gala/server"
-	"github.com/apus-run/gala/server/internal/endpoint"
-	"github.com/apus-run/gala/server/internal/host"
-	"github.com/apus-run/gala/server/internal/shutdown"
+	"github.com/apus-run/gala/server/internal/transport"
 )
 
 var _ server.Server = (*Server)(nil)
@@ -58,16 +52,7 @@ type Server struct {
 
 	// opts holds the server options | opts 保存服务选项.
 	opts *ServerOptions
-
-	// mu protects the listener and endpoint | mu 保护监听器和端点.
-	// serving is true when the server is actively serving | serving 为 true 时表示服务正在运行.
-	// ready is closed when the server is ready to serve | ready 在服务准备就绪时关闭.
-	// readyOnce ensures ready is closed only once | readyOnce 确保 ready 只关闭一次.
-	mu        sync.Mutex
-	stopped   bool
-	serving   atomic.Bool
-	ready     chan struct{}
-	readyOnce sync.Once
+	base transport.Base
 }
 
 // NewServer builds the gateway: it wires the mux, registers the service handlers,
@@ -77,8 +62,8 @@ func NewServer(ctx context.Context, opts ...ServerOption) (*Server, error) {
 	options := NewOptions(opts...)
 
 	srv := &Server{
-		ready: make(chan struct{}),
-		opts:  options,
+		opts: options,
+		base: transport.NewBase(options.lis),
 	}
 
 	serveMuxOpts := []runtime.ServeMuxOption{
@@ -91,7 +76,10 @@ func NewServer(ctx context.Context, opts ...ServerOption) (*Server, error) {
 
 	// Only explicit annotators or the per-call selection may forward application metadata.
 	// 应用元数据只能通过显式配置的注入器或本次调用选择的键透传。
-	annotate := CombineAnnotators(options.annotators...)
+	var annotate func(context.Context, *http.Request) metadata.MD
+	if len(options.annotators) > 0 {
+		annotate = CombineAnnotators(options.annotators...)
+	}
 	serveMuxOpts = append(serveMuxOpts,
 		runtime.WithIncomingHeaderMatcher(func(key string) (string, bool) {
 			if strings.HasPrefix(strings.ToLower(key), "grpc-metadata-") {
@@ -100,13 +88,24 @@ func NewServer(ctx context.Context, opts ...ServerOption) (*Server, error) {
 			return runtime.DefaultHeaderMatcher(key)
 		}),
 		runtime.WithMetadata(func(ctx context.Context, r *http.Request) metadata.MD {
-			md := annotate(ctx, r)
-			for key, vs := range server.OutgoingMetadataFromContext(ctx) {
-				md.Set(key, vs...)
+			var md metadata.MD
+			if annotate != nil {
+				md = annotate(ctx, r)
+			}
+			if outgoing := server.OutgoingMetadataFromContext(ctx); len(outgoing) > 0 {
+				if md == nil {
+					md = make(metadata.MD, len(outgoing))
+				}
+				for key, vs := range outgoing {
+					md.Set(key, vs...)
+				}
+			}
+			if len(md) == 0 {
+				return nil
 			}
 			// grpc-gateway always forwards the HTTP Authorization values itself.
 			// grpc-gateway 已负责原样转发 HTTP Authorization，避免重复追加相同凭据。
-			if len(r.Header.Values("Authorization")) > 0 {
+			if len(r.Header["Authorization"]) > 0 {
 				for key := range md {
 					if strings.EqualFold(key, "authorization") {
 						delete(md, key)
@@ -142,157 +141,37 @@ func NewServer(ctx context.Context, opts ...ServerOption) (*Server, error) {
 		IdleTimeout:    options.idleTimeout,
 		MaxHeaderBytes: options.maxHeaderBytes,
 	}
+	if options.shutdownFunc != nil {
+		srv.Server.RegisterOnShutdown(options.shutdownFunc)
+	}
 
 	return srv, nil
 }
 
 // Start start the HTTP server | Start 启动 HTTP 服务.
 func (g *Server) Start(ctx context.Context) error {
-	if err := g.listenAndEndpoint(); err != nil {
-		if errors.Is(err, http.ErrServerClosed) {
-			return nil
-		}
-		return err
-	}
-
-	if g.opts.shutdownFunc != nil {
-		g.Server.RegisterOnShutdown(g.opts.shutdownFunc)
-	}
-
-	g.BaseContext = func(net.Listener) context.Context {
-		// Serve calls BaseContext after TLS setup and listener registration.
-		// Serve 在 TLS 初始化和监听器注册成功后调用 BaseContext。
-		g.serving.Store(true)
-		g.readyOnce.Do(func() { close(g.ready) })
-		return server.RequestBaseContext(ctx)
-	}
-
-	g.mu.Lock()
-	if g.stopped || g.opts.lis == nil {
-		g.mu.Unlock()
-		return nil
-	}
-	lis := g.opts.lis
-	g.mu.Unlock()
-
-	defer g.serving.Store(false)
-
-	var err error
-	if g.opts.tlsConf != nil {
-		slog.Info("[HTTPS] server listen on", slog.String("address", g.opts.addr))
-		err = g.ServeTLS(lis, "", "")
-	} else {
-		slog.Info("[HTTP] server listen on", slog.String("address", g.opts.addr))
-		err = g.Serve(lis)
-	}
-	if !errors.Is(err, http.ErrServerClosed) {
-		// ServeTLS can fail before Serve takes ownership of the listener.
-		// ServeTLS 可能在 Serve 接管监听器之前失败。
-		if err != nil && g.opts.tlsConf != nil && !g.serving.Load() {
-			_ = lis.Close()
-		}
-		return err
-	}
-	return nil
+	return g.base.ServeHTTP(ctx, g.Server, g.opts.network, g.opts.addr, g.opts.tlsConf)
 }
 
 // Stop stop the HTTP server | Stop 停止 HTTP 服务.
 func (g *Server) Stop(ctx context.Context) error {
-	err := shutdown.ShutdownWithContext(ctx,
-		func(ctx context.Context) error { return g.Server.Shutdown(ctx) },
-		func() error { return g.Server.Close() },
-	)
-	if closeErr := g.closeUnservedListener(); err == nil {
-		err = closeErr
-	}
-	return err
+	return g.base.StopHTTP(ctx, g.Server)
 }
 
 // Close releases the gateway server and any pre-bound listener that never entered Serve.
 // Close 释放网关服务以及尚未进入 Serve 的预绑定监听器.
 func (g *Server) Close() error {
-	err := g.Server.Close()
-	if closeErr := g.closeUnservedListener(); err == nil {
-		err = closeErr
-	}
-	return err
+	return g.base.CloseHTTP(g.Server)
 }
 
-func (g *Server) closeUnservedListener() error {
-	g.mu.Lock()
-	g.stopped = true
-	lis := g.opts.lis
-	if !g.serving.Load() {
-		g.opts.lis = nil
-	}
-	g.mu.Unlock()
-	if !g.serving.Load() && lis != nil {
-		if err := lis.Close(); !errors.Is(err, net.ErrClosed) {
-			return err
-		}
-	}
-	return nil
-}
-
-// Endpoint return a real address to registry endpoint.
-// examples:
-//
-//	https://127.0.0.1:8000
-//	Legacy: http://127.0.0.1:8000?isSecure=false
-//
-// Endpoint 返回用于注册的真实地址。
-// 示例：
-//
-//	https://127.0.0.1:8000
-//	旧格式: http://127.0.0.1:8000?isSecure=false
+// Endpoint return a real address to registry endpoint | Endpoint 返回用于注册的真实地址.
 func (s *Server) Endpoint() (*url.URL, error) {
-	s.mu.Lock()
-	ep := s.opts.endpoint
-	s.mu.Unlock()
-	if ep != nil {
-		return ep, nil
-	}
-	if err := s.listenAndEndpoint(); err != nil {
-		return nil, err
-	}
-	s.mu.Lock()
-	ep = s.opts.endpoint
-	s.mu.Unlock()
-	return ep, nil
+	return s.base.Endpoint(s.opts.network, s.opts.addr, "http", s.opts.tlsConf != nil, http.ErrServerClosed)
 }
 
 // Ready returns a channel closed once the listener is bound and serving begins.
 // Ready 返回在监听器就绪并开始服务时关闭的通道.
-func (s *Server) Ready() <-chan struct{} {
-	return s.ready
-}
+func (s *Server) Ready() <-chan struct{} { return s.base.Ready() }
 
 // Health reports whether the server is actively serving | Health 报告服务是否处于运行中.
-func (s *Server) Health() bool {
-	return s.serving.Load()
-}
-
-func (g *Server) listenAndEndpoint() error {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	if g.stopped {
-		return http.ErrServerClosed
-	}
-	if g.opts.lis == nil {
-		lis, err := net.Listen(g.opts.network, g.opts.addr)
-		if err != nil {
-			g.opts.err = err
-			return err
-		}
-		g.opts.lis = lis
-	}
-	if g.opts.endpoint == nil {
-		addr, err := host.Extract(g.opts.addr, g.opts.lis)
-		if err != nil {
-			g.opts.err = err
-			return err
-		}
-		g.opts.endpoint = endpoint.NewEndpoint(endpoint.Scheme("http", g.opts.tlsConf != nil), addr)
-	}
-	return g.opts.err
-}
+func (s *Server) Health() bool { return s.base.Health() }

@@ -2,6 +2,7 @@ package gala
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"math"
@@ -12,6 +13,11 @@ import (
 )
 
 var _ Task = (*Tick)(nil)
+
+// ErrTickStopping is returned by [Tick.Start] when a previous run is still
+// draining in [Tick.Stop].
+// ErrTickStopping 在前一次运行仍处于 [Tick.Stop] 排空阶段时由 [Tick.Start] 返回。
+var ErrTickStopping = errors.New("gala: tick is stopping")
 
 // Tick is an in-process periodic [Task] that runs [Tick.Run] at a fixed delay
 // after each previous execution finishes, so runs never overlap. Pass *Tick
@@ -87,15 +93,28 @@ type Tick struct {
 }
 
 type tickRun struct {
-	cancel  context.CancelFunc
-	done    chan struct{} // periodic loop has exited
-	stopped chan struct{} // set by the first Stop, closed after the final callback
-	err     error
+	cancel       context.CancelFunc
+	done         chan struct{} // periodic loop has exited
+	stopped      chan struct{} // closed once shutdown finalization finishes
+	finalDone    chan struct{} // closed if a finalizer aborts before starting Run
+	stopping     bool          // set by the first Stop
+	finalStarted bool          // true once RunOnShutdown (or final cleanup) has been claimed
+	stopWaiters  int           // active Stop calls currently draining this run
+	err          error
+}
+
+func (r *tickRun) completeWithoutFinal() {
+	if !r.finalStarted {
+		r.finalStarted = true
+		close(r.stopped)
+	}
 }
 
 // Start validates the tick configuration and launches its background loop.
-// Start returns immediately without waiting for the first run.
-// Start 校验配置并启动后台周期循环，立即返回而不等待首次执行。
+// Start returns immediately without waiting for the first run, and returns
+// [ErrTickStopping] if a previous run is still draining in [Tick.Stop].
+// Start 校验配置并启动后台周期循环，立即返回而不等待首次执行；若前一次运行仍在
+// [Tick.Stop] 排空阶段，返回 [ErrTickStopping]。
 func (t *Tick) Start(ctx context.Context) error {
 	if err := t.validate(); err != nil {
 		return err
@@ -110,19 +129,28 @@ func (t *Tick) Start(ctx context.Context) error {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if run := t.active; run != nil {
-		if run.stopped != nil {
-			return nil
-		}
 		select {
 		case <-run.done:
-			// Previous run already exited (e.g. parent context canceled).
+			if run.stopping {
+				if run.finalStarted || run.stopWaiters > 0 {
+					return ErrTickStopping
+				}
+				run.completeWithoutFinal()
+			}
 		default:
+			if run.stopping {
+				return ErrTickStopping
+			}
 			return nil
 		}
 	}
 
 	runCtx, cancel := context.WithCancel(ctx)
-	t.active = &tickRun{cancel: cancel, done: make(chan struct{})}
+	t.active = &tickRun{
+		cancel:  cancel,
+		done:    make(chan struct{}),
+		stopped: make(chan struct{}),
+	}
 	go t.loop(runCtx, t.active.done)
 	return nil
 }
@@ -131,9 +159,11 @@ func (t *Tick) Start(ctx context.Context) error {
 // ctx, and executes one final run when [Tick.RunOnShutdown] is true. Stop is
 // idempotent and safe to call even if Start was never called; if an earlier
 // Stop timed out while cleanup was still running, a subsequent Stop continues
-// waiting for the same in-flight run to exit.
+// waiting for the same in-flight run to exit and executes RunOnShutdown with
+// its own active ctx if it has not started yet.
 // Stop 取消周期循环，在 ctx 预算内等待在途执行结束；若开启 [Tick.RunOnShutdown]
-// 则用 ctx 执行最后一次刷盘。Stop 幂等；若前一次 Stop 超时，后续 Stop 仍会等待在途执行退出。
+// 则用未过期的 Stop ctx 执行最后一次刷盘。Stop 幂等；若前一次 Stop 超时，后续 Stop
+// 仍会等待在途执行退出并在尚未执行最终刷盘时用自身未过期的 ctx 接管执行。
 func (t *Tick) Stop(ctx context.Context) error {
 	if ctx == nil {
 		ctx = context.Background()
@@ -145,27 +175,71 @@ func (t *Tick) Stop(ctx context.Context) error {
 		t.mu.Unlock()
 		return nil
 	}
-	if run.stopped == nil {
-		run.stopped = make(chan struct{})
+	if !run.stopping {
+		run.stopping = true
 		run.cancel()
-		go t.finish(ctx, run)
 	}
+	run.stopWaiters++
 	t.mu.Unlock()
+	defer func() {
+		t.mu.Lock()
+		run.stopWaiters--
+		t.mu.Unlock()
+	}()
+
 	select {
-	case <-run.stopped:
-		return run.err
+	case <-run.done:
 	case <-ctx.Done():
 		return ctx.Err()
 	}
+
+	for {
+		t.mu.Lock()
+		if err := ctx.Err(); err != nil {
+			t.mu.Unlock()
+			return err
+		}
+		if !run.finalStarted {
+			if t.RunOnShutdown {
+				run.finalStarted = true
+				finalDone := make(chan struct{})
+				run.finalDone = finalDone
+				go t.finishShutdown(ctx, run, finalDone)
+			} else {
+				run.completeWithoutFinal()
+				if t.active == run {
+					t.active = nil
+				}
+			}
+		}
+		finalDone := run.finalDone
+		t.mu.Unlock()
+
+		select {
+		case <-run.stopped:
+			return run.err
+		case <-finalDone:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
 }
 
-func (t *Tick) finish(ctx context.Context, run *tickRun) {
-	<-run.done
-	if t.RunOnShutdown && ctx.Err() == nil {
-		run.err = t.exec(ctx)
+func (t *Tick) finishShutdown(ctx context.Context, run *tickRun, finalDone chan struct{}) {
+	if ctx.Err() != nil {
+		t.mu.Lock()
+		run.finalStarted = false
+		run.finalDone = nil
+		close(finalDone)
+		t.mu.Unlock()
+		return
 	}
+	err := t.exec(ctx)
 	t.mu.Lock()
-	t.active = nil
+	run.err = err
+	if t.active == run {
+		t.active = nil
+	}
 	close(run.stopped)
 	t.mu.Unlock()
 }

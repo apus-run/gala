@@ -26,7 +26,6 @@ import (
 	"log/slog"
 	"net"
 	"net/url"
-	"sync"
 	"sync/atomic"
 	"syscall"
 
@@ -36,9 +35,7 @@ import (
 	"google.golang.org/grpc/reflection"
 
 	"github.com/apus-run/gala/server"
-	"github.com/apus-run/gala/server/internal/endpoint"
-	"github.com/apus-run/gala/server/internal/host"
-	"github.com/apus-run/gala/server/internal/shutdown"
+	"github.com/apus-run/gala/server/internal/transport"
 )
 
 var _ server.Server = (*Server)(nil)
@@ -51,18 +48,10 @@ type Server struct {
 	*grpc.Server
 
 	// opts holds the server options | opts 保存服务选项.
-	opts    *ServerOptions
-	baseCtx context.Context // effective request base | 请求实际使用的基础上下文
-
-	// mu protects the listener and endpoint | mu 保护监听器和端点.
-	// serving is true when the server is actively serving | serving 为 true 时表示服务正在运行.
-	// ready is closed when the server is ready to serve | ready 在服务准备就绪时关闭.
-	// readyOnce ensures ready is closed only once | readyOnce 确保 ready 只关闭一次.
-	mu        sync.Mutex
-	stopped   bool
-	serving   atomic.Bool
-	ready     chan struct{}
-	readyOnce sync.Once
+	opts       *ServerOptions
+	headerKeys []server.HeaderKey
+	base       transport.Base
+	baseCtx    atomic.Pointer[context.Context] // effective request base | 请求实际使用的基础上下文
 }
 
 // NewServer builds the gRPC server from options, registering reflection unless disabled.
@@ -71,14 +60,39 @@ func NewServer(opts ...ServerOption) *Server {
 	options := NewOptions(opts...)
 
 	srv := &Server{
-		ready:   make(chan struct{}),
-		opts:    options,
-		baseCtx: options.baseCtx,
+		opts:       options,
+		headerKeys: server.CompileHeaderKeys(options.metadataHeaders, nil),
+		base:       transport.NewBase(options.lis),
 	}
+	srv.setBaseContext(options.baseCtx)
 
-	grpcOpts := []grpc.ServerOption{
-		grpc.ChainUnaryInterceptor(srv.baseContextUnaryInterceptor),
-		grpc.ChainStreamInterceptor(srv.baseContextStreamInterceptor),
+	var grpcOpts []grpc.ServerOption
+	if options.hideInternalErrors {
+		defaultLog := WithHideErrorCallback(func(ctx context.Context, fullMethod string, origErr error) {
+			slog.ErrorContext(ctx, "[gRPC] internal error hidden", "method", fullMethod, "error", origErr)
+		})
+		hideUnary := HideErrorsUnaryInterceptor(defaultLog)
+		hideStream := HideErrorsStreamInterceptor(defaultLog)
+		// Mount as the outermost singular interceptors so user-supplied Chain*Interceptors
+		// run inside redaction and a user-supplied singular UnaryInterceptor/StreamInterceptor
+		// fails fast rather than silently bypassing error redaction.
+		grpcOpts = []grpc.ServerOption{
+			grpc.UnaryInterceptor(func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
+				return srv.baseContextUnaryInterceptor(ctx, req, info, func(ctx context.Context, req any) (any, error) {
+					return hideUnary(ctx, req, info, handler)
+				})
+			}),
+			grpc.StreamInterceptor(func(s any, ss grpc.ServerStream, info *grpc.StreamServerInfo, handler grpc.StreamHandler) error {
+				return srv.baseContextStreamInterceptor(s, ss, info, func(s any, ss grpc.ServerStream) error {
+					return hideStream(s, ss, info, handler)
+				})
+			}),
+		}
+	} else {
+		grpcOpts = []grpc.ServerOption{
+			grpc.ChainUnaryInterceptor(srv.baseContextUnaryInterceptor),
+			grpc.ChainStreamInterceptor(srv.baseContextStreamInterceptor),
+		}
 	}
 
 	if options.tlsConf != nil {
@@ -102,7 +116,7 @@ func NewServer(opts ...ServerOption) *Server {
 
 // Start listens and serves gRPC | Start 监听并启动 gRPC 服务.
 func (s *Server) Start(ctx context.Context) error {
-	if err := s.listenAndEndpoint(); err != nil {
+	if err := s.base.ListenAndEndpoint(s.opts.network, s.opts.addr, "grpc", s.opts.tlsConf != nil, grpc.ErrServerStopped); err != nil {
 		if errors.Is(err, grpc.ErrServerStopped) {
 			return nil
 		}
@@ -114,22 +128,17 @@ func (s *Server) Start(ctx context.Context) error {
 		base, release = attachBaseContext(base, s.opts.baseCtx)
 		defer release()
 	}
-	s.mu.Lock()
-	if s.stopped || s.opts.lis == nil {
-		s.mu.Unlock()
+	lis, ok := s.base.AcquireListener()
+	if !ok {
 		return nil
 	}
-	s.baseCtx = base
-	lis := s.opts.lis
-	s.mu.Unlock()
+	s.setBaseContext(base)
 
-	defer s.serving.Store(false)
+	defer s.base.MarkStopped()
 
 	slog.Info("[gRPC] server listen on", "address", s.opts.addr)
 
-	var ready net.Listener = &readyListener{Listener: lis, server: s}
-	// Keep socket options available to gRPC channelz for listeners that expose a raw connection.
-	// 保留监听器的原始连接接口，供 gRPC channelz 读取套接字选项。
+	var ready net.Listener = &readyListener{Listener: lis, base: &s.base}
 	if raw, ok := lis.(syscall.Conn); ok {
 		ready = struct {
 			net.Listener
@@ -142,124 +151,59 @@ func (s *Server) Start(ctx context.Context) error {
 	return nil
 }
 
-// readyListener signals on the first Accept, after grpc.Server owns the listener.
-// readyListener 在首次 Accept 时发出就绪信号，此时 grpc.Server 已接管监听器。
 type readyListener struct {
 	net.Listener
-	server *Server
+	base *transport.Base
 }
 
 func (l *readyListener) Accept() (net.Conn, error) {
-	l.server.readyOnce.Do(func() {
-		l.server.serving.Store(true)
-		close(l.server.ready)
-	})
+	l.base.MarkServing()
 	return l.Listener.Accept()
 }
 
 // Stop stops the gRPC server: graceful first, forced close as the fallback | Stop 停止 gRPC 服务：先优雅停止，超时则强制关闭.
 func (s *Server) Stop(ctx context.Context) error {
-	err := shutdown.ShutdownWithContext(ctx, func(_ context.Context) error {
+	return s.base.StopWith(ctx, func(_ context.Context) error {
 		s.Server.GracefulStop()
 		return nil
 	}, func() error {
 		s.Server.Stop()
 		return nil
 	})
-	if closeErr := s.closeUnservedListener(); err == nil {
-		err = closeErr
-	}
-	return err
 }
 
 // Close stops the gRPC server and releases any pre-bound listener that never entered Serve.
 // Close 停止 gRPC 服务并释放尚未进入 Serve 的预绑定监听器.
 func (s *Server) Close() error {
 	s.Server.Stop()
-	return s.closeUnservedListener()
-}
-
-func (s *Server) closeUnservedListener() error {
-	s.mu.Lock()
-	s.stopped = true
-	lis := s.opts.lis
-	if !s.serving.Load() {
-		s.opts.lis = nil
-	}
-	s.mu.Unlock()
-	if !s.serving.Load() && lis != nil {
-		if err := lis.Close(); !errors.Is(err, net.ErrClosed) {
-			return err
-		}
-	}
-	return nil
+	return s.base.CloseUnservedListener()
 }
 
 // Ready returns a channel closed when Start prepares the listener and begins serving.
 // Ready 返回在 Start 准备好监听器并开始服务时关闭的通道。
-func (s *Server) Ready() <-chan struct{} { return s.ready }
+func (s *Server) Ready() <-chan struct{} { return s.base.Ready() }
 
 // Health reports whether the server is actively serving | Health 报告服务是否处于运行中.
-func (s *Server) Health() bool { return s.serving.Load() }
+func (s *Server) Health() bool { return s.base.Health() }
 
-// Endpoint return a real address to registry endpoint.
-// examples:
-//
-//	grpc://127.0.0.1:9000?isSecure=false
-//
-// Endpoint 返回用于注册的真实地址。示例：
-//
-//	grpc://127.0.0.1:9000?isSecure=false
+// Endpoint return a real address to registry endpoint | Endpoint 返回用于注册的真实地址.
 func (s *Server) Endpoint() (*url.URL, error) {
-	s.mu.Lock()
-	ep := s.opts.endpoint
-	s.mu.Unlock()
-	if ep != nil {
-		return ep, nil
-	}
-	if err := s.listenAndEndpoint(); err != nil {
-		return nil, err
-	}
-	s.mu.Lock()
-	ep = s.opts.endpoint
-	s.mu.Unlock()
-	return ep, nil
+	return s.base.Endpoint(s.opts.network, s.opts.addr, "grpc", s.opts.tlsConf != nil, grpc.ErrServerStopped)
 }
 
-// listenAndEndpoint initializes the listener and advertised endpoint under the mutex.
-// listenAndEndpoint 在互斥锁保护下初始化监听器和对外公布的端点。
-func (s *Server) listenAndEndpoint() error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.stopped {
-		return grpc.ErrServerStopped
+func (s *Server) setBaseContext(ctx context.Context) {
+	if ctx == nil {
+		s.baseCtx.Store(nil)
+		return
 	}
-	if s.opts.lis == nil {
-		lis, err := net.Listen(s.opts.network, s.opts.addr)
-		if err != nil {
-			s.opts.err = err
-			return err
-		}
-		s.opts.lis = lis
-	}
-	if s.opts.endpoint == nil {
-		addr, err := host.Extract(s.opts.addr, s.opts.lis)
-		if err != nil {
-			s.opts.err = err
-			return err
-		}
-		s.opts.endpoint = endpoint.NewEndpoint(endpoint.Scheme("grpc", s.opts.tlsConf != nil), addr)
-	}
-	return s.opts.err
+	s.baseCtx.Store(&ctx)
 }
 
-// baseContext returns the server's base context under the mutex.
-// baseContext 在互斥锁保护下返回服务器的基础上下文。
 func (s *Server) baseContext() context.Context {
-	s.mu.Lock()
-	ctx := s.baseCtx
-	s.mu.Unlock()
-	return ctx
+	if p := s.baseCtx.Load(); p != nil {
+		return *p
+	}
+	return nil
 }
 
 // baseContextUnaryInterceptor propagates values and cancellation from the
@@ -299,14 +243,14 @@ func (s *Server) baseContextStreamInterceptor(srv any, ss grpc.ServerStream, _ *
 // attachRequestMetadata 将已配置的入站元数据合并到 RequestMetadata，
 // 键名统一为小写，保留每个键的完整值序列。
 func (s *Server) attachRequestMetadata(ctx context.Context) context.Context {
-	if len(s.opts.metadataHeaders) == 0 {
+	if len(s.headerKeys) == 0 {
 		return ctx
 	}
 	inMD, ok := metadata.FromIncomingContext(ctx)
 	if !ok {
 		return ctx
 	}
-	ctx, _ = server.ExtractRequestHeaders(ctx, s.opts.metadataHeaders, inMD.Get)
+	ctx, _ = server.ExtractHeaderMap(ctx, s.headerKeys, inMD)
 	return ctx
 }
 
@@ -322,10 +266,15 @@ type wrappedServerStream struct {
 func (w *wrappedServerStream) Context() context.Context { return w.ctx }
 
 // mergedContext uses the RPC context for cancellation and falls back to base values.
-// mergedContext 使用 RPC 上下文的取消语义，并在取值缺失时回退到基础上下文。
+// When cancel is set, Err() synchronously flushes base cancellation into the
+// derived context so reading Err() between base and RPC cancellations latches
+// base's cause without waiting for the asynchronous AfterFunc goroutine.
+// mergedContext 使用 RPC 上下文的取消语义，并在取值缺失时回退到基础上下文；
+// 若设置了 cancel，Err() 会同步将 base 取消原因写入派生上下文，避免等待异步 AfterFunc。
 type mergedContext struct {
 	context.Context
 	fallback context.Context
+	cancel   context.CancelCauseFunc
 }
 
 // Value checks the RPC context first, then the fallback context.
@@ -337,21 +286,41 @@ func (m mergedContext) Value(key any) any {
 	return m.fallback.Value(key)
 }
 
+// Err synchronously propagates fallback cancellation into the derived context
+// before returning the derived context's error.
+// Err 在返回派生上下文错误前同步刷新 fallback 的取消状态与原因。
+func (m mergedContext) Err() error {
+	if m.cancel != nil && m.fallback.Err() != nil {
+		m.cancel(context.Cause(m.fallback))
+	}
+	return m.Context.Err()
+}
+
 // attachBaseContext adds base values and cancellation to the RPC context while
-// preserving the RPC deadline. The returned cleanup function releases cancellation hooks.
-// attachBaseContext 向 RPC 上下文补充基础上下文的值和取消信号，同时保留 RPC 截止时间；
-// 返回的清理函数用于释放取消回调。
+// preserving the RPC deadline and latching whichever cancellation cause reaches
+// the merged context first. Cancellation on rpcCtx propagates synchronously,
+// whereas cancellation on base propagates asynchronously via context.AfterFunc
+// (and is also flushed synchronously on Err). If base and rpcCtx are canceled
+// back-to-back without waiting for propagation or calling Err, rpcCtx's cause
+// may reach the merged context first. The returned cleanup function releases
+// cancellation hooks.
+// attachBaseContext 向 RPC 上下文补充基础上下文的值和取消信号，保留 RPC 截止时间，
+// 并锁定最先传播到合并上下文的取消原因：rpcCtx 取消同步传播，base 取消经
+// context.AfterFunc 异步传播（同时在 Err 中同步刷新）；若未等待传播或调用 Err 就
+// 紧接着取消 rpcCtx，合并上下文可能记录到 rpcCtx 的原因。返回的清理函数用于释放取消回调。
 func attachBaseContext(rpcCtx, base context.Context) (context.Context, func()) {
 	if base.Done() == nil {
 		return mergedContext{Context: rpcCtx, fallback: base}, func() {}
 	}
-	derived, cancel := context.WithCancel(rpcCtx)
-	stopAfter := context.AfterFunc(base, cancel)
+	derived, cancel := context.WithCancelCause(rpcCtx)
+	stopAfter := context.AfterFunc(base, func() {
+		cancel(context.Cause(base))
+	})
 	if base.Err() != nil {
-		cancel()
+		cancel(context.Cause(base))
 	}
-	return mergedContext{Context: derived, fallback: base}, func() {
+	return mergedContext{Context: derived, fallback: base, cancel: cancel}, func() {
 		stopAfter()
-		cancel()
+		cancel(nil)
 	}
 }

@@ -172,3 +172,161 @@ func TestOutgoingTransports(t *testing.T) {
 		})
 	}
 }
+
+func TestRequestBaseContext(t *testing.T) {
+	type ctxKey struct{}
+	lifecycle := context.WithValue(context.Background(), ctxKey{}, "lifecycle")
+	if got := server.RequestBaseContext(lifecycle); got != lifecycle {
+		t.Fatalf("RequestBaseContext(lifecycle) = %v, want lifecycle", got)
+	}
+
+	base := context.WithValue(context.Background(), ctxKey{}, "base")
+	wrapped := server.WithRequestBaseContext(lifecycle, base)
+	if got := server.RequestBaseContext(wrapped); got != base {
+		t.Fatalf("RequestBaseContext(wrapped) = %v, want base", got)
+	}
+}
+
+func TestCompileHeaderKeys(t *testing.T) {
+	keys := server.CompileHeaderKeys([]string{"", "X-App-Trace-Id"}, func(s string) string { return "CANON:" + s })
+	if len(keys) != 1 || keys[0].Lookup != "CANON:X-App-Trace-Id" || keys[0].Lower != "x-app-trace-id" {
+		t.Fatalf("CompileHeaderKeys(custom) = %+v", keys)
+	}
+	lowerKeys := server.CompileHeaderKeys([]string{"", "X-App-User-Id"}, nil)
+	if len(lowerKeys) != 1 || lowerKeys[0].Lookup != "x-app-user-id" || lowerKeys[0].Lower != "x-app-user-id" {
+		t.Fatalf("CompileHeaderKeys(nil) = %+v", lowerKeys)
+	}
+}
+
+func TestExtractHeaderMap(t *testing.T) {
+	base := context.Background()
+
+	t.Run("empty keys or src returns original ctx", func(t *testing.T) {
+		if ctx, ok := server.ExtractHeaderMap(base, nil, map[string][]string{"A": {"1"}}); ok || ctx != base {
+			t.Fatalf("empty keys: got (%v, %v), want (base, false)", ctx, ok)
+		}
+		if ctx, ok := server.ExtractHeaderMap(base, []server.HeaderKey{{Lookup: "A", Lower: "a"}}, nil); ok || ctx != base {
+			t.Fatalf("empty src: got (%v, %v), want (base, false)", ctx, ok)
+		}
+	})
+
+	t.Run("no match and empty lookup returns original ctx", func(t *testing.T) {
+		keys := []server.HeaderKey{{Lookup: ""}, {Lookup: "X-Missing", Lower: "x-missing"}}
+		if ctx, ok := server.ExtractHeaderMap(base, keys, map[string][]string{"Other": {"v"}}); ok || ctx != base {
+			t.Fatalf("no match: got (%v, %v), want (base, false)", ctx, ok)
+		}
+	})
+
+	t.Run("inline buffer and fallback lowercase", func(t *testing.T) {
+		src := map[string][]string{
+			"X-App-Trace-Id": {"t1", "t2"},
+			"X-Custom":       {"c1"},
+		}
+		keys := []server.HeaderKey{
+			{Lookup: ""},
+			{Lookup: "X-App-Trace-Id", Lower: server.HeaderTraceID},
+			{Lookup: "X-Missing", Lower: "x-missing"},
+			{Lookup: "X-Custom"}, // empty Lower falls back to strings.ToLower
+		}
+		ctx, ok := server.ExtractHeaderMap(base, keys, src)
+		if !ok {
+			t.Fatal("expected match")
+		}
+		// Mutate source slice to confirm defensive copy.
+		src["X-App-Trace-Id"][0] = "mutated"
+
+		if got := server.GetRequestMetadataValues(ctx, "X-APP-TRACE-ID"); !slices.Equal(got, []string{"t1", "t2"}) {
+			t.Fatalf("trace values = %v, want [t1 t2]", got)
+		}
+		if got := server.GetRequestMetadata(ctx, "X-CUSTOM"); got != "c1" {
+			t.Fatalf("custom = %q, want c1", got)
+		}
+	})
+
+	t.Run("heap buffer when total values exceed inline capacity", func(t *testing.T) {
+		src := map[string][]string{
+			"H1": {"a", "b"},
+			"H2": {"c", "d", "e"},
+		}
+		keys := []server.HeaderKey{
+			{Lookup: "H1", Lower: "h1"},
+			{Lookup: "H2", Lower: "h2"},
+		}
+		ctx, ok := server.ExtractHeaderMap(base, keys, src)
+		if !ok {
+			t.Fatal("expected match")
+		}
+		if got := server.GetRequestMetadataValues(ctx, "h1"); !slices.Equal(got, []string{"a", "b"}) {
+			t.Fatalf("h1 = %v, want [a b]", got)
+		}
+		if got := server.GetRequestMetadataValues(ctx, "h2"); !slices.Equal(got, []string{"c", "d", "e"}) {
+			t.Fatalf("h2 = %v, want [c d e]", got)
+		}
+	})
+}
+
+func TestMetadataConvenienceHelpersAndEdgeBranches(t *testing.T) {
+	ctx := context.Background()
+
+	// Empty context lookups.
+	if got := server.GetRequestMetadata(ctx, server.HeaderTraceID); got != "" {
+		t.Fatalf("empty GetRequestMetadata = %q, want empty", got)
+	}
+
+	// No-op edge branches.
+	if same := server.AppendRequestMetadata(ctx, "k"); same != ctx {
+		t.Fatal("AppendRequestMetadata with no values should return original ctx")
+	}
+	if same := server.WithRequestMetadata(ctx, nil); same != ctx {
+		t.Fatal("WithRequestMetadata(nil) should return original ctx")
+	}
+	if same := server.WithOutgoingMetadataValues(ctx, "", "v"); same != ctx {
+		t.Fatal("WithOutgoingMetadataValues with empty key should return original ctx")
+	}
+	if got, ok := server.ExtractRequestHeaders(ctx, []string{"", "x-missing"}, func(string) []string { return nil }); ok || got != ctx {
+		t.Fatalf("ExtractRequestHeaders no match = (%v, %v)", got, ok)
+	}
+	if sel := server.SelectRequestHeaders([]string{"", "x-missing"}, func(string) []string { return nil }); sel != nil {
+		t.Fatalf("SelectRequestHeaders no match = %v, want nil", sel)
+	}
+
+	// TraceID / UserID / ColorTag helpers.
+	ctx = server.WithTraceID(ctx, "trace-1")
+	ctx = server.WithUserID(ctx, "user-2")
+	ctx = server.WithColorTag(ctx, "blue")
+	if server.GetTraceID(ctx) != "trace-1" || server.GetUserID(ctx) != "user-2" || server.GetColorTag(ctx) != "blue" {
+		t.Fatalf("got (%q, %q, %q), want (trace-1, user-2, blue)", server.GetTraceID(ctx), server.GetUserID(ctx), server.GetColorTag(ctx))
+	}
+
+	// Outgoing set and delete.
+	ctx = server.WithOutgoingMetadataValues(ctx, "X-Out", "v1")
+	ctx = server.WithOutgoingMetadataValues(ctx, "X-Out")
+	if md := server.OutgoingMetadataFromContext(ctx); len(md) != 0 {
+		t.Fatalf("outgoing after delete = %v, want empty", md)
+	}
+
+	// Repeating an application key in WithoutRequestMetadata must not delete a same-named transport header.
+	hCtx, _ := server.ExtractRequestHeaders(context.Background(), []string{"X-Foo"}, func(string) []string {
+		return []string{"hdr"}
+	})
+	hCtx = server.WithRequestMetadataValues(hCtx, "X-Foo", "app")
+	hCtx = server.WithoutRequestMetadata(hCtx, "X-Foo", "X-Foo")
+	if got := server.GetRequestMetadata(hCtx, "X-Foo"); got != "hdr" {
+		t.Fatalf("GetRequestMetadata after duplicate delete = %q, want hdr", got)
+	}
+
+	// Bulk WithRequestMetadata (>16 entries) uses O(N) map index and overwrites existing keys.
+	bulk := make(server.RequestMetadata, 20)
+	for i := range 20 {
+		k := "k-" + string(rune('a'+i))
+		bulk[k] = []string{k}
+	}
+	bCtx := server.WithRequestMetadataValues(context.Background(), "k-a", "old")
+	bCtx = server.WithRequestMetadata(bCtx, bulk)
+	if got := server.GetRequestMetadata(bCtx, "k-a"); got != "k-a" {
+		t.Fatalf("bulk overwrite k-a = %q, want k-a", got)
+	}
+	if got := server.GetRequestMetadata(bCtx, "k-t"); got != "k-t" {
+		t.Fatalf("bulk insert k-t = %q, want k-t", got)
+	}
+}

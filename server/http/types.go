@@ -4,7 +4,6 @@ import (
 	"crypto/tls"
 	"net"
 	"net/http"
-	"net/url"
 	"slices"
 	"time"
 
@@ -43,10 +42,7 @@ type ServerOptions struct {
 	// tlsConf 指定 TLS 配置。
 	// tlsConf is the TLS configuration.
 	tlsConf *tls.Config
-	// endpoint is the resolved registry endpoint | endpoint 是解析出的注册端点.
-	endpoint *url.URL
-	// err holds a listener/endpoint error for later return | err 暂存监听或端点错误以便稍后返回.
-	err error
+
 	// 核心性能配置（精简版）
 	// Core performance settings (trimmed).
 	readTimeout    time.Duration // read timeout | 读取超时
@@ -91,7 +87,9 @@ func NewOptions(opts ...ServerOption) *ServerOptions {
 // Apply applies the options in place, in order; it neither resets defaults nor validates.
 func (o *ServerOptions) Apply(opts ...ServerOption) {
 	for _, opt := range opts {
-		opt.apply(o)
+		if opt != nil {
+			opt.apply(o)
+		}
 	}
 }
 

@@ -1,6 +1,7 @@
 package registry
 
 import (
+	"context"
 	"slices"
 	"sync"
 	"testing"
@@ -226,5 +227,19 @@ func TestEventType(t *testing.T) {
 		if tt.typ.IsDelete() != tt.isDelet {
 			t.Errorf("%d IsDelete() = %v", tt.typ, tt.typ.IsDelete())
 		}
+	}
+}
+
+func TestNoopRegistry(t *testing.T) {
+	r := NoopRegistry
+	ins := &ServiceInstance{ID: "1", Name: "svc"}
+	if err := r.Register(context.Background(), ins); err != nil {
+		t.Fatalf("Register() = %v, want nil", err)
+	}
+	if err := r.Deregister(context.Background(), ins); err != nil {
+		t.Fatalf("Deregister() = %v, want nil", err)
+	}
+	if err := r.Close(); err != nil {
+		t.Fatalf("Close() = %v, want nil", err)
 	}
 }

@@ -234,3 +234,66 @@ func TestStartConcurrentStopNoNilServe(t *testing.T) {
 		}
 	}
 }
+
+func TestAttachBaseContextLazyCancelSemantics(t *testing.T) {
+	t.Run("preserves rpc deadline and err", func(t *testing.T) {
+		base, cancelBase := context.WithCancel(context.Background())
+		defer cancelBase()
+		rpcCtx, cancelRPC := context.WithTimeout(context.Background(), time.Second)
+		defer cancelRPC()
+
+		ctx, release := attachBaseContext(rpcCtx, base)
+		if _, ok := ctx.Deadline(); !ok {
+			t.Fatal("expected rpc deadline to be preserved")
+		}
+		if ctx.Err() != nil {
+			t.Fatalf("Err() = %v, want nil", ctx.Err())
+		}
+		d1, d2 := ctx.Done(), ctx.Done()
+		if d1 != d2 {
+			t.Fatal("expected stable Done() channel")
+		}
+		cancelRPC()
+		<-d1
+		if ctx.Err() != context.Canceled {
+			t.Fatalf("Err() after rpc cancel = %v, want context.Canceled", ctx.Err())
+		}
+		release()
+	})
+
+	t.Run("Done after release returns closed channel and Err is Canceled", func(t *testing.T) {
+		base, cancelBase := context.WithCancel(context.Background())
+		defer cancelBase()
+		rpcCtx, cancelRPC := context.WithCancel(context.Background())
+		defer cancelRPC()
+
+		ctx, release := attachBaseContext(rpcCtx, base)
+		release()
+		if ctx.Err() != context.Canceled {
+			t.Fatalf("Err() after release = %v, want context.Canceled", ctx.Err())
+		}
+		select {
+		case <-ctx.Done():
+		default:
+			t.Fatal("Done() after release should be closed")
+		}
+	})
+
+	t.Run("already canceled base propagates immediately", func(t *testing.T) {
+		base, cancelBase := context.WithCancel(context.Background())
+		cancelBase()
+		rpcCtx, cancelRPC := context.WithCancel(context.Background())
+		defer cancelRPC()
+
+		ctx, release := attachBaseContext(rpcCtx, base)
+		defer release()
+		if ctx.Err() != context.Canceled {
+			t.Fatalf("Err() = %v, want context.Canceled", ctx.Err())
+		}
+		select {
+		case <-ctx.Done():
+		case <-time.After(time.Second):
+			t.Fatal("Done() did not close for already canceled base")
+		}
+	})
+}

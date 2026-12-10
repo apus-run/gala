@@ -86,6 +86,23 @@ func TestNewRetry(t *testing.T) {
 			assert.Equal(t, tt.wantErr, err.Error())
 		})
 	}
+
+	t.Run("fixed and exponential valid configs", func(t *testing.T) {
+		t.Parallel()
+		s1, err := NewRetry(Config{
+			Type:          "fixed",
+			FixedInterval: &FixedIntervalConfig{Interval: time.Millisecond, MaxRetries: 2},
+		})
+		require.NoError(t, err)
+		require.NotNil(t, s1)
+
+		s2, err := NewRetry(Config{
+			Type:               "exponential",
+			ExponentialBackoff: &ExponentialBackoffConfig{InitialInterval: time.Millisecond, MaxInterval: time.Second, MaxRetries: 2},
+		})
+		require.NoError(t, err)
+		require.NotNil(t, s2)
+	})
 }
 
 func TestRetry_ReportsResultsAndUsesExplicitRetryCount(t *testing.T) {

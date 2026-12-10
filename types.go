@@ -189,7 +189,15 @@ func WithMetadata(md map[string]string) Option {
 
 // WithEndpoint with service endpoint | WithEndpoint 设置服务端点.
 func WithEndpoint(endpoints ...*url.URL) Option {
-	return OptionFunc(func(o *Options) { o.endpoints = endpoints })
+	return OptionFunc(func(o *Options) {
+		filtered := make([]*url.URL, 0, len(endpoints))
+		for _, ep := range endpoints {
+			if ep != nil {
+				filtered = append(filtered, ep)
+			}
+		}
+		o.endpoints = filtered
+	})
 }
 
 // WithContext with service context | WithContext 设置服务的基础 context.
@@ -203,7 +211,15 @@ func WithContext(ctx context.Context) Option {
 
 // WithServers with transport servers | WithServers 设置承载服务的服务器.
 func WithServers(srvs ...server.Server) Option {
-	return OptionFunc(func(o *Options) { o.servers = srvs })
+	return OptionFunc(func(o *Options) {
+		filtered := make([]server.Server, 0, len(srvs))
+		for _, srv := range srvs {
+			if srv != nil {
+				filtered = append(filtered, srv)
+			}
+		}
+		o.servers = filtered
+	})
 }
 
 // WithTasks appends background tasks managed by the app lifecycle. Nil entries
@@ -234,9 +250,14 @@ func WithRegistry(r registry.Registry) Option {
 	})
 }
 
-// WithRegistryTimeout with registry timeout | WithRegistryTimeout 设置注册超时.
+// WithRegistryTimeout sets the timeout for registry Register/Deregister calls.
+// Non-positive values are ignored, preserving the default or previous value.
+// WithRegistryTimeout 设置注册中心 Register/Deregister 超时；非正值会被忽略。
 func WithRegistryTimeout(timeout time.Duration) Option {
 	return OptionFunc(func(o *Options) {
+		if timeout <= 0 {
+			return
+		}
 		o.registryTimeout = timeout
 	})
 }
@@ -285,6 +306,9 @@ func WithDrainDelay(delay time.Duration) Option {
 // BeforeStart run func before app starts | BeforeStart 在应用启动前执行 fn.
 func BeforeStart(fn func(context.Context) error) Option {
 	return OptionFunc(func(o *Options) {
+		if fn == nil {
+			return
+		}
 		o.beforeStart = append(o.beforeStart, fn)
 	})
 }
@@ -295,6 +319,9 @@ func BeforeStart(fn func(context.Context) error) Option {
 // 并遵守更早的应用截止时间；启动回滚时也适用。
 func BeforeStop(fn func(context.Context) error) Option {
 	return OptionFunc(func(o *Options) {
+		if fn == nil {
+			return
+		}
 		o.beforeStop = append(o.beforeStop, fn)
 	})
 }
@@ -302,6 +329,9 @@ func BeforeStop(fn func(context.Context) error) Option {
 // AfterStart run func after app starts | AfterStart 在应用启动后执行 fn.
 func AfterStart(fn func(context.Context) error) Option {
 	return OptionFunc(func(o *Options) {
+		if fn == nil {
+			return
+		}
 		o.afterStart = append(o.afterStart, fn)
 	})
 }
@@ -309,6 +339,9 @@ func AfterStart(fn func(context.Context) error) Option {
 // AfterStop run func after app stops | AfterStop 在应用停止后执行 fn.
 func AfterStop(fn func(context.Context) error) Option {
 	return OptionFunc(func(o *Options) {
+		if fn == nil {
+			return
+		}
 		o.afterStop = append(o.afterStop, fn)
 	})
 }
