@@ -5,21 +5,21 @@
 // # Notes | 说明
 //
 // Server embeds *mcpserver.MCPServer, so MCP tools are registered directly on
-// it. The transport is SSE only; streamable-HTTP and stdio modes of mcp-go are
-// not exposed. Start listens on the configured address (default ":8000") and
-// Stop shuts the SSE server down, closing the listener too when Start never
-// became healthy. Endpoint returns the advertised URL, mapping wildcard hosts
-// to 127.0.0.1; an explicit Endpoint option wins over the derived one. One
-// middleware wraps the whole HTTP server.
-// Server 内嵌 *mcpserver.MCPServer，MCP 工具直接注册其上。传输仅支持 SSE，未暴露
-// mcp-go 的 streamable HTTP 与 stdio 模式。Start 在配置地址（默认 ":8000"）上监听，
-// Stop 关闭 SSE 服务；Start 从未健康过时还会关闭监听器。Endpoint 返回对外地址，
-// 通配 host 映射为 127.0.0.1；显式的 Endpoint 选项优先于推导值。仅支持一个包裹整个
-// HTTP 服务的中间件。
+// it. Both SSE (default) and Streamable HTTP transports are supported via
+// [Type]; stdio mode of mcp-go is not exposed. Start listens on the configured
+// address (default ":8000") and Stop shuts the active HTTP transport down,
+// closing the listener too when Start never became healthy. Endpoint returns
+// the advertised URL, mapping wildcard hosts to 127.0.0.1; an explicit Endpoint
+// option wins over the derived one. One middleware wraps the whole HTTP server.
+// Server 内嵌 *mcpserver.MCPServer，MCP 工具直接注册其上。通过 [Type] 支持 SSE
+// （默认）与 Streamable HTTP 两种传输模式，未暴露 mcp-go 的 stdio 模式。Start 在
+// 配置地址（默认 ":8000"）上监听，Stop 关闭当前 HTTP 传输服务；Start 从未健康过时
+// 还会关闭监听器。Endpoint 返回对外地址，通配 host 映射为 127.0.0.1；显式的
+// Endpoint 选项优先于推导值。仅支持一个包裹整个 HTTP 服务的中间件。
 //
 // # Example | 示例
 //
-//	srv := mcp.NewServer("calc", "1.0.0", mcp.Address(":8000"))
+//	srv := mcp.NewServer("calc", "1.0.0", mcp.Address(":8000"), mcp.Type(mcp.ServerTypeHTTP))
 //	// register tools on srv.MCPServer, then:
 //	go srv.Start(ctx)
 //	ep, err := srv.Endpoint()
@@ -28,12 +28,15 @@ package mcp
 import (
 	"context"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	galaserver "github.com/apus-run/gala/server"
 
@@ -43,8 +46,25 @@ import (
 var (
 	_ galaserver.Server     = (*Server)(nil)
 	_ galaserver.Endpointer = (*Server)(nil)
+	_ galaserver.Readier    = (*Server)(nil)
+	_ io.Closer             = (*Server)(nil)
 	_ http.Handler          = (*Server)(nil)
 )
+
+// ServerType selects the MCP HTTP transport mode | ServerType 选择 MCP 的 HTTP 传输模式.
+type ServerType string
+
+const (
+	// ServerTypeSSE uses the SSE transport (default) | ServerTypeSSE 使用 SSE 传输（默认）.
+	ServerTypeSSE ServerType = "sse"
+	// ServerTypeHTTP uses the Streamable HTTP transport | ServerTypeHTTP 使用 Streamable HTTP 传输.
+	ServerTypeHTTP ServerType = "http"
+)
+
+type httpTransport interface {
+	http.Handler
+	Shutdown(ctx context.Context) error
+}
 
 // MiddlewareFunc is a function that takes an http.Handler and returns an http.Handler.
 // MiddlewareFunc 接收一个 http.Handler 并返回一个 http.Handler.
@@ -63,8 +83,19 @@ func (f ServerOptionFunc) apply(o *Server) {
 	f(o)
 }
 
+const (
+	defaultReadHeaderTimeout = 5 * time.Second
+	defaultIdleTimeout       = 60 * time.Second
+	defaultMaxHeaderBytes    = 1 << 20 // 1 MiB
+)
+
 // Address sets the server address | Address 设置服务监听地址.
 func Address(addr string) ServerOption {
+	return WithAddress(addr)
+}
+
+// WithAddress sets the server address | WithAddress 设置服务监听地址.
+func WithAddress(addr string) ServerOption {
 	return ServerOptionFunc(func(s *Server) {
 		s.address = addr
 	})
@@ -73,87 +104,222 @@ func Address(addr string) ServerOption {
 // Endpoint sets the advertised endpoint URL, overriding the derived one
 // | Endpoint 设置对外注册的 endpoint 地址，优先于推导值.
 func Endpoint(endpoint *url.URL) ServerOption {
+	return WithEndpoint(endpoint)
+}
+
+// WithEndpoint sets the advertised endpoint URL, overriding the derived one
+// | WithEndpoint 设置对外注册的 endpoint 地址，优先于推导值.
+func WithEndpoint(endpoint *url.URL) ServerOption {
 	return ServerOptionFunc(func(s *Server) {
-		s.endpoint = endpoint
+		s.endpoint = cloneURL(endpoint)
+		s.explicitEndpoint = endpoint != nil
 	})
 }
 
-// Middleware sets the server middleware | Middleware 设置服务中间件.
+// Middleware appends an HTTP middleware executed from outermost to innermost
+// | Middleware 追加 HTTP 中间件，按传入顺序从外到内执行.
 func Middleware(m MiddlewareFunc) ServerOption {
+	return WithMiddleware(m)
+}
+
+// WithMiddleware appends an HTTP middleware executed from outermost to innermost
+// | WithMiddleware 追加 HTTP 中间件，按传入顺序从外到内执行.
+func WithMiddleware(m MiddlewareFunc) ServerOption {
 	return ServerOptionFunc(func(s *Server) {
-		s.middleware = m
+		if m != nil {
+			s.middlewares = append(s.middlewares, m)
+		}
+	})
+}
+
+// Type selects the MCP HTTP transport mode (default ServerTypeSSE).
+// Type 选择 MCP 的 HTTP 传输模式（默认 ServerTypeSSE）.
+func Type(t ServerType) ServerOption {
+	return WithType(t)
+}
+
+// WithType selects the MCP HTTP transport mode (default ServerTypeSSE).
+// WithType 选择 MCP 的 HTTP 传输模式（默认 ServerTypeSSE）.
+func WithType(t ServerType) ServerOption {
+	return ServerOptionFunc(func(s *Server) {
+		switch t {
+		case ServerTypeSSE, ServerTypeHTTP:
+			s.serverType = t
+		}
 	})
 }
 
 // SrvOptions adds options for the embedded mcp-go MCPServer | SrvOptions
 // 追加内嵌 mcp-go MCPServer 的选项.
 func SrvOptions(opts ...mcpserver.ServerOption) ServerOption {
+	return WithSrvOptions(opts...)
+}
+
+// WithSrvOptions adds options for the embedded mcp-go MCPServer | WithSrvOptions
+// 追加内嵌 mcp-go MCPServer 的选项.
+func WithSrvOptions(opts ...mcpserver.ServerOption) ServerOption {
 	return ServerOptionFunc(func(s *Server) {
 		s.srvOpts = append(s.srvOpts, opts...)
 	})
 }
 
-// SSEOptions adds options for the SSE transport | SSEOptions 追加 SSE
-// 传输的选项.
+// SSEOptions adds options for the SSE transport (effective when Type is
+// ServerTypeSSE) | SSEOptions 追加 SSE 传输的选项（仅 ServerTypeSSE 生效）.
 func SSEOptions(opts ...mcpserver.SSEOption) ServerOption {
+	return WithSSEOptions(opts...)
+}
+
+// WithSSEOptions adds options for the SSE transport (effective when Type is
+// ServerTypeSSE) | WithSSEOptions 追加 SSE 传输的选项（仅 ServerTypeSSE 生效）.
+func WithSSEOptions(opts ...mcpserver.SSEOption) ServerOption {
 	return ServerOptionFunc(func(s *Server) {
 		s.sseOpts = append(s.sseOpts, opts...)
+	})
+}
+
+// HTTPOptions adds options for the Streamable HTTP transport (effective when
+// Type is ServerTypeHTTP) | HTTPOptions 追加 Streamable HTTP 传输的选项
+// （仅 ServerTypeHTTP 生效）.
+func HTTPOptions(opts ...mcpserver.StreamableHTTPOption) ServerOption {
+	return WithHTTPOptions(opts...)
+}
+
+// WithHTTPOptions adds options for the Streamable HTTP transport (effective when
+// Type is ServerTypeHTTP) | WithHTTPOptions 追加 Streamable HTTP 传输的选项
+// （仅 ServerTypeHTTP 生效）.
+func WithHTTPOptions(opts ...mcpserver.StreamableHTTPOption) ServerOption {
+	return ServerOptionFunc(func(s *Server) {
+		s.httpOpts = append(s.httpOpts, opts...)
+	})
+}
+
+// WithReadHeaderTimeout sets the HTTP server ReadHeaderTimeout (default 5s).
+// WithReadHeaderTimeout 设置 HTTP 服务请求头读取超时（默认 5s）。
+func WithReadHeaderTimeout(d time.Duration) ServerOption {
+	return ServerOptionFunc(func(s *Server) {
+		if d >= 0 {
+			s.readHeaderTimeout = d
+		}
+	})
+}
+
+// WithIdleTimeout sets the HTTP server IdleTimeout (default 60s).
+// WithIdleTimeout 设置 HTTP 服务空闲连接超时（默认 60s）。
+func WithIdleTimeout(d time.Duration) ServerOption {
+	return ServerOptionFunc(func(s *Server) {
+		if d >= 0 {
+			s.idleTimeout = d
+		}
+	})
+}
+
+// WithMaxHeaderBytes sets the maximum size of request headers (default 1 MiB).
+// WithMaxHeaderBytes 设置最大请求头大小（默认 1 MiB）。
+func WithMaxHeaderBytes(n int) ServerOption {
+	return ServerOptionFunc(func(s *Server) {
+		if n >= 0 {
+			s.maxHeaderBytes = n
+		}
 	})
 }
 
 // Server is a MCP server | Server 是一个 MCP 服务.
 type Server struct {
 	*mcpserver.MCPServer
-	mu         sync.Mutex
-	srv        *http.Server
-	sse        *mcpserver.SSEServer
-	lis        net.Listener
-	cancelBase context.CancelFunc
-	sseCtx     context.Context
-	sseCancel  context.CancelFunc
-	stopped    bool
-	stopping   atomic.Bool
-	healthy    atomic.Bool
-	middleware MiddlewareFunc
-	address    string
-	endpoint   *url.URL
-	srvOpts    []mcpserver.ServerOption
-	sseOpts    []mcpserver.SSEOption
+	mu               sync.Mutex
+	srv              *http.Server
+	transport        httpTransport
+	lis              net.Listener
+	cancelBase       context.CancelFunc
+	streamCtx        context.Context
+	streamCancel     context.CancelFunc
+	started          bool
+	stopped          bool
+	stopping         atomic.Bool
+	healthy          atomic.Bool
+	ready             chan struct{}
+	readyOnce         sync.Once
+	middlewares       []MiddlewareFunc
+	address           string
+	endpoint          *url.URL
+	explicitEndpoint  bool
+	serverType        ServerType
+	readHeaderTimeout time.Duration
+	idleTimeout       time.Duration
+	maxHeaderBytes    int
+	srvOpts           []mcpserver.ServerOption
+	sseOpts           []mcpserver.SSEOption
+	httpOpts          []mcpserver.StreamableHTTPOption
+	httpConfig        streamableHTTPConfig
+	httpConfigErr     error
 }
 
 // NewServer creates a new MCP server | NewServer 创建一个新的 MCP 服务.
 func NewServer(name, version string, opts ...ServerOption) *Server {
-	sseCtx, sseCancel := context.WithCancel(context.Background())
+	streamCtx, streamCancel := context.WithCancel(context.Background())
 	srv := &Server{
-		address:    ":8000",
-		middleware: func(next http.Handler) http.Handler { return next },
-		sseCtx:     sseCtx,
-		sseCancel:  sseCancel,
+		address:           ":8000",
+		serverType:        ServerTypeSSE,
+		readHeaderTimeout: defaultReadHeaderTimeout,
+		idleTimeout:       defaultIdleTimeout,
+		maxHeaderBytes:    defaultMaxHeaderBytes,
+		streamCtx:         streamCtx,
+		streamCancel:      streamCancel,
+		ready:             make(chan struct{}),
 	}
 	for _, o := range opts {
-		o.apply(srv)
+		if o != nil {
+			o.apply(srv)
+		}
 	}
 	srv.MCPServer = mcpserver.NewMCPServer(name, version, srv.srvOpts...)
-	srv.srv = &http.Server{Addr: srv.address, Handler: srv.middleware(srv)}
-	srv.sse = mcpserver.NewSSEServer(srv.MCPServer, append(srv.sseOpts, mcpserver.WithHTTPServer(srv.srv))...)
+
+	var handler http.Handler = srv
+	for i := len(srv.middlewares) - 1; i >= 0; i-- {
+		if wrapped := srv.middlewares[i](handler); wrapped != nil {
+			handler = wrapped
+		}
+	}
+	srv.srv = &http.Server{
+		Addr:              srv.address,
+		Handler:           handler,
+		ReadHeaderTimeout: srv.readHeaderTimeout,
+		IdleTimeout:       srv.idleTimeout,
+		MaxHeaderBytes:    srv.maxHeaderBytes,
+	}
+
+	switch srv.serverType {
+	case ServerTypeHTTP:
+		httpOpts := append(slices.Clone(srv.httpOpts), mcpserver.WithStreamableHTTPServer(srv.srv))
+		transport := mcpserver.NewStreamableHTTPServer(srv.MCPServer, httpOpts...)
+		srv.transport = transport
+		srv.httpConfig, srv.httpConfigErr = readStreamableHTTPConfig(transport)
+	default:
+		sseOpts := append(slices.Clone(srv.sseOpts), mcpserver.WithHTTPServer(srv.srv))
+		srv.transport = mcpserver.NewSSEServer(srv.MCPServer, sseOpts...)
+	}
 	return srv
 }
 
 // ServeHTTP implements the http.Handler interface | ServeHTTP 实现 http.Handler
 // 接口.
 func (s *Server) ServeHTTP(res http.ResponseWriter, req *http.Request) {
-	if s.stopping.Load() {
+	if s.stopping.Load() || s.httpConfigErr != nil {
 		http.Error(res, http.StatusText(http.StatusServiceUnavailable), http.StatusServiceUnavailable)
+		return
+	}
+	if s.serverType == ServerTypeHTTP && !s.httpConfig.matches(req.URL.Path) {
+		http.NotFound(res, req)
 		return
 	}
 	if req.Method == http.MethodGet {
 		ctx, cancel := context.WithCancel(req.Context())
 		defer cancel()
-		stop := context.AfterFunc(s.sseCtx, cancel)
+		stop := context.AfterFunc(s.streamCtx, cancel)
 		defer stop()
 		req = req.WithContext(ctx)
 	}
-	s.sse.ServeHTTP(res, req)
+	s.transport.ServeHTTP(res, req)
 }
 
 // Endpoint return a real address to registry endpoint.
@@ -163,40 +329,40 @@ func (s *Server) ServeHTTP(res http.ResponseWriter, req *http.Request) {
 // Endpoint 返回用于注册的真实地址，例如 http://127.0.0.1:8000.
 func (s *Server) Endpoint() (*url.URL, error) {
 	s.mu.Lock()
-	ep := s.endpoint
-	s.mu.Unlock()
-	if ep != nil {
-		return ep, nil
+	defer s.mu.Unlock()
+	if s.httpConfigErr != nil {
+		return nil, s.httpConfigErr
 	}
-	if err := s.listenAndEndpoint(); err != nil {
-		return nil, err
+	if s.endpoint == nil {
+		if s.stopped {
+			return nil, http.ErrServerClosed
+		}
+		if err := s.bindLocked(); err != nil {
+			return nil, err
+		}
 	}
-	s.mu.Lock()
-	ep = s.endpoint
-	s.mu.Unlock()
-	return ep, nil
+	return cloneURL(s.endpoint), nil
 }
 
 // Start start the MCP server | Start 启动 MCP 服务.
 func (s *Server) Start(ctx context.Context) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	s.mu.Lock()
-	if s.stopped {
-		lis := s.lis
-		s.lis = nil
+	if s.stopped || s.started {
 		s.mu.Unlock()
-		if lis != nil {
-			_ = lis.Close()
-		}
 		return nil
 	}
-	s.mu.Unlock()
-
-	if err := s.listenAndEndpoint(); err != nil {
-		if errors.Is(err, http.ErrServerClosed) {
-			return nil
-		}
+	if s.httpConfigErr != nil {
+		s.mu.Unlock()
+		return s.httpConfigErr
+	}
+	if err := s.bindLocked(); err != nil {
+		s.mu.Unlock()
 		return err
 	}
+	s.started = true
 
 	// Detach request base from lifecycle cancellation while preserving any
 	// caller deadline so in-flight requests finish draining during Stop;
@@ -214,91 +380,92 @@ func (s *Server) Start(ctx context.Context) error {
 		reqBase, cancelBase = context.WithCancel(detached)
 	}
 	s.srv.BaseContext = func(net.Listener) context.Context {
+		s.healthy.Store(true)
+		s.readyOnce.Do(func() { close(s.ready) })
 		return reqBase
-	}
-
-	s.mu.Lock()
-	if s.stopped {
-		lis := s.lis
-		s.lis = nil
-		s.mu.Unlock()
-		cancelBase()
-		if lis != nil {
-			_ = lis.Close()
-		}
-		return nil
 	}
 	s.cancelBase = cancelBase
 	lis := s.lis
 	s.mu.Unlock()
 
-	s.healthy.Store(true)
-	defer s.healthy.Store(false)
-
-	if err := s.srv.Serve(lis); err != nil {
-		if !errors.Is(err, http.ErrServerClosed) {
-			cancelBase()
-			return err
+	var err error
+	if s.httpConfig.certFile != "" {
+		err = s.srv.ServeTLS(lis, s.httpConfig.certFile, s.httpConfig.keyFile)
+	} else {
+		err = s.srv.Serve(lis)
+	}
+	s.healthy.Store(false)
+	_ = lis.Close()
+	if errors.Is(err, http.ErrServerClosed) {
+		return nil
+	}
+	cancelBase()
+	s.mu.Lock()
+	if !s.stopped {
+		s.lis, s.cancelBase, s.started = nil, nil, false
+		if !s.explicitEndpoint {
+			s.endpoint = nil
 		}
 	}
-	return nil
+	s.mu.Unlock()
+	return err
 }
 
 // Stop stop the MCP server | Stop 停止 MCP 服务.
 func (s *Server) Stop(ctx context.Context) error {
-	s.stopping.Store(true)
-	s.sseCancel()
-	s.mu.Lock()
-	s.stopped = true
-	s.mu.Unlock()
-
-	err := s.sse.Shutdown(ctx)
-	s.mu.Lock()
-	cancelBase := s.cancelBase
-	s.cancelBase = nil
-	lis := s.lis
-	if !s.healthy.Load() {
-		s.lis = nil
+	if ctx == nil {
+		ctx = context.Background()
 	}
-	s.mu.Unlock()
+	lis, cancelBase := s.beginShutdown()
+	err := s.transport.Shutdown(ctx)
 	if cancelBase != nil {
 		cancelBase()
 	}
 	if err != nil {
 		_ = s.srv.Close()
 	}
-	if !s.healthy.Load() && lis != nil {
-		if closeErr := lis.Close(); err == nil && !errors.Is(closeErr, net.ErrClosed) {
-			err = closeErr
-		}
-	}
-	return err
+	return errors.Join(err, closeListener(lis))
 }
 
 // Close releases the MCP server and any pre-bound listener that never entered Serve.
 // Close 释放 MCP 服务以及尚未进入 Serve 的预绑定监听器.
 func (s *Server) Close() error {
-	s.stopping.Store(true)
-	s.sseCancel()
-	s.mu.Lock()
-	s.stopped = true
-	cancelBase := s.cancelBase
-	s.cancelBase = nil
-	lis := s.lis
-	if !s.healthy.Load() {
-		s.lis = nil
-	}
-	s.mu.Unlock()
+	lis, cancelBase := s.beginShutdown()
 	if cancelBase != nil {
 		cancelBase()
 	}
 	err := s.srv.Close()
-	if !s.healthy.Load() && lis != nil {
-		if closeErr := lis.Close(); err == nil && !errors.Is(closeErr, net.ErrClosed) {
-			err = closeErr
+	// The transport owns state such as the Streamable HTTP session sweeper.
+	transportErr := s.transport.Shutdown(context.Background())
+	return errors.Join(err, transportErr, closeListener(lis))
+}
+
+func (s *Server) beginShutdown() (net.Listener, context.CancelFunc) {
+	s.stopping.Store(true)
+	s.streamCancel()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.stopped = true
+	cancelBase := s.cancelBase
+	s.cancelBase = nil
+	lis := s.lis
+	s.lis = nil
+	return lis, cancelBase
+}
+
+func closeListener(lis net.Listener) error {
+	if lis != nil {
+		if err := lis.Close(); !errors.Is(err, net.ErrClosed) {
+			return err
 		}
 	}
-	return err
+	return nil
+}
+
+// Ready returns a channel closed once Start has prepared the listener and begun
+// serving | Ready 返回在 Start 准备好监听器并开始服务时关闭的通道.
+func (s *Server) Ready() <-chan struct{} {
+	return s.ready
 }
 
 // Health check server is healthy | Health 检查服务是否健康.
@@ -306,12 +473,7 @@ func (s *Server) Health() bool {
 	return s.healthy.Load()
 }
 
-func (s *Server) listenAndEndpoint() error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.stopped {
-		return http.ErrServerClosed
-	}
+func (s *Server) bindLocked() error {
 	if s.lis == nil {
 		lis, err := net.Listen("tcp", s.address)
 		if err != nil {
@@ -320,25 +482,31 @@ func (s *Server) listenAndEndpoint() error {
 		s.lis = lis
 	}
 	if s.endpoint == nil {
-		addr, err := extractEndpointHost(s.address, s.lis)
-		if err != nil {
-			return err
+		scheme := "http"
+		if s.httpConfig.certFile != "" {
+			scheme = "https"
 		}
-		s.endpoint = &url.URL{Scheme: "http", Host: addr}
+		s.endpoint = &url.URL{Scheme: scheme, Host: endpointHost(s.address, s.lis.Addr().(*net.TCPAddr))}
 	}
 	return nil
 }
 
-func extractEndpointHost(address string, lis net.Listener) (string, error) {
-	host, port, err := net.SplitHostPort(address)
-	if err != nil {
-		return "", err
-	}
-	if tcpAddr, ok := lis.Addr().(*net.TCPAddr); ok {
-		port = strconv.Itoa(tcpAddr.Port)
-	}
-	if host == "" || host == "0.0.0.0" || host == "::" || host == "[::]" {
+func endpointHost(address string, bound *net.TCPAddr) string {
+	host, _, _ := net.SplitHostPort(address) // The same address has already passed net.Listen.
+	if host == "" || host == "0.0.0.0" || host == "::" {
 		host = "127.0.0.1"
 	}
-	return net.JoinHostPort(host, port), nil
+	return net.JoinHostPort(host, strconv.Itoa(bound.Port))
+}
+
+func cloneURL(u *url.URL) *url.URL {
+	if u == nil {
+		return nil
+	}
+	cp := *u
+	if u.User != nil {
+		user := *u.User
+		cp.User = &user
+	}
+	return &cp
 }

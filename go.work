@@ -129,5 +129,9 @@ use (
 	./plugins/registry/etcd
 	./plugins/registry/memory
 	./plugins/registry/redis
+	./plugins/transport/gin
 	./plugins/transport/mcp
+	./plugins/transport/mq
+	./plugins/transport/sse
+	./plugins/transport/ws
 )
