@@ -138,8 +138,11 @@ func checkRedisDelivery(t *testing.T, opt asynq.RedisConnOpt) {
 
 	client := asynq.NewClient(opt)
 	defer client.Close()
+	inspector := asynq.NewInspector(opt)
+	defer inspector.Close()
 
-	if _, err := galaasynq.Enqueue(context.Background(), client, "integration:ping", pingPayload{Message: "pong"}, nil, asynq.Queue(queue)); err != nil {
+	info, err := galaasynq.Enqueue(context.Background(), client, "integration:ping", pingPayload{Message: "pong"}, nil, asynq.Queue(queue), asynq.Retention(time.Minute))
+	if err != nil {
 		t.Fatalf("Enqueue failed: %v", err)
 	}
 
@@ -150,6 +153,38 @@ func checkRedisDelivery(t *testing.T, opt asynq.RedisConnOpt) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("timed out waiting for task consumption")
+	}
+
+	waitCtx, waitCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer waitCancel()
+	if _, err := galaasynq.WaitResult(waitCtx, inspector, info.Queue, info.ID, 50*time.Millisecond); err != nil {
+		t.Fatalf("WaitResult failed: %v", err)
+	}
+
+	sched := galaasynq.NewScheduler(galaasynq.WithSchedulerRedisConnOpt(opt))
+	entryID, err := galaasynq.RegisterPeriodicTask(sched, "@every 1h", "integration:ping", pingPayload{Message: "periodic"}, asynq.Queue(queue))
+	if err != nil {
+		t.Fatalf("RegisterPeriodicTask failed: %v", err)
+	}
+	schedErrCh := make(chan error, 1)
+	go func() { schedErrCh <- sched.Start(context.Background()) }()
+	select {
+	case <-sched.Ready():
+	case err := <-schedErrCh:
+		t.Fatalf("Scheduler Start failed: %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for Scheduler Ready()")
+	}
+	if err := sched.Unregister(entryID); err != nil {
+		t.Fatalf("Scheduler Unregister failed: %v", err)
+	}
+	schedStopCtx, schedStopCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer schedStopCancel()
+	if err := sched.Stop(schedStopCtx); err != nil {
+		t.Fatalf("Scheduler Stop failed: %v", err)
+	}
+	if err := <-schedErrCh; err != nil {
+		t.Fatalf("Scheduler Start returned error: %v", err)
 	}
 
 	stopCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

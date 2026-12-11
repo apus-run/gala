@@ -130,6 +130,7 @@ use (
 	./plugins/registry/memory
 	./plugins/registry/redis
 	./plugins/transport/asynq
+	./plugins/transport/cron
 	./plugins/transport/gin
 	./plugins/transport/mcp
 	./plugins/transport/mq

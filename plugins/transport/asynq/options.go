@@ -48,21 +48,24 @@ func resolveCodec(explicit encoding.Codec, name string) encoding.Codec {
 	return nil
 }
 
+func normalizeRedisConnOpt(opt asynq.RedisConnOpt) asynq.RedisConnOpt {
+	switch c := opt.(type) {
+	case asynq.RedisClusterClientOpt:
+		return RedisClusterConnOpt{RedisClusterClientOpt: c}
+	case *asynq.RedisClusterClientOpt:
+		if c == nil {
+			return nil
+		}
+		return RedisClusterConnOpt{RedisClusterClientOpt: *c}
+	default:
+		return opt
+	}
+}
+
 // WithRedisConnOpt 直接注入 asynq.RedisConnOpt（支持单机 / Cluster / Sentinel / Failover）。
 func WithRedisConnOpt(opt asynq.RedisConnOpt) ServerOption {
 	return func(o *ServerOptions) {
-		switch c := opt.(type) {
-		case asynq.RedisClusterClientOpt:
-			o.redisConnOpt = RedisClusterConnOpt{RedisClusterClientOpt: c}
-		case *asynq.RedisClusterClientOpt:
-			if c == nil {
-				o.redisConnOpt = nil
-			} else {
-				o.redisConnOpt = RedisClusterConnOpt{RedisClusterClientOpt: *c}
-			}
-		default:
-			o.redisConnOpt = opt
-		}
+		o.redisConnOpt = normalizeRedisConnOpt(opt)
 		o.redisErr = nil
 	}
 }
