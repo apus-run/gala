@@ -416,3 +416,58 @@ func TestRegisterHandlerAndDefaultConfigMerge(t *testing.T) {
 		t.Fatalf("gotOpID = %q, want op-99", gotOpID)
 	}
 }
+
+func TestRegisterConsumerSubscriberAndSubCodecName(t *testing.T) {
+	if err := galamq.RegisterConsumerSubscriber[orderEvent](nil, "k", &fakeConsumer{}, func(context.Context, *mq.MessageExt, *orderEvent) error { return nil }); !errors.Is(err, galamq.ErrNilServer) {
+		t.Fatalf("nil server err = %v, want ErrNilServer", err)
+	}
+
+	srv := galamq.NewServer(galamq.WithCodec(stubCodec{name: "global", val: "from-global"}))
+	c1 := &fakeConsumer{name: "direct-json", cfg: mq.ConsumerConfig{Topic: "direct-json"}}
+	c2 := &fakeConsumer{name: "direct-sub-codec", cfg: mq.ConsumerConfig{Topic: "direct-sub-codec"}}
+
+	if err := galamq.RegisterConsumerSubscriber[orderEvent](srv, "bad-codec", c1, func(context.Context, *mq.MessageExt, *orderEvent) error { return nil }, galamq.WithSubCodecName("nonexistent")); !errors.Is(err, galamq.ErrNilCodec) {
+		t.Fatalf("unknown sub codec name err = %v, want ErrNilCodec", err)
+	}
+
+	var got1, got2 string
+	if err := galamq.RegisterConsumerSubscriber[orderEvent](
+		srv,
+		"c1",
+		c1,
+		func(_ context.Context, _ *mq.MessageExt, evt *orderEvent) error {
+			got1 = evt.OrderID
+			return nil
+		},
+		galamq.WithSubCodecName(" JSON "),
+	); err != nil {
+		t.Fatalf("RegisterConsumerSubscriber c1: %v", err)
+	}
+
+	if err := galamq.RegisterConsumerSubscriber[orderEvent](
+		srv,
+		"c2",
+		c2,
+		func(_ context.Context, _ *mq.MessageExt, evt *orderEvent) error {
+			got2 = evt.OrderID
+			return nil
+		},
+		galamq.WithSubCodecName("json"),
+		galamq.WithSubCodec(stubCodec{name: "override", val: "from-override"}),
+	); err != nil {
+		t.Fatalf("RegisterConsumerSubscriber c2: %v", err)
+	}
+
+	stop := startServerAsync(t, srv)
+	defer stop()
+
+	if err := c1.deliver(context.Background(), &mq.MessageExt{Message: mq.Message{Topic: "direct-json", Body: []byte(`{"order_id":"ord-json"}`)}}); err != nil {
+		t.Fatalf("deliver c1: %v", err)
+	}
+	if err := c2.deliver(context.Background(), &mq.MessageExt{Message: mq.Message{Topic: "direct-sub-codec", Body: []byte(`ignored`)}}); err != nil {
+		t.Fatalf("deliver c2: %v", err)
+	}
+	if got1 != "ord-json" || got2 != "from-override" {
+		t.Fatalf("got1=%q got2=%q, want ord-json/from-override", got1, got2)
+	}
+}

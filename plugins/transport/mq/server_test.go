@@ -484,6 +484,35 @@ func TestServerUnsubscribeAndValidation(t *testing.T) {
 		t.Fatalf("Close before Start = %v", err)
 	}
 
+	var nilSrv *galamq.Server
+	if err := nilSrv.RegisterHandler(mq.ConsumerConfig{Topic: "t"}, mq.OperationHandler{}); !errors.Is(err, galamq.ErrNilServer) {
+		t.Fatalf("nil RegisterHandler err = %v, want ErrNilServer", err)
+	}
+	if err := nilSrv.RegisterConsumer("k", &fakeConsumer{}, mq.OperationHandler{}); !errors.Is(err, galamq.ErrNilServer) {
+		t.Fatalf("nil RegisterConsumer err = %v, want ErrNilServer", err)
+	}
+	if err := nilSrv.Unsubscribe("k"); !errors.Is(err, galamq.ErrNilServer) {
+		t.Fatalf("nil Unsubscribe err = %v, want ErrNilServer", err)
+	}
+
+	// Start(ctx) exits and stops active consumers when ctx is canceled while running.
+	cancelFactory := newFakeFactory()
+	cancelSrv := galamq.NewServer(galamq.WithFactory(cancelFactory))
+	if err := cancelSrv.RegisterHandler(mq.ConsumerConfig{Topic: "cancel-run"}, mq.OperationHandler{}); err != nil {
+		t.Fatal(err)
+	}
+	runCtx, cancelRun := context.WithCancel(context.Background())
+	startErrCh := make(chan error, 1)
+	go func() { startErrCh <- cancelSrv.Start(runCtx) }()
+	<-cancelSrv.Ready()
+	cancelRun()
+	if err := <-startErrCh; !errors.Is(err, context.Canceled) {
+		t.Fatalf("Start on ctx cancel = %v, want context.Canceled", err)
+	}
+	if cancelSrv.Health() || cancelFactory.byTopic("cancel-run").closes.Load() != 1 {
+		t.Fatal("expected server stopped and consumer closed on Start ctx cancel")
+	}
+
 	if err := srv.RegisterConsumer("", &fakeConsumer{}, mq.OperationHandler{}); !errors.Is(err, galamq.ErrEmptySubscription) {
 		t.Fatalf("empty key err = %v", err)
 	}

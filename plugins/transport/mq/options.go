@@ -45,7 +45,6 @@ type ServerOptions struct {
 // DefaultOptions 返回包含包默认值的 ServerOptions。
 func DefaultOptions() *ServerOptions {
 	return &ServerOptions{
-		codec:           encoding.GetCodec("json"),
 		codecName:       "json",
 		metadataHeaders: slices.Clone(server.DefaultMetadataHeaders),
 	}
@@ -69,12 +68,12 @@ func (o *ServerOptions) Apply(opts ...ServerOption) {
 	}
 }
 
-func (o *ServerOptions) resolveCodec() encoding.Codec {
-	if o.codec != nil {
-		return o.codec
+func resolveCodec(explicit encoding.Codec, name string) encoding.Codec {
+	if explicit != nil {
+		return explicit
 	}
-	if o.codecName != "" {
-		return encoding.GetCodec(o.codecName)
+	if name != "" {
+		return encoding.GetCodec(name)
 	}
 	return nil
 }
@@ -181,6 +180,7 @@ func (f SubOptionFunc) applySub(o *subOptions) {
 type subOptions struct {
 	key         string
 	codec       encoding.Codec
+	codecName   string
 	middlewares []middleware.Middleware
 }
 
@@ -212,6 +212,17 @@ func WithSubCodec(c encoding.Codec) SubOption {
 			return
 		}
 		o.codec = c
+		o.codecName = ""
+	})
+}
+
+// WithSubCodecName selects a registered encoding.Codec by name for a single
+// typed subscription.
+// WithSubCodecName 按注册名覆盖单条泛型订阅的编解码器。
+func WithSubCodecName(name string) SubOption {
+	return SubOptionFunc(func(o *subOptions) {
+		o.codec = nil
+		o.codecName = strings.ToLower(strings.TrimSpace(name))
 	})
 }
 
@@ -229,11 +240,10 @@ func WithSubMiddlewares(mws ...middleware.Middleware) SubOption {
 }
 
 func mergeConsumerConfig(defaults, cfg mq.ConsumerConfig) mq.ConsumerConfig {
-	if len(cfg.Addr) == 0 && len(defaults.Addr) > 0 {
-		cfg.Addr = slices.Clone(defaults.Addr)
-	} else {
-		cfg.Addr = slices.Clone(cfg.Addr)
+	if len(cfg.Addr) == 0 {
+		cfg.Addr = defaults.Addr
 	}
+	cfg.Addr = slices.Clone(cfg.Addr)
 	if cfg.Topic == "" {
 		cfg.Topic = defaults.Topic
 	}

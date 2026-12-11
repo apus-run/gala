@@ -32,23 +32,53 @@ func RegisterSubscriber[T any](
 	handler TypedHandler[T],
 	opts ...SubOption,
 ) error {
+	subOpts := applySubOptions(opts...)
+	raw, err := buildTypedHandler(srv, handler, &subOpts)
+	if err != nil {
+		return err
+	}
+	return srv.registerHandler(cfg, raw, subOpts)
+}
+
+// RegisterConsumerSubscriber registers a typed message subscriber bound to an
+// externally constructed mq.Consumer under key.
+// RegisterConsumerSubscriber 为外部传入的 mq.Consumer 注册泛型强类型订阅处理器。
+func RegisterConsumerSubscriber[T any](
+	srv *Server,
+	key string,
+	consumer mq.Consumer,
+	handler TypedHandler[T],
+	opts ...SubOption,
+) error {
+	subOpts := applySubOptions(opts...)
+	raw, err := buildTypedHandler(srv, handler, &subOpts)
+	if err != nil {
+		return err
+	}
+	return srv.registerConsumer(key, consumer, raw, subOpts)
+}
+
+func buildTypedHandler[T any](
+	srv *Server,
+	handler TypedHandler[T],
+	subOpts *subOptions,
+) (mq.ConsumerHandler, error) {
 	if srv == nil {
-		return ErrNilServer
+		return nil, ErrNilServer
 	}
 	if handler == nil {
-		return ErrNilHandler
+		return nil, ErrNilHandler
 	}
 
-	subOpts := applySubOptions(opts...)
-	codec := subOpts.codec
-	if codec == nil {
-		codec = srv.opts.resolveCodec()
+	codec := resolveCodec(subOpts.codec, subOpts.codecName)
+	if codec == nil && subOpts.codecName == "" {
+		codec = resolveCodec(srv.opts.codec, srv.opts.codecName)
 	}
 	if codec == nil {
-		return ErrNilCodec
+		return nil, ErrNilCodec
 	}
 
-	raw := handlerFunc(func(ctx context.Context, msg *mq.MessageExt) error {
+	return handlerFunc(func(ctx context.Context, msg *mq.MessageExt) error {
 		if msg == nil {
 			return ErrNilMessage
 		}
@@ -57,22 +87,23 @@ func RegisterSubscriber[T any](
 			return fmt.Errorf("mq transport: unmarshal topic %q (%s): %w", msg.Topic, codec.Name(), err)
 		}
 		return handler(ctx, msg, &payload)
-	})
-
-	return srv.RegisterHandler(cfg, raw, opts...)
+	}), nil
 }
 
 func (s *Server) wrapHandler(handler mq.ConsumerHandler, subMWs []middleware.Middleware) mq.ConsumerHandler {
 	wrapped := handler
 
-	mws := combineMiddlewares(s.opts.middlewares, subMWs)
-	if len(mws) > 0 {
-		chain := middleware.Chain(mws[0], mws[1:]...)
+	if n := len(s.opts.middlewares) + len(subMWs); n > 0 {
+		mws := make([]middleware.Middleware, 0, n)
+		mws = append(mws, s.opts.middlewares...)
+		mws = append(mws, subMWs...)
 		nextHandler := wrapped
+		endpoint := middleware.Chain(mws[0], mws[1:]...)(func(ctx context.Context, req any) (any, error) {
+			msg, _ := req.(*mq.MessageExt)
+			return nil, nextHandler.HandleMessage(ctx, msg)
+		})
 		wrapped = handlerFunc(func(ctx context.Context, msg *mq.MessageExt) error {
-			_, err := chain(func(ctx context.Context, _ any) (any, error) {
-				return nil, nextHandler.HandleMessage(ctx, msg)
-			})(ctx, msg)
+			_, err := endpoint(ctx, msg)
 			return err
 		})
 	}
@@ -92,17 +123,6 @@ func (s *Server) wrapHandler(handler mq.ConsumerHandler, subMWs []middleware.Mid
 		wrapped = mq.WithScope(wrapped)
 	}
 	return wrapped
-}
-
-func combineMiddlewares(serverMWs, subMWs []middleware.Middleware) []middleware.Middleware {
-	total := len(serverMWs) + len(subMWs)
-	if total == 0 {
-		return nil
-	}
-	out := make([]middleware.Middleware, 0, total)
-	out = append(out, serverMWs...)
-	out = append(out, subMWs...)
-	return out
 }
 
 func extractProperties(ctx context.Context, keys []server.HeaderKey, props map[string]string) context.Context {

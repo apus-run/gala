@@ -119,10 +119,16 @@ func TestServerPrebuiltConsumersHaveOneStartAttempt(t *testing.T) {
 					stop := startServerAsync(t, srv)
 					stop()
 				}
+				select {
+				case <-srv.Ready():
+					t.Fatal("Ready() should be reset and open after Stop/rollback")
+				default:
+				}
 				firstFactoryConsumer := factory.byTopic("factory")
 				started := make(chan error, 1)
 				go func() { started <- srv.Start(t.Context()) }()
 				synctest.Wait()
+				<-srv.Ready()
 				if !srv.Health() || factory.byTopic("factory") == firstFactoryConsumer {
 					t.Fatal("restart did not create a fresh factory consumer")
 				}

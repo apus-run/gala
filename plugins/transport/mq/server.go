@@ -91,7 +91,6 @@ type Server struct {
 	stopRequested bool
 
 	readyCh      chan struct{}
-	readyOnce    sync.Once
 	stopCh       chan struct{}
 	startingDone chan struct{}
 	stoppingDone chan struct{}
@@ -124,6 +123,13 @@ func NewServer(opts ...ServerOption) *Server {
 // mq.Factory / ConsumerBuilder.
 // RegisterHandler 使用配置的 mq.Factory / ConsumerBuilder 注册原始 mq.ConsumerHandler。
 func (s *Server) RegisterHandler(cfg mq.ConsumerConfig, handler mq.ConsumerHandler, opts ...SubOption) error {
+	return s.registerHandler(cfg, handler, applySubOptions(opts...))
+}
+
+func (s *Server) registerHandler(cfg mq.ConsumerConfig, handler mq.ConsumerHandler, subOpts subOptions) error {
+	if s == nil {
+		return ErrNilServer
+	}
 	if handler == nil {
 		return ErrNilHandler
 	}
@@ -132,7 +138,6 @@ func (s *Server) RegisterHandler(cfg mq.ConsumerConfig, handler mq.ConsumerHandl
 	}
 
 	merged := mergeConsumerConfig(s.opts.defaultCfg, cfg)
-	subOpts := applySubOptions(opts...)
 	key := deriveSubKey(subOpts.key, merged.Topic, merged.ConsumerGroup)
 	if key == "" {
 		return ErrEmptySubscription
@@ -150,6 +155,13 @@ func (s *Server) RegisterHandler(cfg mq.ConsumerConfig, handler mq.ConsumerHandl
 // RegisterConsumer 在 key 下托管一个只尝试启动一次的预构建消费者。可使用
 // RegisterHandler 在每次启动时创建新的消费者。
 func (s *Server) RegisterConsumer(key string, consumer mq.Consumer, handler mq.ConsumerHandler, opts ...SubOption) error {
+	return s.registerConsumer(key, consumer, handler, applySubOptions(opts...))
+}
+
+func (s *Server) registerConsumer(key string, consumer mq.Consumer, handler mq.ConsumerHandler, subOpts subOptions) error {
+	if s == nil {
+		return ErrNilServer
+	}
 	if key == "" {
 		return ErrEmptySubscription
 	}
@@ -160,7 +172,6 @@ func (s *Server) RegisterConsumer(key string, consumer mq.Consumer, handler mq.C
 		return ErrNilHandler
 	}
 
-	subOpts := applySubOptions(opts...)
 	return s.register(subSpec{
 		key:      key,
 		prebuilt: consumer,
@@ -173,6 +184,9 @@ func (s *Server) RegisterConsumer(key string, consumer mq.Consumer, handler mq.C
 // outside the lock.
 // Unsubscribe 按 key 退订：未启动时移除缓冲配置，运行期摘除并在锁外关闭活跃消费者。
 func (s *Server) Unsubscribe(key string) error {
+	if s == nil {
+		return ErrNilServer
+	}
 	if key == "" {
 		return ErrEmptySubscription
 	}
@@ -195,9 +209,9 @@ func (s *Server) Unsubscribe(key string) error {
 }
 
 // Start launches all buffered subscriptions, signals Ready, and blocks until
-// Stop or Close is called. Concurrent or repeated Start calls while starting
-// or running are idempotent no-ops returning nil.
-// Start 拉起所有缓冲订阅、发出 Ready 信号并阻塞直到 Stop 或 Close 被调用；
+// Stop or Close is called, or ctx is canceled. Concurrent or repeated Start
+// calls while starting or running are idempotent no-ops returning nil.
+// Start 拉起所有缓冲订阅、发出 Ready 信号并阻塞直到 Stop、Close 被调用或 ctx 取消；
 // 启动中或运行中的重复 Start 幂等返回 nil。
 func (s *Server) Start(ctx context.Context) error {
 	if ctx == nil {
@@ -303,11 +317,16 @@ func (s *Server) Start(ctx context.Context) error {
 			s.healthy.Store(true)
 			s.startingDone = nil
 			close(startingDone)
-			s.readyOnce.Do(func() { close(s.readyCh) })
+			close(s.readyCh)
 			s.mu.Unlock()
 
-			<-stopCh
-			return nil
+			select {
+			case <-stopCh:
+				return nil
+			case <-ctx.Done():
+				_ = s.Stop(context.Background())
+				return ctx.Err()
+			}
 		}
 		s.mu.Unlock()
 
@@ -406,6 +425,7 @@ func (s *Server) Stop(ctx context.Context) error {
 				s.lastStopErr = stopErr
 				s.state = stateStopped
 				s.stoppingDone = nil
+				s.readyCh = make(chan struct{})
 				close(stoppingDone)
 				s.mu.Unlock()
 			}()
@@ -433,6 +453,8 @@ func (s *Server) Close() error {
 // subscriptions and transitions to running.
 // Ready 返回在 Start 完成初始订阅拉起并进入运行态时关闭的通道。
 func (s *Server) Ready() <-chan struct{} {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	return s.readyCh
 }
 
