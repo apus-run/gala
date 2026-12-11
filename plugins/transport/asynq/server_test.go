@@ -3,6 +3,7 @@ package asynq
 import (
 	"context"
 	"errors"
+	"net"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -17,12 +18,11 @@ type fakeRunner struct {
 	shutdownBlock chan struct{}
 	startCalls    atomic.Int32
 	shutdownCalls atomic.Int32
-	stopCalls     atomic.Int32
 	mu            sync.Mutex
 	lastHandler   asynq.Handler
 }
 
-func (f *fakeRunner) Start(h asynq.Handler) error {
+func (f *fakeRunner) Start(_ context.Context, h asynq.Handler) error {
 	f.startCalls.Add(1)
 	if f.startDelay > 0 {
 		time.Sleep(f.startDelay)
@@ -43,10 +43,6 @@ func (f *fakeRunner) Shutdown() {
 	}
 }
 
-func (f *fakeRunner) Stop() {
-	f.stopCalls.Add(1)
-}
-
 func TestServerLifecycleAndRestart(t *testing.T) {
 	r := &fakeRunner{}
 	srv := NewServer(
@@ -56,7 +52,7 @@ func TestServerLifecycleAndRestart(t *testing.T) {
 		WithStrictPriority(true),
 		WithShutdownTimeout(5*time.Second),
 	)
-	srv.runnerFactory = func(asynq.RedisConnOpt, asynq.Config) workerRunner { return r }
+	srv.runnerFactory = func(asynq.RedisConnOpt, asynq.Config, time.Duration) workerRunner { return r }
 
 	if err := srv.HandleFunc("email:send", func(ctx context.Context, task *asynq.Task) error { return nil }); err != nil {
 		t.Fatalf("HandleFunc failed: %v", err)
@@ -103,23 +99,42 @@ func TestServerLifecycleAndRestart(t *testing.T) {
 	}
 }
 
-func TestStopTimeoutTriggersForceStop(t *testing.T) {
+func TestStopTimeoutCancelsActiveTask(t *testing.T) {
 	block := make(chan struct{})
 	r := &fakeRunner{shutdownBlock: block}
 	srv := NewServer(WithRedisAddr("127.0.0.1:6379"))
-	srv.runnerFactory = func(asynq.RedisConnOpt, asynq.Config) workerRunner { return r }
+	srv.runnerFactory = func(asynq.RedisConnOpt, asynq.Config, time.Duration) workerRunner { return r }
+	entered := make(chan context.Context, 1)
+	if err := srv.HandleFunc("wait", func(ctx context.Context, _ *asynq.Task) error {
+		entered <- ctx
+		<-ctx.Done()
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
 
 	startDone := make(chan error, 1)
 	go func() { startDone <- srv.Start(nil) }()
 	<-srv.Ready()
+	taskDone := make(chan error, 1)
+	go func() { taskDone <- r.lastHandler.ProcessTask(t.Context(), asynq.NewTask("wait", nil)) }()
+	work := <-entered
 
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
 	defer cancel()
+	if work.Err() != nil {
+		t.Fatal("task canceled before shutdown")
+	}
 	if err := srv.Stop(ctx); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("expected DeadlineExceeded, got %v", err)
 	}
-	if r.stopCalls.Load() != 1 {
-		t.Fatalf("expected runner.Stop() to be called once, got %d", r.stopCalls.Load())
+	select {
+	case err := <-taskDone:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("task returned %v, want context.Canceled", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("task remained active after the shutdown deadline")
 	}
 
 	// Start while stopping must return ErrServerStopping.
@@ -149,10 +164,11 @@ func TestStopTimeoutTriggersForceStop(t *testing.T) {
 
 func TestServerOptionsAndValidationBranches(t *testing.T) {
 	// defaultRunnerFactory smoke test (does not connect to Redis until Start).
-	realRunner := defaultRunnerFactory(asynq.RedisClientOpt{Addr: "127.0.0.1:6379"}, asynq.Config{Concurrency: 1})
+	realRunner := defaultRunnerFactory(asynq.RedisClientOpt{Addr: "127.0.0.1:6379"}, asynq.Config{Concurrency: 1}, time.Second)
 	if realRunner == nil {
 		t.Fatal("expected non-nil defaultRunnerFactory result")
 	}
+	realRunner.Shutdown()
 
 	var nilSrv *Server
 	if err := nilSrv.Handle("a", asynq.HandlerFunc(func(context.Context, *asynq.Task) error { return nil })); !errors.Is(err, ErrNilServer) {
@@ -228,7 +244,7 @@ func TestServerOptionsAndValidationBranches(t *testing.T) {
 	// Runner Start error transitions back to stateStopped.
 	boom := errors.New("start failed")
 	failSrv := NewServer(WithRedisAddr("127.0.0.1:6379"))
-	failSrv.runnerFactory = func(asynq.RedisConnOpt, asynq.Config) workerRunner {
+	failSrv.runnerFactory = func(asynq.RedisConnOpt, asynq.Config, time.Duration) workerRunner {
 		return &fakeRunner{startErr: boom}
 	}
 	if err := failSrv.Start(context.Background()); !errors.Is(err, boom) {
@@ -236,11 +252,82 @@ func TestServerOptionsAndValidationBranches(t *testing.T) {
 	}
 }
 
+func TestAsynqConfigCanBeReused(t *testing.T) {
+	shared := WithAsynqConfig(asynq.Config{})
+	for i, queue := range []string{"orders", "mail"} {
+		srv := NewServer(WithConcurrency(i+1), WithQueues(map[string]int{queue: 1}),
+			WithStrictPriority(i == 0), WithShutdownTimeout(time.Duration(i+1)*time.Second), shared)
+		cfg := srv.opts.asynqConfig
+		if len(cfg.Queues) != 1 || cfg.Queues[queue] != 1 || cfg.Concurrency != i+1 ||
+			cfg.StrictPriority != (i == 0) || cfg.ShutdownTimeout != time.Duration(i+1)*time.Second {
+			t.Fatalf("config for %s inherited settings from another worker: %+v", queue, cfg)
+		}
+	}
+}
+
+func TestWorkerHealthTracksRedisAndForwardsChecks(t *testing.T) {
+	var check func(error)
+	var reported error
+	srv := NewServer(WithRedisAddr("unused"), WithAsynqConfig(asynq.Config{
+		HealthCheckFunc: func(err error) { reported = err },
+	}))
+	srv.runnerFactory = func(_ asynq.RedisConnOpt, cfg asynq.Config, _ time.Duration) workerRunner {
+		check = cfg.HealthCheckFunc
+		return &fakeRunner{}
+	}
+	done := make(chan error, 1)
+	go func() { done <- srv.Start(t.Context()) }()
+	<-srv.Ready()
+	offline := errors.New("Redis offline")
+	check(offline)
+	if srv.Health() || reported != offline {
+		t.Fatal("Redis failure was not reflected in Health and the configured callback")
+	}
+	check(nil)
+	if !srv.Health() || reported != nil {
+		t.Fatal("Redis recovery was not reflected in Health and the configured callback")
+	}
+	if err := srv.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	check(nil)
+	if srv.Health() {
+		t.Fatal("late health check revived a stopped worker")
+	}
+}
+
+func TestWorkerRequiresRedisBeforeReady(t *testing.T) {
+	// A TCP listener that never speaks Redis must not make the worker ready.
+	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lis.Close()
+	srv := NewServer(WithRedisAddr(lis.Addr().String()))
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	ready := srv.Ready()
+	if err := srv.Start(ctx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Start() = %v, want startup deadline", err)
+	}
+	if srv.Health() {
+		t.Fatal("Redis probe failed but worker reported healthy")
+	}
+	select {
+	case <-ready:
+		t.Fatal("Redis probe failed but worker signaled ready")
+	default:
+	}
+}
+
 func TestStartIdempotentCtxCancelAndStopWhileStarting(t *testing.T) {
 	// 1. Idempotent Start while running + ctx cancel triggers Stop.
 	r1 := &fakeRunner{}
 	srv1 := NewServer(WithRedisAddr("127.0.0.1:6379"))
-	srv1.runnerFactory = func(asynq.RedisConnOpt, asynq.Config) workerRunner { return r1 }
+	srv1.runnerFactory = func(asynq.RedisConnOpt, asynq.Config, time.Duration) workerRunner { return r1 }
 
 	ctx, cancel := context.WithCancel(context.Background())
 	errCh := make(chan error, 1)
@@ -259,7 +346,7 @@ func TestStartIdempotentCtxCancelAndStopWhileStarting(t *testing.T) {
 	// 2. Stop while stateStarting: timeout path + wait-for-startDone path.
 	r2 := &fakeRunner{startDelay: 80 * time.Millisecond}
 	srv2 := NewServer(WithRedisAddr("127.0.0.1:6379"))
-	srv2.runnerFactory = func(asynq.RedisConnOpt, asynq.Config) workerRunner { return r2 }
+	srv2.runnerFactory = func(asynq.RedisConnOpt, asynq.Config, time.Duration) workerRunner { return r2 }
 
 	startCh := make(chan error, 1)
 	go func() { startCh <- srv2.Start(context.Background()) }()

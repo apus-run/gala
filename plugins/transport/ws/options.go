@@ -30,9 +30,9 @@ const (
 // FilterFunc 在 WebSocket 升级处理器外层包裹 http.Handler，适合升级前鉴权、CORS 与限流。
 type FilterFunc func(http.Handler) http.Handler
 
-// ConnectHandler is invoked after a WebSocket connection is upgraded and
-// registered. Returning a non-nil error closes the session immediately.
-// ConnectHandler 在连接升级并登记后触发；返回非 nil 错误会立即关闭会话。
+// ConnectHandler can send directly through its Session. Server lookups and
+// broadcasts include the session after this callback succeeds.
+// ConnectHandler 可直接通过 Session 发送消息。回调成功后会话才参与查询和广播。
 type ConnectHandler func(s *Session) error
 
 // MessageHandler processes each incoming TextMessage or BinaryMessage frame.

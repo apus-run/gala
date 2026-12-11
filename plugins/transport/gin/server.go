@@ -72,9 +72,9 @@ func NewServer(opts ...ServerOption) *Server {
 	}
 
 	var handler http.Handler = engine
-	if o.engine != nil && len(engine.Routes()) > 0 {
-		// Existing routes already have their handler chains. Wrap the engine so
-		// every route, including routes added later, uses the same middleware.
+	if o.engine != nil {
+		// Groups capture their handler chain when created, even before the
+		// first route is registered. Wrap every externally supplied engine.
 		if len(o.middlewares) > 0 {
 			handler = bridgeHTTPMiddlewares(handler, o.middlewares, o.errorEncoder)
 		}

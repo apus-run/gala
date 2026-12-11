@@ -274,10 +274,35 @@ func TestServerPingInterval(t *testing.T) {
 	}
 }
 
+func TestOnConnectCanSendBeyondQueueCapacity(t *testing.T) {
+	_, endpoint, _ := startTestServer(t, WithSendBufferSize(1), WithOnConnect(func(s *Session) error {
+		ctx, cancel := context.WithTimeout(s.Context(), 2*time.Second)
+		defer cancel()
+		for _, msg := range []string{"welcome", "snapshot"} {
+			if err := s.Send(ctx, TextMessage, []byte(msg)); err != nil {
+				return err
+			}
+		}
+		return nil
+	}))
+	conn := dialSession(t, endpoint+"/ws", nil)
+	for _, want := range []string{"welcome", "snapshot"} {
+		_, got, err := conn.ReadMessage()
+		if err != nil || string(got) != want {
+			t.Fatalf("read %q, %v, want %q", got, err, want)
+		}
+	}
+}
+
 func TestOnConnectRejectsWithoutDisconnect(t *testing.T) {
 	var discCount atomic.Int32
+	entered := make(chan string, 1)
+	release := make(chan struct{})
+	reject := sync.OnceFunc(func() { close(release) })
 	srv, wsBase, cleanup := startTestServer(t,
-		WithOnConnect(func(*Session) error {
+		WithOnConnect(func(session *Session) error {
+			entered <- session.ID()
+			<-release
 			return errors.New("rejected")
 		}),
 		WithOnDisconnect(func(*Session, error) {
@@ -285,6 +310,7 @@ func TestOnConnectRejectsWithoutDisconnect(t *testing.T) {
 		}),
 	)
 	defer cleanup()
+	defer reject()
 
 	conn, _, err := websocket.DefaultDialer.Dial(wsBase+"/ws", nil)
 	if err != nil {
@@ -292,6 +318,11 @@ func TestOnConnectRejectsWithoutDisconnect(t *testing.T) {
 	}
 	defer conn.Close()
 
+	id := awaitValue(t, entered)
+	if _, visible := srv.Session(id); visible || srv.Broadcast(TextMessage, []byte("update")) != 0 {
+		t.Fatal("pending session was visible before acceptance")
+	}
+	reject()
 	if _, _, err := conn.ReadMessage(); err == nil {
 		t.Fatal("expected connection to close after OnConnect rejection")
 	}

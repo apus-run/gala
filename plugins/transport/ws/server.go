@@ -197,6 +197,9 @@ func (s *Server) HTTPServer() *http.Server {
 func (s *Server) Session(id string) (*Session, bool) {
 	s.mu.RLock()
 	sess, ok := s.sessions[id]
+	if ok && sess.connecting {
+		sess, ok = nil, false
+	}
 	s.mu.RUnlock()
 	return sess, ok
 }
@@ -217,7 +220,7 @@ func (s *Server) RangeSessions(fn func(*Session) bool) {
 	if fn == nil {
 		return
 	}
-	for _, sess := range s.snapshotSessions() {
+	for _, sess := range s.snapshotSessions(false) {
 		if !fn(sess) {
 			return
 		}
@@ -250,7 +253,7 @@ func (s *Server) TrySend(id string, msgType int, data []byte) error {
 // Slow consumers with full buffers are skipped without blocking the caller.
 // Broadcast 以非阻塞方式向所有活跃会话广播消息帧，返回成功入队的会话数，慢消费者不会阻塞广播。
 func (s *Server) Broadcast(msgType int, data []byte) int {
-	sessions := s.snapshotSessions()
+	sessions := s.snapshotSessions(false)
 	if len(sessions) == 0 {
 		return 0
 	}
@@ -302,11 +305,14 @@ func (s *Server) handleUpgrade(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer s.wg.Done()
-	pumpsStarted := false
+	// OnConnect may send more frames than fit in the outbound queue.
+	sess.writer.Go(sess.writePump)
+	readerStarted := false
 	connected := false
 	defer func() {
-		if !pumpsStarted {
+		if !readerStarted {
 			_ = sess.closeWithCode(websocket.CloseGoingAway, "session ended before startup", nil)
+			sess.writer.Wait()
 			if connected {
 				sess.notifyDisconnect()
 			}
@@ -329,8 +335,13 @@ func (s *Server) handleUpgrade(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if !s.stopping.Load() && sess.Context().Err() == nil {
-		sess.start(&s.wg)
-		pumpsStarted = true
+		sess.connecting = false
+		s.wg.Go(func() {
+			sess.readPump()
+			sess.writer.Wait()
+			sess.notifyDisconnect()
+		})
+		readerStarted = true
 	}
 }
 
@@ -344,6 +355,7 @@ func (s *Server) addSession(sess *Session) (replaced *Session, ok bool) {
 	if !exists && s.opts.maxSessions > 0 && len(s.sessions) >= s.opts.maxSessions {
 		return nil, false
 	}
+	sess.connecting = s.opts.onConnect != nil
 	s.sessions[sess.id] = sess
 	s.wg.Add(1) // Track OnConnect before the connection can appear in a shutdown snapshot.
 	return old, true
@@ -357,11 +369,13 @@ func (s *Server) removeSession(sess *Session) {
 	s.mu.Unlock()
 }
 
-func (s *Server) snapshotSessions() []*Session {
+func (s *Server) snapshotSessions(includeConnecting bool) []*Session {
 	s.mu.RLock()
 	list := make([]*Session, 0, len(s.sessions))
 	for _, sess := range s.sessions {
-		list = append(list, sess)
+		if includeConnecting || !sess.connecting {
+			list = append(list, sess)
+		}
 	}
 	s.mu.RUnlock()
 	return list
@@ -370,7 +384,7 @@ func (s *Server) snapshotSessions() []*Session {
 func (s *Server) closeAllSessions(ctx context.Context, code int, reason string) {
 	ctx, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
-	for _, sess := range s.snapshotSessions() {
+	for _, sess := range s.snapshotSessions(true) {
 		_ = sess.closeWithContext(ctx, code, reason, nil)
 	}
 }

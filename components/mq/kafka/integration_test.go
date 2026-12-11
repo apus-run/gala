@@ -158,7 +158,7 @@ func TestKafkaProtocolRetryAndCommit(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
 	}
-	if err := consumer.Close(); err != nil {
+	if err := consumer.(*Consumer).Drain(ctx); err != nil {
 		t.Fatal(err)
 	}
 	if !reflect.DeepEqual(attempts, []string{"first", "first", "second", "third"}) {

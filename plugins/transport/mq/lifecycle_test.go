@@ -9,6 +9,7 @@ import (
 
 	"github.com/apus-run/gala/components/mq"
 	galamq "github.com/apus-run/gala/plugins/transport/mq"
+	"github.com/apus-run/gala/server"
 )
 
 type supervisedConsumer struct {
@@ -367,10 +368,14 @@ func TestServerStopStartsAllDrainsWithinCallerBudget(t *testing.T) {
 		srv := galamq.NewServer()
 		entered := make(chan context.Context, 2)
 		release := make(chan struct{})
+		commitErr := errors.New("commit rejected during drain")
 		for _, key := range []string{"one", "two"} {
 			consumer := &drainingConsumer{drain: func(ctx context.Context) error {
 				entered <- ctx
 				<-release
+				if key == "one" {
+					return commitErr
+				}
 				return nil
 			}}
 			consumer.onClose = func(*fakeConsumer) error {
@@ -381,8 +386,15 @@ func TestServerStopStartsAllDrainsWithinCallerBudget(t *testing.T) {
 			}
 		}
 		started := make(chan error, 1)
-		go func() { started <- srv.Start(t.Context()) }()
+		lifecycle, cancelLifecycle := context.WithCancel(t.Context())
+		defer cancelLifecycle()
+		go func() { started <- srv.Start(server.WithRequestBaseContext(lifecycle, t.Context())) }()
 		<-srv.Ready()
+		cancelLifecycle()
+		synctest.Wait()
+		if !srv.Health() {
+			t.Fatal("lifecycle cancellation bypassed Gala's explicit drain budget")
+		}
 		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 		defer cancel()
 		stopped := make(chan error, 1)
@@ -400,8 +412,8 @@ func TestServerStopStartsAllDrainsWithinCallerBudget(t *testing.T) {
 			}
 		}
 		close(release)
-		if err := <-stopped; err != nil {
-			t.Fatal(err)
+		if err := <-stopped; !errors.Is(err, commitErr) {
+			t.Fatalf("Stop() = %v, want drain commit error", err)
 		}
 		if err := <-started; err != nil {
 			t.Fatal(err)

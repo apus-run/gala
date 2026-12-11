@@ -25,6 +25,7 @@ type ServerOptions struct {
 	middlewares        []middleware.Middleware
 	disableScope       bool
 	retryOnDecodeError bool
+	queueHealthTimeout time.Duration
 }
 
 func defaultServerOptions() ServerOptions {
@@ -32,7 +33,8 @@ func defaultServerOptions() ServerOptions {
 		asynqConfig: asynq.Config{
 			Concurrency: 10,
 		},
-		codecName: "json",
+		codecName:          "json",
+		queueHealthTimeout: time.Second,
 	}
 }
 
@@ -49,8 +51,31 @@ func resolveCodec(explicit encoding.Codec, name string) encoding.Codec {
 // WithRedisConnOpt 直接注入 asynq.RedisConnOpt（支持单机 / Cluster / Sentinel / Failover）。
 func WithRedisConnOpt(opt asynq.RedisConnOpt) ServerOption {
 	return func(o *ServerOptions) {
-		o.redisConnOpt = opt
+		switch c := opt.(type) {
+		case asynq.RedisClusterClientOpt:
+			o.redisConnOpt = RedisClusterConnOpt{RedisClusterClientOpt: c}
+		case *asynq.RedisClusterClientOpt:
+			if c == nil {
+				o.redisConnOpt = nil
+			} else {
+				o.redisConnOpt = RedisClusterConnOpt{RedisClusterClientOpt: *c}
+			}
+		default:
+			o.redisConnOpt = opt
+		}
 		o.redisErr = nil
+	}
+}
+
+// WithQueueHealthCheckTimeout bounds a complete Cluster queue check (default 1s).
+// The Redis user needs SET on asynq:{<queue>}:healthcheck for each queue.
+// WithAsynqConfig's HealthCheckInterval controls how often it runs (Cluster default 1s).
+// WithQueueHealthCheckTimeout 设置全部目标队列共享的探测超时，默认 1 秒。
+func WithQueueHealthCheckTimeout(d time.Duration) ServerOption {
+	return func(o *ServerOptions) {
+		if d > 0 {
+			o.queueHealthTimeout = d
+		}
 	}
 }
 
@@ -77,8 +102,9 @@ func WithRedisURI(uri string) ServerOption {
 }
 
 // WithAsynqConfig 透传原生 asynq.Config；未在 cfg 中显式设置的并发、队列、优先级与停机超时会保留已有配置。
-func WithAsynqConfig(cfg asynq.Config) ServerOption {
+func WithAsynqConfig(config asynq.Config) ServerOption {
 	return func(o *ServerOptions) {
+		cfg := config
 		if cfg.Concurrency <= 0 {
 			cfg.Concurrency = o.asynqConfig.Concurrency
 		}

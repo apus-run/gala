@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"reflect"
+	"strings"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -235,12 +236,17 @@ func TestConsumerCloseCancelsHandler(t *testing.T) {
 }
 
 func TestConsumerDrain(t *testing.T) {
-	for _, expire := range []bool{false, true} {
-		name := "commit within grace"
-		if expire {
-			name = "cancel on deadline"
-		}
-		t.Run(name, func(t *testing.T) {
+	commitFailed := errors.New("broker rejected offset commit")
+	for _, tc := range []struct {
+		name      string
+		expire    bool
+		commitErr error
+	}{
+		{name: "commit within grace"},
+		{name: "report rejected commit", commitErr: commitFailed},
+		{name: "cancel on deadline", expire: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				polled, processing := make(chan context.Context, 1), make(chan context.Context, 1)
 				release := make(chan struct{})
@@ -257,6 +263,9 @@ func TestConsumerDrain(t *testing.T) {
 					},
 					commit: func(ctx context.Context, _ ...*kgo.Record) error {
 						commits++
+						if tc.commitErr != nil {
+							return tc.commitErr
+						}
 						return ctx.Err()
 					},
 				}
@@ -279,8 +288,8 @@ func TestConsumerDrain(t *testing.T) {
 					t.Errorf("handler was canceled before the grace deadline: %v", workCtx.Err())
 				}
 				wantCommits := 1
-				var wantErr error
-				if expire {
+				wantErr := tc.commitErr
+				if tc.expire {
 					time.Sleep(time.Second)
 					synctest.Wait()
 					if workCtx.Err() == nil {
@@ -289,8 +298,12 @@ func TestConsumerDrain(t *testing.T) {
 					wantCommits, wantErr = 0, context.DeadlineExceeded
 				}
 				close(release)
-				if err := <-drained; !errors.Is(err, wantErr) {
-					t.Errorf("Drain() = %v, want %v", err, wantErr)
+				err := <-drained
+				if !errors.Is(err, wantErr) {
+					t.Fatalf("Drain() = %v, want %v", err, wantErr)
+				}
+				if tc.commitErr != nil && !strings.Contains(err.Error(), "events:0:0") {
+					t.Fatalf("Drain() lost the uncommitted record ID: %v", err)
 				}
 				if polls != 1 || commits != wantCommits {
 					t.Fatalf("polls=%d commits=%d, want 1 and %d", polls, commits, wantCommits)

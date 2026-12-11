@@ -70,7 +70,8 @@ type Session struct {
 	causeMu    sync.Mutex
 	closeCause error
 
-	wg sync.WaitGroup
+	connecting bool // guarded by Server.mu
+	writer     sync.WaitGroup
 }
 
 func newSession(
@@ -258,22 +259,6 @@ func closeControlTimeout(writeWait time.Duration) time.Duration {
 	return time.Second
 }
 
-// start launches readPump and writePump and invokes onDisconnect exactly once
-// after both pumps exit. serverWG is decremented only after onDisconnect returns.
-// start 启动读写泵，在双泵均退出后至多触发一次 onDisconnect，并随后递减 serverWG。
-func (s *Session) start(serverWG *sync.WaitGroup) {
-	s.wg.Add(2)
-	serverWG.Add(1)
-
-	go s.writePump()
-	go func() {
-		defer serverWG.Done()
-		s.readPump()
-		s.wg.Wait()
-		s.notifyDisconnect()
-	}()
-}
-
 func (s *Session) notifyDisconnect() {
 	if s.onDisconnect != nil {
 		_ = callHook("OnDisconnect", func() error {
@@ -284,8 +269,6 @@ func (s *Session) notifyDisconnect() {
 }
 
 func (s *Session) readPump() {
-	defer s.wg.Done()
-
 	if s.readLimit > 0 {
 		s.conn.SetReadLimit(s.readLimit)
 	}
@@ -351,8 +334,6 @@ func callHook(name string, fn func() error) (err error) {
 }
 
 func (s *Session) writePump() {
-	defer s.wg.Done()
-
 	var ticker *time.Ticker
 	var tickCh <-chan time.Time
 	if s.pingInterval > 0 {

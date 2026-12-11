@@ -13,8 +13,8 @@ import (
 type routePatternKey struct{}
 
 // RoutePatternFromContext returns the matched Gin route template (e.g.
-// "/users/:id") stored by the bridged middleware layer. An injected engine
-// with pre-registered routes runs Gala middleware before route matching.
+// "/users/:id") stored by the bridged middleware layer. Injected engines
+// run Gala middleware before route matching.
 // RoutePatternFromContext 返回桥接中间件层写入的低基数 Gin 路由模板（如 "/users/:id"）。
 func RoutePatternFromContext(ctx context.Context) (string, bool) {
 	if ctx == nil {

@@ -3,10 +3,13 @@ package asynq
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"sync"
+	"time"
 
 	"github.com/hibiken/asynq"
+	"github.com/redis/go-redis/v9"
 
 	"github.com/apus-run/gala/pkg/scope"
 	"github.com/apus-run/gala/server"
@@ -43,15 +46,51 @@ const (
 
 // workerRunner 解耦底层 *asynq.Server，支持离线单测与状态机属性测试。
 type workerRunner interface {
-	Start(handler asynq.Handler) error
+	Start(context.Context, asynq.Handler) error
 	Shutdown()
-	Stop()
 }
 
-type runnerFactory func(asynq.RedisConnOpt, asynq.Config) workerRunner
+type runnerFactory func(asynq.RedisConnOpt, asynq.Config, time.Duration) workerRunner
 
-func defaultRunnerFactory(opt asynq.RedisConnOpt, cfg asynq.Config) workerRunner {
-	return asynq.NewServer(opt, cfg)
+func defaultRunnerFactory(opt asynq.RedisConnOpt, cfg asynq.Config, queueHealthTimeout time.Duration) workerRunner {
+	client := opt.MakeRedisClient().(redis.UniversalClient)
+	if cluster, ok := client.(*redis.ClusterClient); ok {
+		if cfg.HealthCheckInterval <= 0 {
+			cfg.HealthCheckInterval = time.Second
+		}
+		client = &queueHealthClient{ClusterClient: cluster, keys: queueProbeKeys(cfg.Queues), timeout: queueHealthTimeout}
+	}
+	return &redisWorker{Server: asynq.NewServerFromRedisClient(client, cfg), client: client}
+}
+
+// Probe the same pool the worker will use before it can dequeue a task.
+type redisWorker struct {
+	*asynq.Server
+	client redis.UniversalClient
+}
+
+func (w *redisWorker) Start(ctx context.Context, handler asynq.Handler) error {
+	probe, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	result := make(chan error, 1)
+	go func() { result <- w.client.Ping(probe).Err() }()
+	select {
+	case err := <-result:
+		if err != nil {
+			return fmt.Errorf("asynq: Redis ping: %w", err)
+		}
+	case <-probe.Done():
+		return probe.Err()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return w.Server.Start(handler)
+}
+
+func (w *redisWorker) Shutdown() {
+	w.Server.Shutdown()
+	_ = w.client.Close()
 }
 
 // Server 将 hibiken/asynq Worker 适配为 gala server.Server。
@@ -68,6 +107,8 @@ type Server struct {
 	startDone     chan struct{}
 	stoppingDone  chan struct{}
 	stopRequested bool
+	cancelStartup context.CancelFunc
+	cancelTasks   context.CancelFunc
 	ready         chan struct{}
 }
 
@@ -157,6 +198,26 @@ func (s *Server) wrapHandler(next asynq.Handler, taskMws []middleware.Middleware
 	})
 }
 
+// Each run has a separate cancellation signal. Keep Asynq's task context,
+// including its deadline, metadata and any caller-supplied BaseContext.
+func (s *Server) taskHandler() (asynq.Handler, context.CancelFunc) {
+	tasks, cancelTasks := context.WithCancel(context.Background())
+	handler := asynq.HandlerFunc(func(ctx context.Context, task *asynq.Task) error {
+		ctx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		stop := context.AfterFunc(tasks, cancel)
+		defer stop()
+		if err := tasks.Err(); err != nil {
+			return err
+		}
+		if err := s.mux.ProcessTask(ctx, task); err != nil {
+			return err
+		}
+		return ctx.Err()
+	})
+	return handler, cancelTasks
+}
+
 // Start 启动 Asynq Worker 并阻塞，直到 Stop 被调用或 ctx 取消。
 func (s *Server) Start(ctx context.Context) error {
 	if ctx == nil {
@@ -192,14 +253,35 @@ func (s *Server) Start(ctx context.Context) error {
 	stopCh := make(chan struct{})
 	s.startDone = startDone
 	s.stopCh = stopCh
-	runner := s.runnerFactory(s.opts.redisConnOpt, s.opts.asynqConfig)
+	startup, cancelStartup := context.WithCancel(ctx)
+	s.cancelStartup = cancelStartup
+	cfg := s.opts.asynqConfig
+	onHealth := cfg.HealthCheckFunc
+	cfg.HealthCheckFunc = func(err error) {
+		s.mu.Lock()
+		if s.stopCh == stopCh && s.state == stateRunning {
+			s.healthy = err == nil
+		}
+		s.mu.Unlock()
+		if onHealth != nil {
+			onHealth(err)
+		}
+	}
 	s.mu.Unlock()
 
-	err := runner.Start(s.mux)
+	runner := s.runnerFactory(s.opts.redisConnOpt, cfg, s.opts.queueHealthTimeout)
+	handler, cancelTasks := s.taskHandler()
+	err := runner.Start(startup, handler)
+	cancelStartup()
+	if err != nil {
+		cancelTasks()
+		runner.Shutdown()
+	}
 
 	s.mu.Lock()
 	close(startDone)
 	s.startDone = nil
+	s.cancelStartup = nil
 	if err != nil {
 		s.state = stateStopped
 		s.stopCh = nil
@@ -208,6 +290,7 @@ func (s *Server) Start(ctx context.Context) error {
 	}
 
 	s.runner = runner
+	s.cancelTasks = cancelTasks
 	s.state = stateRunning
 	if s.stopRequested {
 		s.mu.Unlock()
@@ -218,16 +301,18 @@ func (s *Server) Start(ctx context.Context) error {
 	close(s.ready)
 	s.mu.Unlock()
 
+	base := server.RequestBaseContext(ctx)
 	select {
 	case <-stopCh:
 		return nil
-	case <-ctx.Done():
+	case <-base.Done():
+		cancelTasks()
 		_ = s.Stop(context.Background())
-		return ctx.Err()
+		return base.Err()
 	}
 }
 
-// Stop 优雅停止 Worker；若 ctx 先到期则调用 runner.Stop() 强制停止并返回 ctx.Err()。
+// Stop 优雅停止 Worker，超过调用方的停机期限时取消在途任务。
 func (s *Server) Stop(ctx context.Context) error {
 	if ctx == nil {
 		ctx = context.Background()
@@ -242,6 +327,7 @@ func (s *Server) Stop(ctx context.Context) error {
 
 		case stateStarting:
 			s.stopRequested = true
+			s.cancelStartup()
 			ch := s.startDone
 			s.mu.Unlock()
 			select {
@@ -268,6 +354,8 @@ func (s *Server) Stop(ctx context.Context) error {
 			s.stopCh = nil
 			runner := s.runner
 			s.runner = nil
+			cancelTasks := s.cancelTasks
+			s.cancelTasks = nil
 			done := make(chan struct{})
 			s.stoppingDone = done
 			s.mu.Unlock()
@@ -278,6 +366,7 @@ func (s *Server) Stop(ctx context.Context) error {
 
 			go func() {
 				runner.Shutdown()
+				cancelTasks()
 				s.mu.Lock()
 				s.state = stateStopped
 				s.stoppingDone = nil
@@ -290,7 +379,7 @@ func (s *Server) Stop(ctx context.Context) error {
 			case <-done:
 				return nil
 			case <-ctx.Done():
-				runner.Stop()
+				cancelTasks()
 				return ctx.Err()
 			}
 		}

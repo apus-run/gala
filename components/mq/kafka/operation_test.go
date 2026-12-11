@@ -31,7 +31,9 @@ func TestOperationSurvivesDeadLetterAndRepublish(t *testing.T) {
 	var commits []int64
 	c := Consumer{client: poisonClient(&commits, func(rs ...*kgo.Record) error { dead = append(dead, rs...); return nil }), maxRetries: 1, deadLetter: "payments.dlq"}
 	failed := errors.New("retry")
-	if c.skip(t.Context(), r, failed) || !c.skip(t.Context(), r, failed) || len(dead) != 1 {
+	first, firstErr := c.skip(t.Context(), r, failed)
+	second, secondErr := c.skip(t.Context(), r, failed)
+	if first || firstErr != nil || !second || secondErr != nil || len(dead) != 1 {
 		t.Fatal("did not dead-letter on retry")
 	}
 	replay := fromRecord(dead[0])

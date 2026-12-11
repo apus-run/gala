@@ -122,8 +122,8 @@ func (c *Consumer) close(grace context.Context) error {
 	return c.Err()
 }
 
-// Err reports a terminal fetch error; handler/commit failures are retried.
-// Err 返回导致终止的拉取错误；处理器与提交失败会被重试。
+// Err reports a terminal fetch error or a commit failure during shutdown.
+// Err 返回导致终止的拉取错误或停机期间的位点提交错误。
 func (c *Consumer) Err() error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -166,6 +166,17 @@ func (c *Consumer) run(pollCtx, workCtx context.Context, handler mq.ConsumerHand
 	defer c.cancelPoll()
 	defer c.cancelWork()
 	defer close(c.exited)
+	var retryErr error
+	defer func() {
+		commit, ok := errors.AsType[*offsetCommitError](retryErr)
+		if !ok || pollCtx.Err() == nil {
+			return
+		}
+		c.mu.Lock()
+		c.err = errors.Join(c.err, fmt.Errorf("record %s: %w", commit.id, commit))
+		c.mu.Unlock()
+		slog.ErrorContext(pollCtx, "kafka offset commit failed during shutdown", "message_id", commit.id, "error", commit.err)
+	}()
 	for pollCtx.Err() == nil {
 		fetches := c.client.PollRecords(pollCtx, 1)
 		if pollCtx.Err() != nil {
@@ -188,12 +199,21 @@ func (c *Consumer) run(pollCtx, workCtx context.Context, handler mq.ConsumerHand
 		}
 		var failed bool
 		for _, record := range fetches.Records() {
-			if err := c.process(workCtx, handler, record); err != nil {
+			retryErr = c.process(workCtx, handler, record)
+			if retryErr != nil {
 				if pollCtx.Err() != nil {
 					break // Leave unsuccessful deliveries uncommitted on shutdown.
 				}
-				if c.skip(pollCtx, record, err) {
+				skipped, commitErr := c.skip(pollCtx, record, retryErr)
+				if skipped {
+					retryErr = nil
 					continue
+				}
+				if commitErr != nil {
+					retryErr = commitErr
+				}
+				if pollCtx.Err() != nil {
+					break
 				}
 				// Rewind while rebalance is blocked and no commit is in flight.
 				// Never poll past a failed record and later commit over its offset.
@@ -203,7 +223,7 @@ func (c *Consumer) run(pollCtx, workCtx context.Context, handler mq.ConsumerHand
 					record.Topic: {record.Partition: {Epoch: record.LeaderEpoch, Offset: record.Offset}},
 				})
 				if pollCtx.Err() == nil {
-					slog.ErrorContext(pollCtx, "kafka message will retry", "message_id", recordID(record), "error", err)
+					slog.ErrorContext(pollCtx, "kafka message will retry", "message_id", recordID(record), "error", retryErr)
 				}
 				failed = true
 				break
@@ -243,18 +263,18 @@ func recoverableFetchError(err error) bool {
 // it.
 // skip 判断失败记录是否已耗尽重试并被移开（转死信或丢弃）且已提交。
 // 返回 false 时调用方继续重试该记录。
-func (c *Consumer) skip(ctx context.Context, record *kgo.Record, cause error) bool {
+func (c *Consumer) skip(ctx context.Context, record *kgo.Record, cause error) (bool, error) {
 	// Shutdown is not the record's fault
 	// 关闭不是这条记录的问题
 	if c.maxRetries <= 0 || ctx.Err() != nil {
-		return false
+		return false, nil
 	}
 	id := recordID(record)
 	if id != c.failing {
 		c.failing, c.attempts = id, 0
 	}
 	if c.attempts++; c.attempts <= c.maxRetries {
-		return false
+		return false, nil
 	}
 	if c.deadLetter != "" {
 		dead := &kgo.Record{Topic: c.deadLetter, Key: record.Key, Value: record.Value,
@@ -263,15 +283,30 @@ func (c *Consumer) skip(ctx context.Context, record *kgo.Record, cause error) bo
 				kgo.RecordHeader{Key: "dlq-error", Value: []byte(cause.Error())})}
 		if err := c.client.ProduceSync(ctx, dead).FirstErr(); err != nil {
 			slog.ErrorContext(ctx, "kafka dead-letter failed, will retry", "message_id", id, "error", err)
-			return false
+			return false, nil
 		}
 	}
-	if err := c.client.CommitRecords(ctx, record); err != nil {
-		return false
+	if err := c.commit(ctx, record); err != nil {
+		return false, err
 	}
 	slog.WarnContext(ctx, "kafka message skipped after retries", "message_id", id, "dead_letter", c.deadLetter, "error", cause)
 	c.failing = ""
-	return true
+	return true, nil
+}
+
+type offsetCommitError struct {
+	id  string
+	err error
+}
+
+func (e *offsetCommitError) Error() string { return "kafka: commit: " + e.err.Error() }
+func (e *offsetCommitError) Unwrap() error { return e.err }
+
+func (c *Consumer) commit(ctx context.Context, record *kgo.Record) error {
+	if err := c.client.CommitRecords(ctx, record); err != nil {
+		return &offsetCommitError{id: recordID(record), err: err}
+	}
+	return nil
 }
 
 func (c *Consumer) process(ctx context.Context, handler mq.ConsumerHandler, record *kgo.Record) (err error) {
@@ -293,8 +328,5 @@ func (c *Consumer) process(ctx context.Context, handler mq.ConsumerHandler, reco
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := c.client.CommitRecords(ctx, record); err != nil {
-		return fmt.Errorf("kafka: commit: %w", err)
-	}
-	return nil
+	return c.commit(ctx, record)
 }

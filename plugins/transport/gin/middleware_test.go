@@ -113,6 +113,32 @@ func TestFiltersOrderAndConsistency(t *testing.T) {
 	}
 }
 
+func TestMiddlewareCoversExistingGroupOnEmptyEngine(t *testing.T) {
+	engine := gin.New()
+	group := engine.Group("/early")
+	calls := 0
+	srv := galagin.NewServer(galagin.WithEngine(engine), galagin.WithRequestTimeout(time.Second),
+		galagin.WithMiddlewares(func(next middleware.Handler) middleware.Handler {
+			return func(ctx context.Context, req any) (any, error) {
+				calls++
+				if _, ok := ctx.Deadline(); !ok {
+					t.Error("middleware missing deadline")
+				}
+				return nil, errors.New("rejected")
+			}
+		}),
+		galagin.WithErrorEncoder(func(w http.ResponseWriter, _ *http.Request, _ error) {
+			w.WriteHeader(http.StatusForbidden)
+		}))
+	defer srv.Close()
+	group.GET("/item", func(*gin.Context) { t.Error("rejected request reached route") })
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/early/item", nil))
+	if rec.Code != http.StatusForbidden || calls != 1 {
+		t.Fatalf("status=%d, middleware calls=%d", rec.Code, calls)
+	}
+}
+
 func TestMiddlewareWithPreRegisteredEngine(t *testing.T) {
 	type markerKey struct{}
 	engine := gin.New()

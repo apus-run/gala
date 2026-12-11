@@ -104,20 +104,12 @@ type Server struct {
 	nextSeq       uint64
 	stopRequested bool
 
-<<<<<<< HEAD
-	readyCh      chan struct{}
-	stopCh       chan struct{}
-	startingDone chan struct{}
-	stoppingDone chan struct{}
-	lastStopErr  error
-=======
 	readyCh       chan struct{}
 	run           *lifecycleResult
 	startingDone  chan struct{}
 	cancelStartup context.CancelFunc
 	shutdown      *lifecycleResult
 	runtimeOps    sync.WaitGroup
->>>>>>> ddae3b5 (fix: 优化transport)
 
 	healthy atomic.Bool
 
@@ -234,16 +226,10 @@ func (s *Server) Unsubscribe(key string) error {
 }
 
 // Start launches all buffered subscriptions, signals Ready, and blocks until
-<<<<<<< HEAD
-// Stop or Close is called, or ctx is canceled. Concurrent or repeated Start
-// calls while starting or running are idempotent no-ops returning nil.
-// Start 拉起所有缓冲订阅、发出 Ready 信号并阻塞直到 Stop、Close 被调用或 ctx 取消；
-=======
-// shutdown or a supervised consumer exits. Consumers with Done and Err
+// shutdown, standalone context cancellation, or a supervised consumer exit. Consumers with Done and Err
 // methods support supervision. Concurrent or repeated Start calls while starting
 // or running are idempotent no-ops returning nil.
-// Start 拉起所有缓冲订阅、发出 Ready 信号并阻塞，直到停机或受监督的消费者退出；
->>>>>>> ddae3b5 (fix: 优化transport)
+// Start 拉起所有缓冲订阅、发出 Ready 信号并阻塞，直到停机、独立运行的上下文取消或受监督的消费者退出；
 // 启动中或运行中的重复 Start 幂等返回 nil。
 func (s *Server) Start(ctx context.Context) error {
 	if ctx == nil {
@@ -366,18 +352,23 @@ func (s *Server) Start(ctx context.Context) error {
 			close(s.readyCh)
 			s.mu.Unlock()
 
-<<<<<<< HEAD
+			// Gala supplies a separate request base and calls Stop with its own
+			// drain budget. Standalone servers use the caller's context directly.
+			base := server.RequestBaseContext(ctx)
 			select {
-			case <-stopCh:
-				return nil
-			case <-ctx.Done():
-				_ = s.Stop(context.Background())
-				return ctx.Err()
+			case <-run.done:
+				return run.err
+			case <-base.Done():
+				s.mu.Lock()
+				if s.run != run {
+					s.mu.Unlock()
+					return run.err
+				}
+				shutdown := s.beginStopLocked(nil, base.Err())
+				s.mu.Unlock()
+				<-shutdown.done
+				return errors.Join(run.err, shutdown.err)
 			}
-=======
-			<-run.done
-			return run.err
->>>>>>> ddae3b5 (fix: 优化transport)
 		}
 		s.mu.Unlock()
 
@@ -451,42 +442,7 @@ func (s *Server) stop(ctx context.Context, graceful bool) error {
 			}
 			shutdown := s.beginStopLocked(grace, nil)
 			s.mu.Unlock()
-<<<<<<< HEAD
-
-			if stopCh != nil {
-				close(stopCh)
-			}
-
-			go func() {
-				var errs []error
-				for _, c := range toClose {
-					if err := c.Close(); err != nil {
-						errs = append(errs, err)
-					}
-				}
-				stopErr := errors.Join(errs...)
-
-				s.mu.Lock()
-				s.lastStopErr = stopErr
-				s.state = stateStopped
-				s.stoppingDone = nil
-				s.readyCh = make(chan struct{})
-				close(stoppingDone)
-				s.mu.Unlock()
-			}()
-
-			select {
-			case <-stoppingDone:
-				s.mu.Lock()
-				err := s.lastStopErr
-				s.mu.Unlock()
-				return err
-			case <-ctx.Done():
-				return ctx.Err()
-			}
-=======
 			return shutdown.wait(ctx)
->>>>>>> ddae3b5 (fix: 优化transport)
 		}
 	}
 }
