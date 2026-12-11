@@ -1,6 +1,7 @@
 package sse
 
 import (
+	"crypto/rand"
 	"slices"
 	"strconv"
 	"sync"
@@ -16,17 +17,22 @@ type stampedEvent struct {
 
 type subscriber struct {
 	ch        chan stampedEvent
+	done      chan struct{}
+	replay    []stampedEvent
+	detached  bool // guarded by the server mutex
 	closeOnce sync.Once
 }
 
 func newSubscriber(bufSize int) *subscriber {
 	return &subscriber{
-		ch: make(chan stampedEvent, bufSize),
+		ch:   make(chan stampedEvent, bufSize),
+		done: make(chan struct{}),
 	}
 }
 
 func (s *subscriber) close() {
 	s.closeOnce.Do(func() {
+		close(s.done)
 		close(s.ch)
 	})
 }
@@ -38,17 +44,19 @@ type stream struct {
 	mu           sync.Mutex
 	closed       bool
 	seq          uint64
+	idPrefix     string
 	bufferSize   int
 	backpressure BackpressurePolicy
 	replaySize   int
 	eventTTL     time.Duration
 	autoCreated  bool
+	idleTimer    *time.Timer // guarded by the server mutex
 	subscribers  map[*subscriber]struct{}
 	history      []stampedEvent
 }
 
 func newStream(opts *ServerOptions, autoCreated bool) *stream {
-	return &stream{
+	st := &stream{
 		bufferSize:   opts.bufferSize,
 		backpressure: opts.backpressure,
 		replaySize:   opts.replaySize,
@@ -56,40 +64,38 @@ func newStream(opts *ServerOptions, autoCreated bool) *stream {
 		autoCreated:  autoCreated,
 		subscribers:  make(map[*subscriber]struct{}),
 	}
+	if st.replaySize > 0 {
+		st.idPrefix = rand.Text() + "-"
+	}
+	return st
 }
 
-// subscribe attaches a new subscriber and enqueues any matching replay events
-// for lastEventID. The server holds its lock to keep the stream registered.
-func (st *stream) subscribe(lastEventID string, now time.Time) *subscriber {
+// subscribe attaches a live queue and snapshots replay under the same lock.
+// The handler sends the snapshot before reading the live queue.
+func (st *stream) subscribe(lastEventID string, now time.Time) (*subscriber, error) {
 	st.mu.Lock()
 	defer st.mu.Unlock()
 
 	sub := newSubscriber(st.bufferSize)
-	st.subscribers[sub] = struct{}{}
-
-	if st.replaySize > 0 && lastEventID != "" && len(st.history) > 0 {
-		start := 0
-		for i := range st.history {
-			if st.history[i].event.ID == lastEventID {
-				start = i + 1
-				break
+	if st.replaySize > 0 && lastEventID != "" {
+		index := slices.IndexFunc(st.history, func(item stampedEvent) bool { return item.event.ID == lastEventID })
+		if index == -1 {
+			return nil, ErrReplayUnavailable
+		}
+		for _, item := range st.history[index+1:] {
+			if item.expired(now, st.eventTTL) {
+				return nil, ErrReplayUnavailable
 			}
 		}
-		for i := start; i < len(st.history); i++ {
-			item := st.history[i]
-			if st.eventTTL > 0 && now.After(item.at.Add(st.eventTTL)) {
-				continue
-			}
-			// Replay is best-effort and bounded by subscriber buffer size;
-			// never block subscribe.
-			select {
-			case sub.ch <- item:
-			default:
-			}
-		}
+		sub.replay = slices.Clone(st.history[index+1:])
 	}
 
-	return sub
+	st.subscribers[sub] = struct{}{}
+	return sub, nil
+}
+
+func (item stampedEvent) expired(now time.Time, ttl time.Duration) bool {
+	return ttl > 0 && now.After(item.at.Add(ttl))
 }
 
 // unsubscribe detaches sub and returns the remaining subscriber count.
@@ -121,7 +127,7 @@ func (st *stream) publishCloned(ev csse.Event, now time.Time) bool {
 
 	if st.replaySize > 0 && ev.ID == "" {
 		st.seq++
-		ev.ID = strconv.FormatUint(st.seq, 10)
+		ev.ID = st.idPrefix + strconv.FormatUint(st.seq, 10)
 	}
 
 	item := stampedEvent{event: ev, at: now}

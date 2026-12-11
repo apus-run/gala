@@ -4,8 +4,14 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"math"
 	"net/http"
+	"runtime/debug"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -58,7 +64,8 @@ type Session struct {
 	onDisconnect DisconnectHandler
 	onRemove     func(*Session)
 
-	closeOnce  sync.Once
+	closing    atomic.Bool
+	closed     chan struct{}
 	closeErr   error
 	causeMu    sync.Mutex
 	closeCause error
@@ -86,6 +93,7 @@ func newSession(
 		conn:         conn,
 		send:         make(chan outboundFrame, opts.sendBufferSize),
 		done:         make(chan struct{}),
+		closed:       make(chan struct{}),
 		readLimit:    opts.readLimit,
 		readTimeout:  opts.sessionReadTimeout,
 		writeWait:    opts.writeWait,
@@ -207,23 +215,39 @@ func (s *Session) getCloseCause() error {
 }
 
 func (s *Session) closeWithCode(code int, reason string, cause error) error {
+	return s.closeWithContext(context.Background(), code, reason, cause)
+}
+
+func (s *Session) closeWithContext(ctx context.Context, code int, reason string, cause error) error {
 	s.setCloseCause(cause)
-	s.closeOnce.Do(func() {
-		close(s.done)
-		s.cancel()
-
-		deadline := time.Now().Add(closeControlTimeout(s.writeWait))
-		_ = s.conn.WriteControl(
-			websocket.CloseMessage,
-			websocket.FormatCloseMessage(code, reason),
-			deadline,
-		)
-		s.closeErr = s.conn.Close()
-
-		if s.onRemove != nil {
-			s.onRemove(s)
+	if !s.closing.CompareAndSwap(false, true) {
+		select {
+		case <-s.closed:
+			return s.closeErr
+		case <-ctx.Done():
+			_ = s.conn.Close()
+			return ctx.Err()
 		}
-	})
+	}
+	defer close(s.closed)
+	close(s.done)
+	s.cancel()
+
+	if ctx.Err() == nil {
+		// Interrupt the current write if the caller cancels before its deadline.
+		stop := context.AfterFunc(ctx, func() { _ = s.conn.Close() })
+		defer stop()
+		deadline := time.Now().Add(closeControlTimeout(s.writeWait))
+		if stopDeadline, ok := ctx.Deadline(); ok && stopDeadline.Before(deadline) {
+			deadline = stopDeadline
+		}
+		_ = s.conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(code, reason), deadline)
+	}
+	s.closeErr = s.conn.Close()
+
+	if s.onRemove != nil {
+		s.onRemove(s)
+	}
 	return s.closeErr
 }
 
@@ -246,10 +270,17 @@ func (s *Session) start(serverWG *sync.WaitGroup) {
 		defer serverWG.Done()
 		s.readPump()
 		s.wg.Wait()
-		if s.onDisconnect != nil {
-			s.onDisconnect(s, s.getCloseCause())
-		}
+		s.notifyDisconnect()
 	}()
+}
+
+func (s *Session) notifyDisconnect() {
+	if s.onDisconnect != nil {
+		_ = callHook("OnDisconnect", func() error {
+			s.onDisconnect(s, s.getCloseCause())
+			return nil
+		})
+	}
 }
 
 func (s *Session) readPump() {
@@ -271,21 +302,52 @@ func (s *Session) readPump() {
 	}
 
 	for {
-		msgType, data, err := s.conn.ReadMessage()
+		msgType, data, err := s.readMessage()
 		if err != nil {
-			_ = s.closeWithCode(websocket.CloseNormalClosure, "", err)
+			code := websocket.CloseNormalClosure
+			if errors.Is(err, websocket.ErrReadLimit) {
+				code = websocket.CloseMessageTooBig
+			}
+			_ = s.closeWithCode(code, "", err)
 			return
 		}
 		if s.readTimeout > 0 {
 			_ = s.conn.SetReadDeadline(time.Now().Add(s.readTimeout))
 		}
 		if s.onMessage != nil {
-			if err := s.onMessage(s, msgType, data); err != nil {
+			if err := callHook("OnMessage", func() error { return s.onMessage(s, msgType, data) }); err != nil {
 				_ = s.closeWithCode(websocket.CloseNormalClosure, "", err)
 				return
 			}
 		}
 	}
+}
+
+func (s *Session) readMessage() (int, []byte, error) {
+	messageType, r, err := s.conn.NextReader()
+	if err != nil {
+		return 0, nil, err
+	}
+	// Gorilla applies SetReadLimit before decompression. Also bound the
+	// decoded reader so compressed messages use the same application limit.
+	if s.readLimit > 0 && s.readLimit < math.MaxInt64 {
+		r = io.LimitReader(r, s.readLimit+1)
+	}
+	data, err := io.ReadAll(r)
+	if s.readLimit > 0 && int64(len(data)) > s.readLimit {
+		return 0, nil, websocket.ErrReadLimit
+	}
+	return messageType, data, err
+}
+
+func callHook(name string, fn func() error) (err error) {
+	defer func() {
+		if value := recover(); value != nil {
+			err = fmt.Errorf("ws: %s panicked: %v", name, value)
+			slog.Error("websocket callback panicked", "callback", name, "error", err, "stack", string(debug.Stack()))
+		}
+	}()
+	return fn()
 }
 
 func (s *Session) writePump() {

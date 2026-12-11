@@ -9,13 +9,13 @@
 // (with reverse-order rollback on failure or cancellation); runtime
 // subscriptions execute outside the lock and re-check state/generation on
 // return to self-clean against concurrent Stop calls or replace stale
-// consumers without leaks. Start blocks until Stop or Close is invoked,
+// consumers without leaks. Start blocks until shutdown or a consumer exits,
 // matching gala.Service's transport server contract.
 // Server 通过四态状态机（stopped / starting / running / stopping）统一托管一个或
 // 多个 mq.Consumer 订阅。Start 前注册的订阅会先缓冲并在 Start 期间统一拉起（失败
 // 或取消时逆序回滚）；运行期订阅在锁外创建并启动，回锁复查状态与代际，遭遇并发
-// Stop 时立即自清理，同键替换时释放旧消费者。Start 就绪后阻塞直到 Stop 或 Close
-// 被调用，与 gala.Service 的传输服务契约完全一致。
+// Stop 时立即自清理，同键替换时释放旧消费者。Start 就绪后阻塞，直到停机或受监督的
+// 消费者退出，符合 gala.Service 的传输服务契约。
 //
 // # Example | 示例
 //
@@ -28,6 +28,7 @@ package mq
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"slices"
 	"sync"
@@ -54,6 +55,7 @@ var (
 	ErrNilCodec          = errors.New("mq transport: codec is nil")
 	ErrNilMessage        = errors.New("mq transport: message is nil")
 	ErrServerStopping    = errors.New("mq transport: server is stopping")
+	ErrConsumerExited    = errors.New("mq transport: consumer exited unexpectedly")
 )
 
 type lifecycleState uint8
@@ -78,6 +80,18 @@ type activeSub struct {
 	spec     subSpec
 }
 
+// Consumers with a background loop can report termination without changing
+// the base mq.Consumer interface used by other adapters.
+type consumerLifecycle interface {
+	Done() <-chan struct{}
+	Err() error
+}
+
+type lifecycleResult struct {
+	done chan struct{}
+	err  error
+}
+
 // Server adapts components/mq consumers to Gala's server.Server lifecycle.
 // Server 将 components/mq 消费者适配为 Gala 的 server.Server 生命周期。
 type Server struct {
@@ -90,11 +104,20 @@ type Server struct {
 	nextSeq       uint64
 	stopRequested bool
 
+<<<<<<< HEAD
 	readyCh      chan struct{}
 	stopCh       chan struct{}
 	startingDone chan struct{}
 	stoppingDone chan struct{}
 	lastStopErr  error
+=======
+	readyCh       chan struct{}
+	run           *lifecycleResult
+	startingDone  chan struct{}
+	cancelStartup context.CancelFunc
+	shutdown      *lifecycleResult
+	runtimeOps    sync.WaitGroup
+>>>>>>> ddae3b5 (fix: 优化transport)
 
 	healthy atomic.Bool
 
@@ -199,19 +222,28 @@ func (s *Server) Unsubscribe(key string) error {
 	act, hasActive := s.active[key]
 	if hasActive {
 		delete(s.active, key)
+		s.runtimeOps.Add(1)
 	}
 	s.mu.Unlock()
 
 	if hasActive {
+		defer s.runtimeOps.Done()
 		return act.consumer.Close()
 	}
 	return nil
 }
 
 // Start launches all buffered subscriptions, signals Ready, and blocks until
+<<<<<<< HEAD
 // Stop or Close is called, or ctx is canceled. Concurrent or repeated Start
 // calls while starting or running are idempotent no-ops returning nil.
 // Start 拉起所有缓冲订阅、发出 Ready 信号并阻塞直到 Stop、Close 被调用或 ctx 取消；
+=======
+// shutdown or a supervised consumer exits. Consumers with Done and Err
+// methods support supervision. Concurrent or repeated Start calls while starting
+// or running are idempotent no-ops returning nil.
+// Start 拉起所有缓冲订阅、发出 Ready 信号并阻塞，直到停机或受监督的消费者退出；
+>>>>>>> ddae3b5 (fix: 优化transport)
 // 启动中或运行中的重复 Start 幂等返回 nil。
 func (s *Server) Start(ctx context.Context) error {
 	if ctx == nil {
@@ -235,10 +267,13 @@ func (s *Server) Start(ctx context.Context) error {
 	s.state = stateStarting
 	s.gen++
 	s.stopRequested = false
+	startupCtx, cancelStartup := context.WithCancel(ctx)
+	defer cancelStartup()
 	startingDone := make(chan struct{})
-	stopCh := make(chan struct{})
+	run := &lifecycleResult{done: make(chan struct{})}
 	s.startingDone = startingDone
-	s.stopCh = stopCh
+	s.cancelStartup = cancelStartup
+	s.run = run
 	s.mu.Unlock()
 
 	started := make([]activeSub, 0)
@@ -260,7 +295,8 @@ func (s *Server) Start(ctx context.Context) error {
 		s.state = stateStopped
 		s.stopRequested = false
 		s.startingDone = nil
-		s.stopCh = nil
+		s.cancelStartup = nil
+		s.run = nil
 		close(startingDone)
 		s.mu.Unlock()
 
@@ -310,16 +346,27 @@ func (s *Server) Start(ctx context.Context) error {
 
 		if !found {
 			for _, sub := range started {
+				if err := sub.checkExit(); err != nil {
+					s.mu.Unlock()
+					return rollback(err)
+				}
+			}
+			for _, sub := range started {
 				s.active[sub.spec.key] = sub
 				s.removeAttemptedPrebuiltLocked(sub.spec)
 			}
 			s.state = stateRunning
 			s.healthy.Store(true)
+			for _, sub := range started {
+				s.watchConsumerLocked(sub)
+			}
 			s.startingDone = nil
+			s.cancelStartup = nil
 			close(startingDone)
 			close(s.readyCh)
 			s.mu.Unlock()
 
+<<<<<<< HEAD
 			select {
 			case <-stopCh:
 				return nil
@@ -327,10 +374,14 @@ func (s *Server) Start(ctx context.Context) error {
 				_ = s.Stop(context.Background())
 				return ctx.Err()
 			}
+=======
+			<-run.done
+			return run.err
+>>>>>>> ddae3b5 (fix: 优化transport)
 		}
 		s.mu.Unlock()
 
-		consumer, err := s.startConsumer(next)
+		consumer, err := s.startConsumer(startupCtx, next)
 		if err != nil {
 			s.mu.Lock()
 			s.removeAttemptedPrebuiltLocked(next)
@@ -356,11 +407,15 @@ func (s *Server) keepPendingOrderLocked() {
 	})
 }
 
-// Stop gracefully closes all active consumers in reverse registration order
-// and wakes up a blocked Start call. Concurrent or repeated Stop calls are
-// idempotent and race-safe.
+// Stop closes active consumers in reverse registration order and waits for
+// consumer operations already in progress, subject to ctx. Concurrent calls
+// wait for the same shutdown.
 // Stop 按注册逆序优雅关闭所有活跃消费者并唤醒阻塞中的 Start；并发或重复 Stop 幂等且竞态安全。
 func (s *Server) Stop(ctx context.Context) error {
+	return s.stop(ctx, true)
+}
+
+func (s *Server) stop(ctx context.Context, graceful bool) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -374,6 +429,7 @@ func (s *Server) Stop(ctx context.Context) error {
 
 		case stateStarting:
 			s.stopRequested = true
+			s.cancelStartup()
 			waitCh := s.startingDone
 			s.mu.Unlock()
 			select {
@@ -384,29 +440,18 @@ func (s *Server) Stop(ctx context.Context) error {
 			}
 
 		case stateStopping:
-			waitCh := s.stoppingDone
+			shutdown := s.shutdown
 			s.mu.Unlock()
-			select {
-			case <-waitCh:
-				s.mu.Lock()
-				err := s.lastStopErr
-				s.mu.Unlock()
-				return err
-			case <-ctx.Done():
-				return ctx.Err()
-			}
+			return shutdown.wait(ctx)
 
 		case stateRunning:
-			s.state = stateStopping
-			s.healthy.Store(false)
-			stopCh := s.stopCh
-			s.stopCh = nil
-			stoppingDone := make(chan struct{})
-			s.stoppingDone = stoppingDone
-			toClose := s.snapshotActiveReverseLocked()
-			s.active = make(map[string]activeSub)
-			s.keepPendingOrderLocked()
+			var grace context.Context
+			if graceful {
+				grace = ctx
+			}
+			shutdown := s.beginStopLocked(grace, nil)
 			s.mu.Unlock()
+<<<<<<< HEAD
 
 			if stopCh != nil {
 				close(stopCh)
@@ -439,18 +484,113 @@ func (s *Server) Stop(ctx context.Context) error {
 			case <-ctx.Done():
 				return ctx.Err()
 			}
+=======
+			return shutdown.wait(ctx)
+>>>>>>> ddae3b5 (fix: 优化transport)
 		}
 	}
+}
+
+func (result *lifecycleResult) wait(ctx context.Context) error {
+	select {
+	case <-result.done:
+		return result.err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (s *Server) beginStopLocked(grace context.Context, cause error) *lifecycleResult {
+	s.state = stateStopping
+	s.healthy.Store(false)
+	shutdown := &lifecycleResult{done: make(chan struct{})}
+	s.shutdown = shutdown
+	toClose := s.snapshotActiveReverseLocked()
+	s.active = make(map[string]activeSub)
+	s.keepPendingOrderLocked()
+	s.run.err = cause
+	close(s.run.done)
+	s.run = nil
+
+	go func() {
+		errs := make([]error, len(toClose))
+		var drains sync.WaitGroup
+		if grace != nil {
+			// Begin all supported drains before waiting for any consumer.
+			for i, consumer := range toClose {
+				if draining, ok := consumer.(interface{ Drain(context.Context) error }); ok {
+					toClose[i] = nil
+					drains.Go(func() { errs[i] = draining.Drain(grace) })
+				}
+			}
+		}
+		for i, consumer := range toClose {
+			if consumer != nil {
+				errs[i] = consumer.Close()
+			}
+		}
+		drains.Wait()
+		s.runtimeOps.Wait()
+
+		s.mu.Lock()
+		shutdown.err = errors.Join(errs...)
+		s.readyCh = make(chan struct{})
+		s.state = stateStopped
+		s.shutdown = nil
+		close(shutdown.done)
+		s.mu.Unlock()
+	}()
+	return shutdown
+}
+
+func (s *Server) watchConsumerLocked(sub activeSub) {
+	consumer, ok := sub.consumer.(consumerLifecycle)
+	if !ok {
+		return
+	}
+	done := consumer.Done()
+	if done == nil {
+		return
+	}
+	run := s.run
+	go func() {
+		select {
+		case <-run.done:
+			return
+		case <-done:
+		}
+		err := sub.exitError(consumer.Err())
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if s.run == run && s.active[sub.spec.key].spec.seq == sub.spec.seq {
+			s.beginStopLocked(nil, err)
+		}
+	}()
+}
+
+func (sub activeSub) checkExit() error {
+	if consumer, ok := sub.consumer.(consumerLifecycle); ok {
+		select {
+		case <-consumer.Done():
+			return sub.exitError(consumer.Err())
+		default:
+		}
+	}
+	return nil
+}
+
+func (sub activeSub) exitError(cause error) error {
+	return fmt.Errorf("subscription %q: %w", sub.spec.key, errors.Join(ErrConsumerExited, cause))
 }
 
 // Close releases all active consumers immediately.
 // Close 释放所有活跃消费者。
 func (s *Server) Close() error {
-	return s.Stop(context.Background())
+	return s.stop(context.Background(), false)
 }
 
-// Ready returns a channel closed once Start finishes launching initial
-// subscriptions and transitions to running.
+// Ready returns the channel for the current or next run. It closes when the
+// initial subscriptions are ready and the server transitions to running.
 // Ready 返回在 Start 完成初始订阅拉起并进入运行态时关闭的通道。
 func (s *Server) Ready() <-chan struct{} {
 	s.mu.Lock()
@@ -486,13 +626,15 @@ func (s *Server) register(spec subSpec) error {
 		s.nextSeq++
 		regSeq := s.nextSeq
 		s.keySeq[spec.key] = regSeq
+		s.runtimeOps.Add(1)
 		s.mu.Unlock()
 		return s.activateRuntime(spec, gen, regSeq)
 	}
 }
 
 func (s *Server) activateRuntime(spec subSpec, gen, regSeq uint64) error {
-	consumer, err := s.startConsumer(spec)
+	defer s.runtimeOps.Done()
+	consumer, err := s.startConsumer(context.Background(), spec)
 	if err != nil {
 		return err
 	}
@@ -510,8 +652,14 @@ func (s *Server) activateRuntime(spec subSpec, gen, regSeq uint64) error {
 	}
 
 	spec.seq = regSeq
+	sub := activeSub{consumer: consumer, spec: spec}
+	if err := sub.checkExit(); err != nil {
+		s.mu.Unlock()
+		return errors.Join(err, consumer.Close())
+	}
 	old, hadOld := s.active[spec.key]
-	s.active[spec.key] = activeSub{consumer: consumer, spec: spec}
+	s.active[spec.key] = sub
+	s.watchConsumerLocked(sub)
 	if _, exists := s.pending[spec.key]; !exists && !slices.Contains(s.order, spec.key) {
 		s.order = append(s.order, spec.key)
 	}
@@ -526,7 +674,7 @@ func (s *Server) activateRuntime(spec subSpec, gen, regSeq uint64) error {
 	return nil
 }
 
-func (s *Server) startConsumer(spec subSpec) (mq.Consumer, error) {
+func (s *Server) startConsumer(ctx context.Context, spec subSpec) (mq.Consumer, error) {
 	consumer := spec.prebuilt
 	if consumer == nil {
 		var err error
@@ -543,6 +691,11 @@ func (s *Server) startConsumer(spec subSpec) (mq.Consumer, error) {
 	if err := consumer.Start(); err != nil {
 		closeErr := consumer.Close()
 		return nil, errors.Join(err, closeErr)
+	}
+	if ready, ok := consumer.(interface{ WaitReady(context.Context) error }); ok {
+		if err := ready.WaitReady(ctx); err != nil {
+			return nil, errors.Join(err, consumer.Close())
+		}
 	}
 	return consumer, nil
 }

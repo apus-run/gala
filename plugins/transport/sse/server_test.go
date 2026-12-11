@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -172,13 +173,14 @@ func TestServerLifecycleAndPublishBroadcast(t *testing.T) {
 func TestReplayWithLastEventIDAndTTL(t *testing.T) {
 	srv, ep, cleanup := startTestServer(t,
 		galasse.WithReplay(3),
+		galasse.WithBufferSize(1),
 		galasse.WithEventTTL(5*time.Second),
 	)
 	defer cleanup()
 
 	srv.CreateStream("chat")
-	for _, msg := range []string{"m1", "m2", "m3", "m4"} {
-		if err := srv.Publish("chat", csse.Event{Data: []byte(msg)}); err != nil {
+	for i, msg := range []string{"m1", "m2", "m3", "m4"} {
+		if err := srv.Publish("chat", csse.Event{ID: fmt.Sprint(i + 1), Data: []byte(msg)}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -206,6 +208,13 @@ func TestReplayWithLastEventIDAndTTL(t *testing.T) {
 		if ev.ID != want.id || string(ev.Data) != want.data {
 			t.Fatalf("replayed ev = (id=%q, data=%q), want (%q, %q)", ev.ID, ev.Data, want.id, want.data)
 		}
+	}
+	if err := srv.Publish("chat", csse.Event{ID: "5", Data: []byte("m5")}); err != nil {
+		t.Fatal(err)
+	}
+	ev, err := reader.Next()
+	if err != nil || ev.ID != "5" || string(ev.Data) != "m5" {
+		t.Fatalf("live event after replay = %+v, error = %v", ev, err)
 	}
 }
 

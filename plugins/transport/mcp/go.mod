@@ -1,10 +1,10 @@
 module github.com/apus-run/gala/plugins/transport/mcp
 
-go 1.27
+go 1.27.5
 
 require (
 	github.com/apus-run/gala v0.19.2
-	github.com/mark3labs/mcp-go v0.55.0
+	github.com/mark3labs/mcp-go v1.8.0
 )
 
 require (

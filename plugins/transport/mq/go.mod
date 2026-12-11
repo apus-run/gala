@@ -1,6 +1,6 @@
 module github.com/apus-run/gala/plugins/transport/mq
 
-go 1.27
+go 1.27.5
 
 require (
 	github.com/apus-run/gala v0.19.2

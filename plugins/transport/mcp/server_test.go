@@ -2,18 +2,133 @@ package mcp
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	mcpclient "github.com/mark3labs/mcp-go/client"
+	"github.com/mark3labs/mcp-go/mcp"
 	mcpserver "github.com/mark3labs/mcp-go/server"
 )
+
+func TestMountedStopDrainsAndCancelsToolCalls(t *testing.T) {
+	for _, serverType := range []ServerType{ServerTypeHTTP, ServerTypeSSE} {
+		for _, tc := range []struct {
+			name  string
+			force bool
+		}{{name: "drain"}, {name: "deadline", force: true}} {
+			t.Run(string(serverType)+"/"+tc.name, func(t *testing.T) {
+				ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+				defer cancel()
+				srv := NewServer("test", "1", WithType(serverType), WithHTTPOptions(mcpserver.WithStateLess(true)))
+				defer srv.Close()
+				outer := httptest.NewServer(srv)
+				defer outer.Close()
+				entered, release := make(chan struct{}), make(chan struct{})
+				releaseTool := sync.OnceFunc(func() { close(release) })
+				defer releaseTool()
+				finished := make(chan error, 1)
+				srv.AddTool(mcp.NewTool("wait"), func(ctx context.Context, _ mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+					close(entered)
+					select {
+					case <-release:
+					case <-ctx.Done():
+					}
+					finished <- ctx.Err()
+					return mcp.NewToolResultText("done"), nil
+				})
+				var client *mcpclient.Client
+				var err error
+				if serverType == ServerTypeSSE {
+					client, err = mcpclient.NewSSEMCPClient(outer.URL + "/sse")
+				} else {
+					client, err = mcpclient.NewStreamableHttpClient(outer.URL + "/mcp")
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer client.Close()
+				if err := client.Start(ctx); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := client.Initialize(ctx, mcp.InitializeRequest{Params: mcp.InitializeParams{
+					ProtocolVersion: mcp.LATEST_LEGACY_PROTOCOL_VERSION,
+					ClientInfo:      mcp.Implementation{Name: "test", Version: "1"},
+				}}); err != nil {
+					t.Fatal(err)
+				}
+				requestDone := make(chan error, 1)
+				go func() {
+					_, err := client.CallTool(ctx, mcp.CallToolRequest{Params: mcp.CallToolParams{Name: "wait"}})
+					requestDone <- err
+				}()
+				select {
+				case <-entered:
+				case err := <-requestDone:
+					t.Fatalf("request finished before tool started: %v", err)
+				case <-ctx.Done():
+					t.Fatal(ctx.Err())
+				}
+				if tc.force {
+					stopCtx, stopCancel := context.WithTimeout(ctx, 30*time.Millisecond)
+					defer stopCancel()
+					if err := srv.Stop(stopCtx); !errors.Is(err, context.DeadlineExceeded) {
+						t.Fatalf("Stop while tool is in flight = %v, want deadline exceeded", err)
+					}
+				} else {
+					stopped := make(chan error, 1)
+					go func() { stopped <- srv.Stop(ctx) }()
+					<-srv.streamCtx.Done()
+					select {
+					case err := <-stopped:
+						t.Fatalf("Stop returned before the tool finished: %v", err)
+					default:
+					}
+					releaseTool()
+					if err := <-stopped; err != nil {
+						t.Fatal(err)
+					}
+				}
+				select {
+				case err := <-finished:
+					if tc.force && !errors.Is(err, context.Canceled) || !tc.force && err != nil {
+						t.Fatalf("tool context = %v, force = %t", err, tc.force)
+					}
+				case <-ctx.Done():
+					t.Fatal("tool was not canceled by Stop")
+				}
+			})
+		}
+	}
+}
+
+func TestStreamableHTTPDiscover20260728(t *testing.T) {
+	srv := NewServer("test", "1", WithType(ServerTypeHTTP))
+	defer srv.Close()
+	req := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(
+		`{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientInfo":{"name":"test","version":"1"},"io.modelcontextprotocol/clientCapabilities":{}}}}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json, text/event-stream")
+	req.Header.Set(mcp.HeaderProtocolVersion, mcp.ProtocolVersion20260728)
+	req.Header.Set(mcp.HeaderMethod, string(mcp.MethodServerDiscover))
+	resp := httptest.NewRecorder()
+	srv.ServeHTTP(resp, req)
+	var body struct {
+		Result struct{ SupportedVersions []string }
+	}
+	if resp.Code != http.StatusOK || json.Unmarshal(resp.Body.Bytes(), &body) != nil || !slices.Contains(body.Result.SupportedVersions, mcp.ProtocolVersion20260728) {
+		t.Fatalf("discovery = %d %s", resp.Code, resp.Body.String())
+	}
+}
 
 func TestServer(t *testing.T) {
 	var (
@@ -603,5 +718,45 @@ func TestWithOptionsDefaultsAndMiddlewareChaining(t *testing.T) {
 	}
 	if len(order) != 2 || order[0] != "outer" || order[1] != "inner" {
 		t.Fatalf("middleware order = %v, want [outer inner]", order)
+	}
+	order = nil
+	srv.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/not-found", nil))
+	if len(order) != 2 || order[0] != "outer" || order[1] != "inner" {
+		t.Fatalf("middleware order for mounted handler = %v, want [outer inner]", order)
+	}
+}
+
+func TestRequestLimitsAndOriginPolicy(t *testing.T) {
+	const allowedOrigin = "https://mcp.example.test"
+	srv := NewServer("test", "1", WithType(ServerTypeHTTP), WithMaxRequestBytes(8), WithAllowedOrigins(allowedOrigin))
+	t.Cleanup(func() { _ = srv.Close() })
+	if srv.address != "127.0.0.1:8000" || srv.srv.ReadTimeout != defaultRequestReadTimeout {
+		t.Fatal("default listener or request deadline was not configured")
+	}
+	for _, tc := range []struct {
+		name    string
+		origin  string
+		chunked bool
+		want    int
+	}{
+		{name: "non-browser request", want: http.StatusRequestEntityTooLarge},
+		{name: "allowed browser origin", origin: allowedOrigin, want: http.StatusRequestEntityTooLarge},
+		{name: "streamed request body", origin: allowedOrigin, chunked: true, want: http.StatusRequestEntityTooLarge},
+		{name: "unapproved origin", origin: "https://other.example.test", want: http.StatusForbidden},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader("123456789"))
+			if tc.origin != "" {
+				req.Header.Set("Origin", tc.origin)
+			}
+			if tc.chunked {
+				req.ContentLength = -1
+			}
+			rec := httptest.NewRecorder()
+			srv.ServeHTTP(rec, req)
+			if rec.Code != tc.want {
+				t.Fatalf("status = %d, want %d", rec.Code, tc.want)
+			}
+		})
 	}
 }

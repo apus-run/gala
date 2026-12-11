@@ -64,6 +64,8 @@ func NewServer(opts ...ServerOption) *Server {
 	engine := o.engine
 	if engine == nil {
 		engine = gin.New()
+		// Ignore forwarded client IP headers until the caller configures trusted proxies.
+		_ = engine.SetTrustedProxies(nil)
 	}
 	if o.strictSlash != nil {
 		engine.RedirectTrailingSlash = *o.strictSlash
@@ -154,6 +156,12 @@ func (s *Server) Endpoint() (*url.URL, error) {
 // ServeHTTP 执行完整的请求处理链路（请求头元数据提取、外层 Filter 与 Gin 引擎）。
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.httpSrv.ServeHTTP(w, r)
+}
+
+// Handler returns the full Gala request pipeline for mounting on another router.
+// Handler 返回可挂载到其他路由器的完整 Gala 请求处理链路。
+func (s *Server) Handler() http.Handler {
+	return s
 }
 
 // HTTPServer returns the underlying *http.Server for advanced hooks such as

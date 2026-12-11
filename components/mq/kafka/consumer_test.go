@@ -3,6 +3,7 @@ package kafka
 import (
 	"context"
 	"errors"
+	"io"
 	"reflect"
 	"sync"
 	"testing"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/apus-run/gala/components/mq"
+	"github.com/twmb/franz-go/pkg/kerr"
 	"github.com/twmb/franz-go/pkg/kgo"
 )
 
@@ -48,6 +50,41 @@ func (f *fakeConsumer) CloseAllowingRebalance() {
 	if f.close != nil {
 		f.close()
 	}
+}
+
+func TestConsumerRecoversFromInformationalFetchErrors(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		polls, delivered := 0, 0
+		client := &fakeConsumer{
+			poll: func(context.Context, int) kgo.Fetches {
+				polls++
+				partition := kgo.FetchPartition{}
+				switch polls {
+				case 1:
+					partition.Err = &kgo.ErrDataLoss{}
+				case 2:
+					partition.Err = &kgo.ErrGroupSession{Err: errors.New("broker temporarily unavailable")}
+				case 3:
+					partition.Err = io.ErrUnexpectedEOF
+				case 4:
+					partition.Records = []*kgo.Record{{Topic: "events"}}
+				default:
+					partition.Err = &kgo.ErrGroupSession{Err: kerr.GroupAuthorizationFailed}
+				}
+				return kgo.Fetches{{Topics: []kgo.FetchTopic{{Topic: "events", Partitions: []kgo.FetchPartition{partition}}}}}
+			},
+			commit: func(context.Context, ...*kgo.Record) error { return nil },
+		}
+		consumer := &Consumer{client: client, timeout: time.Second}
+		consumer.RegisterHandler(handlerFunc(func(context.Context, *mq.MessageExt) error { delivered++; return nil }))
+		if err := consumer.Start(); err != nil {
+			t.Fatal(err)
+		}
+		<-consumer.Done()
+		if err := consumer.Close(); !errors.Is(err, kerr.GroupAuthorizationFailed) || delivered != 1 {
+			t.Fatalf("consumer exit = %v, delivered = %d", err, delivered)
+		}
+	})
 }
 
 func TestCommitOnlyAfterSuccess(t *testing.T) {
@@ -197,6 +234,72 @@ func TestConsumerCloseCancelsHandler(t *testing.T) {
 	wg.Wait()
 }
 
+func TestConsumerDrain(t *testing.T) {
+	for _, expire := range []bool{false, true} {
+		name := "commit within grace"
+		if expire {
+			name = "cancel on deadline"
+		}
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				polled, processing := make(chan context.Context, 1), make(chan context.Context, 1)
+				release := make(chan struct{})
+				commits, polls := 0, 0
+				client := &fakeConsumer{
+					poll: func(ctx context.Context, _ int) kgo.Fetches {
+						polls++
+						if polls > 1 {
+							<-ctx.Done()
+							return nil
+						}
+						polled <- ctx
+						return kgo.Fetches{{Topics: []kgo.FetchTopic{{Partitions: []kgo.FetchPartition{{Records: []*kgo.Record{{Topic: "events"}}}}}}}}
+					},
+					commit: func(ctx context.Context, _ ...*kgo.Record) error {
+						commits++
+						return ctx.Err()
+					},
+				}
+				c := &Consumer{client: client, timeout: time.Hour}
+				c.RegisterHandler(handlerFunc(func(ctx context.Context, _ *mq.MessageExt) error {
+					processing <- ctx
+					<-release
+					return nil
+				}))
+				if err := c.Start(); err != nil {
+					t.Fatal(err)
+				}
+				pollCtx, workCtx := <-polled, <-processing
+				ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+				defer cancel()
+				drained := make(chan error, 1)
+				go func() { drained <- c.Drain(ctx) }()
+				<-pollCtx.Done()
+				if workCtx.Err() != nil {
+					t.Errorf("handler was canceled before the grace deadline: %v", workCtx.Err())
+				}
+				wantCommits := 1
+				var wantErr error
+				if expire {
+					time.Sleep(time.Second)
+					synctest.Wait()
+					if workCtx.Err() == nil {
+						t.Error("handler was not canceled after the grace deadline")
+					}
+					wantCommits, wantErr = 0, context.DeadlineExceeded
+				}
+				close(release)
+				if err := <-drained; !errors.Is(err, wantErr) {
+					t.Errorf("Drain() = %v, want %v", err, wantErr)
+				}
+				if polls != 1 || commits != wantCommits {
+					t.Fatalf("polls=%d commits=%d, want 1 and %d", polls, commits, wantCommits)
+				}
+			})
+		})
+	}
+}
+
 func TestConsumerTerminalError(t *testing.T) {
 	failure := errors.New("fetch failed")
 	c := &Consumer{client: &fakeConsumer{poll: func(context.Context, int) kgo.Fetches {
@@ -224,6 +327,9 @@ func TestConsumerCommitPolicy(t *testing.T) {
 	}
 	if client.OptValue(kgo.BlockRebalanceOnPoll) != true {
 		t.Fatal("rebalance not blocked during processing")
+	}
+	if client.OptValue(kgo.AlwaysRetryEOF) != true {
+		t.Fatal("EOF on a new connection would prevent recovery after a broker restart")
 	}
 }
 

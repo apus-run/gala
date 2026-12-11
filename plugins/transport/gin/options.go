@@ -75,7 +75,8 @@ func (o *ServerOptions) Apply(opts ...ServerOption) {
 	}
 }
 
-// WithEngine injects a pre-configured *gin.Engine; nil is ignored.
+// WithEngine injects a pre-configured *gin.Engine; nil is ignored. The caller
+// owns the injected engine's trusted proxy configuration.
 // NewServer never calls gin.SetMode to avoid global data races.
 // WithEngine 注入自定义的 *gin.Engine（nil 忽略）；NewServer 不调用 gin.SetMode 以避免全局数据竞争。
 func WithEngine(engine *gin.Engine) ServerOption {

@@ -1,11 +1,15 @@
 package kafka
 
 import (
+	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/twmb/franz-go/pkg/kgo"
+	"github.com/twmb/franz-go/pkg/sasl"
 
 	"github.com/apus-run/gala/components/mq"
 )
@@ -16,6 +20,8 @@ import (
 // Factory 基于 franz-go 构建 kafka 生产者与消费者。
 // 其选项（WithMaxRetries、WithDeadLetterTopic）决定所创建消费者的重试行为。
 type Factory struct {
+	tlsConfig  *tls.Config
+	mechanism  sasl.Mechanism
 	maxRetries int
 	deadLetter string
 }
@@ -30,6 +36,36 @@ type OptionFunc func(*Factory)
 
 func (f OptionFunc) apply(o *Factory) {
 	f(o)
+}
+
+// WithTLSConfig enables TLS for both clients. A nil config uses system trust roots.
+// WithTLSConfig 为生产者和消费者启用 TLS。传入 nil 时使用系统信任根。
+func WithTLSConfig(cfg *tls.Config) Option {
+	if cfg == nil {
+		cfg = &tls.Config{}
+	}
+	return OptionFunc(func(f *Factory) { f.tlsConfig = cfg.Clone() })
+}
+
+// WithSASL sets a reusable SASL mechanism shared by producers and consumers.
+// PLAIN requires WithTLSConfig. A nil mechanism disables SASL.
+// WithSASL 设置可由生产者和消费者共享的认证机制。PLAIN 需要 TLS，nil 关闭 SASL。
+func WithSASL(mechanism sasl.Mechanism) Option {
+	return OptionFunc(func(f *Factory) { f.mechanism = mechanism })
+}
+
+func (f *Factory) newClient(addrs []string, opts ...kgo.Opt) (*kgo.Client, error) {
+	opts = append(opts, kgo.SeedBrokers(addrs...))
+	if f.tlsConfig != nil {
+		opts = append(opts, kgo.DialTLSConfig(f.tlsConfig.Clone()))
+	}
+	if f.mechanism != nil {
+		if f.mechanism.Name() == "PLAIN" && f.tlsConfig == nil {
+			return nil, errors.New("mq/kafka: SASL/PLAIN requires TLS")
+		}
+		opts = append(opts, kgo.SASL(f.mechanism))
+	}
+	return kgo.NewClient(opts...)
 }
 
 // WithMaxRetries caps redeliveries of a failing record (after the first
@@ -79,7 +115,6 @@ func (f *Factory) NewProducer(cfg mq.ProducerConfig) (mq.Producer, error) {
 		return nil, fmt.Errorf("mq/kafka: compression: %w", mq.ErrUnsupported)
 	}
 	opts := []kgo.Opt{
-		kgo.SeedBrokers(cfg.Addr...),
 		kgo.RecordRetries(cfg.RetryTimes),
 		kgo.ProducerBatchCompression(codec),
 	}
@@ -89,7 +124,7 @@ func (f *Factory) NewProducer(cfg mq.ProducerConfig) (mq.Producer, error) {
 	if cfg.ProducerGroup != nil {
 		opts = append(opts, kgo.ClientID(*cfg.ProducerGroup))
 	}
-	client, err := kgo.NewClient(opts...)
+	client, err := f.newClient(cfg.Addr, opts...)
 	if err != nil {
 		return nil, err
 	}
@@ -116,9 +151,13 @@ func (f *Factory) NewConsumer(cfg mq.ConsumerConfig) (mq.Consumer, error) {
 	if timeout == 0 {
 		timeout = 30 * time.Second
 	}
-	client, err := kgo.NewClient(
-		kgo.SeedBrokers(cfg.Addr...),
+	ready := make(chan struct{})
+	markReady := sync.OnceFunc(func() { close(ready) })
+	client, err := f.newClient(cfg.Addr,
+		// A broker restart can close a new connection before its first response.
+		kgo.AlwaysRetryEOF(),
 		kgo.ConsumerGroup(cfg.ConsumerGroup),
+		kgo.OnPartitionsAssigned(func(context.Context, *kgo.Client, map[string][]int32) { markReady() }),
 		kgo.ConsumeTopics(cfg.Topic),
 		kgo.DisableAutoCommit(),
 		kgo.BlockRebalanceOnPoll(),
@@ -126,5 +165,5 @@ func (f *Factory) NewConsumer(cfg mq.ConsumerConfig) (mq.Consumer, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Consumer{client: client, timeout: timeout, maxRetries: f.maxRetries, deadLetter: f.deadLetter}, nil
+	return &Consumer{client: client, timeout: timeout, ready: ready, maxRetries: f.maxRetries, deadLetter: f.deadLetter}, nil
 }

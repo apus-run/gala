@@ -84,11 +84,15 @@ type ServerOptions struct {
 	onUnsubscribe     SubscriberHook
 	bufferSize        int
 	backpressure      BackpressurePolicy
+	backpressureSet   bool
 	autoStream        bool
 	replaySize        int
 	eventTTL          time.Duration
 	heartbeat         time.Duration
 	sendTimeout       time.Duration
+	maxSubscribers    int
+	maxAutoStreams    int
+	autoStreamIdleTTL time.Duration
 }
 
 // DefaultOptions returns a new ServerOptions with package defaults.
@@ -98,6 +102,10 @@ func DefaultOptions() *ServerOptions {
 		streamIDExtractor: queryStreamIDExtractor(DefaultStreamIDQueryKey),
 		bufferSize:        DefaultSubscriberBuffer,
 		backpressure:      BackpressureDropNewest,
+		sendTimeout:       10 * time.Second,
+		maxSubscribers:    1024,
+		maxAutoStreams:    1024,
+		autoStreamIdleTTL: 5 * time.Minute,
 	}
 }
 
@@ -115,6 +123,12 @@ func (o *ServerOptions) Apply(opts ...ServerOption) {
 	for _, opt := range opts {
 		if opt != nil {
 			opt.apply(o)
+		}
+	}
+	if !o.backpressureSet {
+		o.backpressure = BackpressureDropNewest
+		if o.replaySize > 0 {
+			o.backpressure = BackpressureDisconnect
 		}
 	}
 }
@@ -283,13 +297,14 @@ func WithBackpressure(policy BackpressurePolicy) ServerOption {
 		switch policy {
 		case BackpressureDropNewest, BackpressureDropOldest, BackpressureDisconnect:
 			o.backpressure = policy
+			o.backpressureSet = true
 		}
 	})
 }
 
-// WithAutoStream enables creating streams on demand when a subscriber connects.
-// With replay disabled, only automatically created streams are removed when
-// their last subscriber disconnects.
+// WithAutoStream creates streams on demand when a subscriber connects.
+// Empty automatic streams are removed immediately without replay and expire
+// after an idle period with replay enabled.
 // WithAutoStream 开启按需自动建流。未启用回放时，最后一个订阅者断开后仅回收自动创建的流。
 func WithAutoStream(enable bool) ServerOption {
 	return ServerOptionFunc(func(o *ServerOptions) {
@@ -297,8 +312,34 @@ func WithAutoStream(enable bool) ServerOption {
 	})
 }
 
-// WithReplay enables bounded Last-Event-ID replay per stream, retaining up to
-// maxEvents recent events. Non-positive disables replay (default 0).
+// WithMaxSubscribers sets the total number of concurrent SSE subscriptions
+// (default 1024). Non-positive values leave the configured limit in place.
+func WithMaxSubscribers(n int) ServerOption {
+	return ServerOptionFunc(func(o *ServerOptions) {
+		if n > 0 {
+			o.maxSubscribers = n
+		}
+	})
+}
+
+// WithAutoStreamLimits bounds the number of automatically created streams and
+// the idle time they retain replay history (defaults 1024 and five minutes).
+// Non-positive values leave the corresponding configured limit in place.
+func WithAutoStreamLimits(maxStreams int, idleTTL time.Duration) ServerOption {
+	return ServerOptionFunc(func(o *ServerOptions) {
+		if maxStreams > 0 {
+			o.maxAutoStreams = maxStreams
+		}
+		if idleTTL > 0 {
+			o.autoStreamIdleTTL = idleTTL
+		}
+	})
+}
+
+// WithReplay retains up to maxEvents per stream and defaults to disconnecting
+// slow subscribers so they can resume. HTTP 409 means the cursor is no longer
+// usable and the client must resync. Supply globally unique IDs if setting
+// Event.ID explicitly. Non-positive disables replay (default 0).
 // WithReplay 开启按流的有界 Last-Event-ID 重放，最多保留 maxEvents 条最近事件；
 // 非正值禁用（默认 0）。
 func WithReplay(maxEvents int) ServerOption {
@@ -338,7 +379,7 @@ func WithHeartbeat(interval time.Duration) ServerOption {
 }
 
 // WithSendTimeout bounds each SSE frame write on a subscriber connection.
-// Non-positive disables per-write deadlines (default 0).
+// Non-positive disables per-write deadlines (default 10s).
 // WithSendTimeout 限制单帧 SSE 写入超时，避免僵尸连接阻塞 handler；非正值禁用。
 func WithSendTimeout(d time.Duration) ServerOption {
 	return ServerOptionFunc(func(o *ServerOptions) {

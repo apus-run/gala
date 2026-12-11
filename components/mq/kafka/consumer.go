@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/apus-run/gala/components/mq"
+	"github.com/twmb/franz-go/pkg/kerr"
 	"github.com/twmb/franz-go/pkg/kgo"
 )
 
@@ -31,8 +32,11 @@ type Consumer struct {
 	timeout     time.Duration
 	mu          sync.Mutex
 	handler     mq.ConsumerHandler
-	cancel      context.CancelFunc
+	cancelPoll  context.CancelFunc
+	cancelWork  context.CancelFunc
 	done        chan struct{}
+	exited      chan struct{}
+	ready       <-chan struct{}
 	closed      bool
 	err         error
 	closeClient sync.Once
@@ -68,9 +72,12 @@ func (c *Consumer) Start() error {
 	if c.handler == nil {
 		return errors.New("mq/kafka: handler not set")
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	c.cancel, c.done = cancel, make(chan struct{})
-	go c.run(ctx, c.handler)
+	pollCtx, cancelPoll := context.WithCancel(context.Background())
+	workCtx, cancelWork := context.WithCancel(context.Background())
+	c.cancelPoll, c.cancelWork = cancelPoll, cancelWork
+	c.done = make(chan struct{})
+	c.exited = make(chan struct{})
+	go c.run(pollCtx, workCtx, c.handler)
 	return nil
 }
 
@@ -80,10 +87,28 @@ func (c *Consumer) Start() error {
 // Close 取消轮询与处理，并等待处理器返回。处理器必须尊重其 context，
 // 且不得在自己的消费者上调用 Close。
 func (c *Consumer) Close() error {
+	return c.close(nil)
+}
+
+// Drain stops polling and allows an in-flight handler and its offset commit
+// to finish. Canceling ctx cancels that work. Drain waits for client cleanup.
+func (c *Consumer) Drain(ctx context.Context) error {
+	return c.close(ctx)
+}
+
+func (c *Consumer) close(grace context.Context) error {
 	c.mu.Lock()
 	c.closed = true
-	if c.cancel != nil {
-		c.cancel()
+	if c.cancelPoll != nil {
+		c.cancelPoll()
+	}
+	if c.cancelWork != nil {
+		if grace == nil || grace.Err() != nil {
+			c.cancelWork()
+		} else {
+			stop := context.AfterFunc(grace, c.cancelWork)
+			defer stop()
+		}
 	}
 	done := c.done
 	c.mu.Unlock()
@@ -91,6 +116,9 @@ func (c *Consumer) Close() error {
 		<-done
 	}
 	c.closeClient.Do(c.client.CloseAllowingRebalance)
+	if grace != nil && grace.Err() != nil {
+		return errors.Join(grace.Err(), c.Err())
+	}
 	return c.Err()
 }
 
@@ -102,26 +130,69 @@ func (c *Consumer) Err() error {
 	return c.err
 }
 
-func (c *Consumer) run(ctx context.Context, handler mq.ConsumerHandler) {
+// Done returns a channel that closes when the polling loop exits. It is nil
+// until Start succeeds. Err reports the reason for a terminal failure.
+func (c *Consumer) Done() <-chan struct{} {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.exited
+}
+
+// WaitReady waits for the initial Kafka group assignment after Start, including
+// a successful empty assignment when other members own all the partitions.
+func (c *Consumer) WaitReady(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	done := c.Done()
+	if done == nil {
+		return ErrClosed
+	}
+	select {
+	case <-c.ready:
+		return c.Err()
+	case <-done:
+		if err := c.Err(); err != nil {
+			return err
+		}
+		return ErrClosed
+	case <-ctx.Done():
+		return fmt.Errorf("kafka: waiting for group assignment: %w", ctx.Err())
+	}
+}
+
+func (c *Consumer) run(pollCtx, workCtx context.Context, handler mq.ConsumerHandler) {
 	defer close(c.done)
 	defer c.closeClient.Do(c.client.CloseAllowingRebalance)
-	defer c.cancel()
-	for ctx.Err() == nil {
-		fetches := c.client.PollRecords(ctx, 1)
-		if ctx.Err() != nil {
+	defer c.cancelPoll()
+	defer c.cancelWork()
+	defer close(c.exited)
+	for pollCtx.Err() == nil {
+		fetches := c.client.PollRecords(pollCtx, 1)
+		if pollCtx.Err() != nil {
 			return
 		}
-		if err := fetches.Err(); err != nil {
+		var terminal error
+		fetches.EachError(func(topic string, partition int32, err error) {
+			if recoverableFetchError(err) {
+				slog.WarnContext(pollCtx, "kafka consumer will continue polling", "topic", topic, "partition", partition, "error", err)
+			} else if terminal == nil {
+				terminal = err
+			}
+		})
+		if terminal != nil {
 			c.mu.Lock()
-			c.err, c.closed = err, true
+			c.err, c.closed = terminal, true
 			c.mu.Unlock()
-			slog.ErrorContext(ctx, "kafka consumer stopped", "error", err)
+			slog.ErrorContext(pollCtx, "kafka consumer stopped", "error", terminal)
 			return
 		}
 		var failed bool
 		for _, record := range fetches.Records() {
-			if err := c.process(ctx, handler, record); err != nil {
-				if c.skip(ctx, record, err) {
+			if err := c.process(workCtx, handler, record); err != nil {
+				if pollCtx.Err() != nil {
+					break // Leave unsuccessful deliveries uncommitted on shutdown.
+				}
+				if c.skip(pollCtx, record, err) {
 					continue
 				}
 				// Rewind while rebalance is blocked and no commit is in flight.
@@ -131,8 +202,8 @@ func (c *Consumer) run(ctx context.Context, handler mq.ConsumerHandler) {
 				c.client.SetOffsets(map[string]map[int32]kgo.EpochOffset{
 					record.Topic: {record.Partition: {Epoch: record.LeaderEpoch, Offset: record.Offset}},
 				})
-				if ctx.Err() == nil {
-					slog.ErrorContext(ctx, "kafka message will retry", "message_id", recordID(record), "error", err)
+				if pollCtx.Err() == nil {
+					slog.ErrorContext(pollCtx, "kafka message will retry", "message_id", recordID(record), "error", err)
 				}
 				failed = true
 				break
@@ -142,13 +213,29 @@ func (c *Consumer) run(ctx context.Context, handler mq.ConsumerHandler) {
 		if failed {
 			timer := time.NewTimer(100 * time.Millisecond)
 			select {
-			case <-ctx.Done():
+			case <-pollCtx.Done():
 				timer.Stop()
 				return
 			case <-timer.C:
 			}
 		}
 	}
+}
+
+func recoverableFetchError(err error) bool {
+	if _, ok := errors.AsType[*kgo.ErrDataLoss](err); ok {
+		return true // franz-go resets the offset and resumes polling.
+	}
+	if _, ok := errors.AsType[*kgo.ErrGroupSession](err); ok {
+		return !errors.Is(err, kerr.GroupAuthorizationFailed) &&
+			!errors.Is(err, kerr.TopicAuthorizationFailed) &&
+			!errors.Is(err, kerr.ClusterAuthorizationFailed) &&
+			!errors.Is(err, kerr.SaslAuthenticationFailed)
+	}
+	if brokerErr, ok := errors.AsType[*kerr.Error](err); ok {
+		return brokerErr.Retriable
+	}
+	return kgo.IsRetryableBrokerErr(err)
 }
 
 // skip reports whether a failed record has used up its retries and was moved

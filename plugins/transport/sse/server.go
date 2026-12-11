@@ -51,6 +51,10 @@ var (
 	// ErrServerClosed is returned by Publish after the server has started stopping.
 	// ErrServerClosed 表示服务器已进入停止状态，无法继续发布事件。
 	ErrServerClosed = errors.New("sse: server closed")
+
+	// ErrReplayUnavailable indicates that a client's cursor requires a resync.
+	ErrReplayUnavailable = errors.New("sse: replay unavailable, resync required")
+	errSubscriptionLimit = errors.New("sse: subscription capacity reached")
 )
 
 var (
@@ -69,9 +73,11 @@ type Server struct {
 
 	opts *ServerOptions
 
-	mu       sync.RWMutex
-	streams  map[string]*stream
-	stopping atomic.Bool
+	mu              sync.RWMutex
+	streams         map[string]*stream
+	autoStreamCount int
+	subscriberCount int
+	stopping        atomic.Bool
 
 	streamCtx    context.Context
 	streamCancel context.CancelFunc
@@ -193,12 +199,23 @@ func (s *Server) RemoveStream(id string) {
 	s.mu.Lock()
 	st, ok := s.streams[id]
 	if ok {
-		delete(s.streams, id)
+		s.removeStreamLocked(id, st)
 	}
 	s.mu.Unlock()
 
 	if ok {
 		st.close()
+	}
+}
+
+func (s *Server) removeStreamLocked(id string, st *stream) {
+	delete(s.streams, id)
+	if st.autoCreated {
+		s.autoStreamCount--
+	}
+	if st.idleTimer != nil {
+		st.idleTimer.Stop()
+		st.idleTimer = nil
 	}
 }
 
@@ -319,7 +336,14 @@ func (s *Server) closeAllStreams() {
 
 	s.mu.Lock()
 	all := s.streams
+	for _, st := range all {
+		if st.idleTimer != nil {
+			st.idleTimer.Stop()
+			st.idleTimer = nil
+		}
+	}
 	s.streams = make(map[string]*stream)
+	s.autoStreamCount = 0
 	s.mu.Unlock()
 
 	for _, st := range all {
@@ -327,30 +351,68 @@ func (s *Server) closeAllStreams() {
 	}
 }
 
-func (s *Server) subscribe(id, lastEventID string) (*stream, *subscriber) {
+func (s *Server) subscribe(id, lastEventID string) (*stream, *subscriber, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.stopping.Load() {
-		return nil, nil
+		return nil, nil, ErrServerClosed
 	}
 	st := s.streams[id]
 	if st == nil {
+		if s.opts.replaySize > 0 && lastEventID != "" {
+			return nil, nil, ErrReplayUnavailable
+		}
 		if !s.opts.autoStream {
-			return nil, nil
+			return nil, nil, ErrStreamNotFound
+		}
+		if s.autoStreamCount >= s.opts.maxAutoStreams || s.subscriberCount >= s.opts.maxSubscribers {
+			return nil, nil, errSubscriptionLimit
 		}
 		st = newStream(s.opts, true)
 		s.streams[id] = st
+		s.autoStreamCount++
 	}
-	return st, st.subscribe(lastEventID, time.Now())
+	if s.subscriberCount >= s.opts.maxSubscribers {
+		return nil, nil, errSubscriptionLimit
+	}
+	sub, err := st.subscribe(lastEventID, time.Now())
+	if err != nil {
+		return nil, nil, err
+	}
+	if st.idleTimer != nil {
+		st.idleTimer.Stop()
+		st.idleTimer = nil
+	}
+	s.subscriberCount++
+	return st, sub, nil
 }
 
 func (s *Server) unsubscribe(id string, st *stream, sub *subscriber) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if st.unsubscribe(sub) == 0 && st.autoCreated && st.replaySize == 0 && s.streams[id] == st {
-		delete(s.streams, id)
-		st.close()
+	if sub.detached {
+		return
 	}
+	sub.detached = true
+	s.subscriberCount--
+	if st.unsubscribe(sub) != 0 || !st.autoCreated || s.streams[id] != st || st.idleTimer != nil {
+		return
+	}
+	if st.replaySize == 0 {
+		s.removeStreamLocked(id, st)
+		st.close()
+		return
+	}
+	var timer *time.Timer
+	timer = time.AfterFunc(s.opts.autoStreamIdleTTL, func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if s.streams[id] == st && st.idleTimer == timer {
+			s.removeStreamLocked(id, st)
+			st.close()
+		}
+	})
+	st.idleTimer = timer
 }
 
 type statusCoder interface {
@@ -390,13 +452,16 @@ func (s *Server) handleSSE(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	st, sub := s.subscribe(streamID, sse.LastEventID(r))
-	if st == nil {
-		if s.stopping.Load() {
+	st, sub, err := s.subscribe(streamID, sse.LastEventID(r))
+	if err != nil {
+		switch err {
+		case ErrStreamNotFound:
+			http.Error(w, "stream not found", http.StatusNotFound)
+		case ErrReplayUnavailable:
+			http.Error(w, "replay unavailable, resync required", http.StatusConflict)
+		default:
 			http.Error(w, http.StatusText(http.StatusServiceUnavailable), http.StatusServiceUnavailable)
-			return
 		}
-		http.Error(w, "stream not found", http.StatusNotFound)
 		return
 	}
 
@@ -408,15 +473,15 @@ func (s *Server) handleSSE(w http.ResponseWriter, r *http.Request) {
 	}
 	sw.WriteTimeout = s.opts.sendTimeout
 
-	if s.opts.onSubscribe != nil {
-		s.opts.onSubscribe(streamID, r)
-	}
 	defer func() {
 		s.unsubscribe(streamID, st, sub)
 		if s.opts.onUnsubscribe != nil {
 			s.opts.onUnsubscribe(streamID, r)
 		}
 	}()
+	if s.opts.onSubscribe != nil {
+		s.opts.onSubscribe(streamID, r)
+	}
 
 	var heartbeatC <-chan time.Time
 	if s.opts.heartbeat > 0 {
@@ -427,12 +492,29 @@ func (s *Server) handleSSE(w http.ResponseWriter, r *http.Request) {
 
 	reqDone := r.Context().Done()
 	srvDone := s.streamCtx.Done()
+	for _, item := range sub.replay {
+		select {
+		case <-reqDone:
+			return
+		case <-srvDone:
+			return
+		case <-sub.done:
+			return
+		default:
+		}
+		if s.sendEvent(sw, item) != nil {
+			return
+		}
+	}
+	sub.replay = nil
 
 	for {
 		select {
 		case <-reqDone:
 			return
 		case <-srvDone:
+			return
+		case <-sub.done:
 			return
 		case <-heartbeatC:
 			if err := sw.Comment("ping"); err != nil {
@@ -442,12 +524,19 @@ func (s *Server) handleSSE(w http.ResponseWriter, r *http.Request) {
 			if !ok {
 				return
 			}
-			if s.opts.eventTTL > 0 && time.Now().After(item.at.Add(s.opts.eventTTL)) {
-				continue
-			}
-			if err := sw.Send(item.event); err != nil {
+			if s.sendEvent(sw, item) != nil {
 				return
 			}
 		}
 	}
+}
+
+func (s *Server) sendEvent(w *sse.Writer, item stampedEvent) error {
+	if item.expired(time.Now(), s.opts.eventTTL) {
+		if s.opts.replaySize > 0 && s.opts.backpressure == BackpressureDisconnect {
+			return ErrReplayUnavailable
+		}
+		return nil
+	}
+	return w.Send(item.event)
 }

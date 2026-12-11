@@ -13,6 +13,7 @@ import (
 	"math/big"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"testing"
 	"time"
@@ -26,6 +27,20 @@ import (
 
 func init() {
 	gin.SetMode(gin.TestMode)
+}
+
+func TestDefaultClientIPUsesRemoteAddress(t *testing.T) {
+	srv := galagin.NewServer()
+	t.Cleanup(func() { _ = srv.Close() })
+	srv.GET("/ip", func(c *gin.Context) { c.String(http.StatusOK, c.ClientIP()) })
+	req := httptest.NewRequest(http.MethodGet, "/ip", nil)
+	req.RemoteAddr = "192.0.2.1:12345"
+	req.Header.Set("X-Forwarded-For", "203.0.113.1")
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if got := rec.Body.String(); got != "192.0.2.1" {
+		t.Fatalf("ClientIP() = %q, want remote peer", got)
+	}
 }
 
 func TestServerLifecycle(t *testing.T) {

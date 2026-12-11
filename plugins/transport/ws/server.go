@@ -36,6 +36,7 @@ import (
 	"net/url"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/gorilla/websocket"
 
@@ -60,9 +61,11 @@ type Server struct {
 
 	stopping atomic.Bool
 
-	mu       sync.RWMutex
-	sessions map[string]*Session
-	wg       sync.WaitGroup
+	mu        sync.RWMutex
+	sessions  map[string]*Session
+	wg        sync.WaitGroup
+	drainOnce sync.Once
+	drained   chan struct{}
 }
 
 // NewServer constructs a WebSocket transport server from the supplied options.
@@ -74,6 +77,7 @@ func NewServer(opts ...ServerOption) *Server {
 		opts:     o,
 		endpoint: cloneURL(o.endpoint),
 		sessions: make(map[string]*Session),
+		drained:  make(chan struct{}),
 	}
 
 	mux := http.NewServeMux()
@@ -111,18 +115,21 @@ func (s *Server) Stop(ctx context.Context) error {
 	}
 	s.stopping.Store(true)
 
-	httpErr := s.httpSrv.Stop(ctx)
-	s.closeAllSessions(websocket.CloseGoingAway, "server shutting down")
+	httpDone := make(chan error, 1)
+	go func() { httpDone <- s.httpSrv.Stop(ctx) }()
+	s.closeAllSessions(ctx, websocket.CloseGoingAway, "server shutting down")
+	httpErr := <-httpDone
 
-	done := make(chan struct{})
-	go func() {
-		s.wg.Wait()
-		close(done)
-	}()
+	s.drainOnce.Do(func() {
+		go func() {
+			s.wg.Wait()
+			close(s.drained)
+		}()
+	})
 
 	select {
-	case <-done:
-		return httpErr
+	case <-s.drained:
+		return errors.Join(httpErr, ctx.Err())
 	case <-ctx.Done():
 		return errors.Join(httpErr, ctx.Err())
 	}
@@ -134,7 +141,7 @@ func (s *Server) Stop(ctx context.Context) error {
 func (s *Server) Close() error {
 	s.stopping.Store(true)
 	err := s.httpSrv.Close()
-	s.closeAllSessions(websocket.CloseGoingAway, "server closed")
+	s.closeAllSessions(context.Background(), websocket.CloseGoingAway, "server closed")
 	return err
 }
 
@@ -276,7 +283,14 @@ func (s *Server) handleUpgrade(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	id := s.opts.sessionIDGenerator(r)
+	var id string
+	if err := callHook("session ID generator", func() error {
+		id = s.opts.sessionIDGenerator(r)
+		return nil
+	}); err != nil {
+		_ = conn.Close()
+		return
+	}
 	if id == "" {
 		id = defaultSessionID(r)
 	}
@@ -287,23 +301,36 @@ func (s *Server) handleUpgrade(w http.ResponseWriter, r *http.Request) {
 		_ = sess.closeWithCode(websocket.CloseGoingAway, "server unavailable", nil)
 		return
 	}
+	defer s.wg.Done()
+	pumpsStarted := false
+	connected := false
+	defer func() {
+		if !pumpsStarted {
+			_ = sess.closeWithCode(websocket.CloseGoingAway, "session ended before startup", nil)
+			if connected {
+				sess.notifyDisconnect()
+			}
+		}
+	}()
 	if replaced != nil {
 		_ = replaced.closeWithCode(websocket.CloseGoingAway, "session replaced", nil)
 	}
 
 	if s.opts.onConnect != nil {
-		if err := s.opts.onConnect(sess); err != nil {
+		if err := callHook("OnConnect", func() error { return s.opts.onConnect(sess) }); err != nil {
 			_ = sess.closeWithCode(websocket.CloseNormalClosure, "", err)
 			return
 		}
 	}
+	connected = true
 
 	// Serialize pump registration with the shutdown snapshot. An upgrade can
 	// outlive the HTTP server's shutdown once its connection is hijacked.
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if !s.stopping.Load() {
+	if !s.stopping.Load() && sess.Context().Err() == nil {
 		sess.start(&s.wg)
+		pumpsStarted = true
 	}
 }
 
@@ -318,6 +345,7 @@ func (s *Server) addSession(sess *Session) (replaced *Session, ok bool) {
 		return nil, false
 	}
 	s.sessions[sess.id] = sess
+	s.wg.Add(1) // Track OnConnect before the connection can appear in a shutdown snapshot.
 	return old, true
 }
 
@@ -339,8 +367,10 @@ func (s *Server) snapshotSessions() []*Session {
 	return list
 }
 
-func (s *Server) closeAllSessions(code int, reason string) {
+func (s *Server) closeAllSessions(ctx context.Context, code int, reason string) {
+	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
 	for _, sess := range s.snapshotSessions() {
-		_ = sess.closeWithCode(code, reason, nil)
+		_ = sess.closeWithContext(ctx, code, reason, nil)
 	}
 }

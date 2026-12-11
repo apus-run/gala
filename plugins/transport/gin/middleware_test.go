@@ -65,6 +65,14 @@ func TestFiltersOrderAndConsistency(t *testing.T) {
 	if !slices.Equal(order, wantOrder) {
 		t.Fatalf("ServeHTTP filter order = %v, want %v", order, wantOrder)
 	}
+	reset()
+	mux := http.NewServeMux()
+	mux.Handle("/hello", srv.Handler())
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !slices.Equal(order, wantOrder) {
+		t.Fatalf("mounted handler response = %d, order = %v, want %v", rec.Code, order, wantOrder)
+	}
 
 	// 2. Real Start listener
 	reset()
@@ -162,7 +170,7 @@ func TestMiddlewareWithPreRegisteredEngine(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			rec := httptest.NewRecorder()
-			srv.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, tt.path, nil))
+			srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, tt.path, nil))
 			if rec.Code != tt.code {
 				t.Fatalf("status = %d, want %d", rec.Code, tt.code)
 			}

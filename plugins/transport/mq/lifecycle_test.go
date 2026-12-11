@@ -5,10 +5,136 @@ import (
 	"errors"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	"github.com/apus-run/gala/components/mq"
 	galamq "github.com/apus-run/gala/plugins/transport/mq"
 )
+
+type supervisedConsumer struct {
+	fakeConsumer
+	done chan struct{}
+	err  error
+}
+
+func (c *supervisedConsumer) Done() <-chan struct{} { return c.done }
+func (c *supervisedConsumer) Err() error            { return c.err }
+
+type waitingConsumer struct {
+	fakeConsumer
+	ready <-chan struct{}
+}
+
+func (c *waitingConsumer) WaitReady(ctx context.Context) error {
+	select {
+	case <-c.ready:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func TestServerWaitsForBrokerReadiness(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		srv := galamq.NewServer()
+		ready := make(chan struct{})
+		if err := srv.RegisterConsumer("topic", &waitingConsumer{ready: ready}, mq.OperationHandler{}); err != nil {
+			t.Fatal(err)
+		}
+		started := make(chan error, 1)
+		go func() { started <- srv.Start(t.Context()) }()
+		synctest.Wait()
+		select {
+		case <-srv.Ready():
+			t.Fatal("server signaled Ready before the consumer was ready")
+		default:
+		}
+		if srv.Health() {
+			t.Fatal("server reported healthy before the consumer was ready")
+		}
+		close(ready)
+		<-srv.Ready()
+		if !srv.Health() {
+			t.Fatal("server did not become healthy after the consumer was ready")
+		}
+		if err := srv.Stop(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if err := <-started; err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-srv.Ready():
+			t.Fatal("next run reused a closed readiness channel")
+		default:
+		}
+	})
+}
+
+func TestServerStopsOnConsumerExit(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		srv := galamq.NewServer()
+		terminalErr := errors.New("consumer poll failed")
+		failing := &supervisedConsumer{done: make(chan struct{}), err: terminalErr}
+		other := &supervisedConsumer{done: make(chan struct{})}
+		other.onClose = func(*fakeConsumer) error { close(other.done); return nil }
+		if err := srv.RegisterConsumer("failing", failing, mq.OperationHandler{}); err != nil {
+			t.Fatal(err)
+		}
+		if err := srv.RegisterConsumer("other", other, mq.OperationHandler{}); err != nil {
+			t.Fatal(err)
+		}
+		started := make(chan error, 1)
+		go func() { started <- srv.Start(t.Context()) }()
+		<-srv.Ready()
+		close(failing.done)
+		if err := <-started; !errors.Is(err, galamq.ErrConsumerExited) || !errors.Is(err, terminalErr) {
+			t.Fatalf("Start() = %v, want terminal consumer failure", err)
+		}
+		if err := srv.Stop(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if srv.Health() || failing.closes.Load() != 1 || other.closes.Load() != 1 {
+			t.Fatal("terminal failure left the server healthy or consumers open")
+		}
+	})
+}
+
+func TestServerRollsBackWhenConsumerExitsDuringStartup(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		srv := galamq.NewServer()
+		terminalErr := errors.New("consumer exited while other subscriptions were starting")
+		failing := &supervisedConsumer{done: make(chan struct{}), err: terminalErr}
+		entered, release := make(chan struct{}), make(chan struct{})
+		other := &fakeConsumer{onStart: func(*fakeConsumer) error {
+			close(entered)
+			<-release
+			return nil
+		}}
+		if err := srv.RegisterConsumer("failing", failing, mq.OperationHandler{}); err != nil {
+			t.Fatal(err)
+		}
+		if err := srv.RegisterConsumer("other", other, mq.OperationHandler{}); err != nil {
+			t.Fatal(err)
+		}
+		started := make(chan error, 1)
+		go func() { started <- srv.Start(t.Context()) }()
+		<-entered
+		close(failing.done)
+		close(release)
+		if err := <-started; !errors.Is(err, terminalErr) {
+			t.Fatalf("Start() = %v, want terminal consumer failure", err)
+		}
+		select {
+		case <-srv.Ready():
+			t.Fatal("server reported ready after a consumer exited during startup")
+		default:
+		}
+		if failing.closes.Load() != 1 || other.closes.Load() != 1 {
+			t.Fatal("startup failure left consumers open")
+		}
+	})
+}
 
 func TestServerReconcilesSubscriptionsDuringStartup(t *testing.T) {
 	closeErr := errors.New("consumer close failed")
@@ -227,6 +353,60 @@ func TestServerCancellationDuringStartup(t *testing.T) {
 			})
 		})
 	}
+}
+
+type drainingConsumer struct {
+	fakeConsumer
+	drain func(context.Context) error
+}
+
+func (c *drainingConsumer) Drain(ctx context.Context) error { return c.drain(ctx) }
+
+func TestServerStopStartsAllDrainsWithinCallerBudget(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		srv := galamq.NewServer()
+		entered := make(chan context.Context, 2)
+		release := make(chan struct{})
+		for _, key := range []string{"one", "two"} {
+			consumer := &drainingConsumer{drain: func(ctx context.Context) error {
+				entered <- ctx
+				<-release
+				return nil
+			}}
+			consumer.onClose = func(*fakeConsumer) error {
+				return errors.New("Close called instead of Drain")
+			}
+			if err := srv.RegisterConsumer(key, consumer, mq.OperationHandler{}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		started := make(chan error, 1)
+		go func() { started <- srv.Start(t.Context()) }()
+		<-srv.Ready()
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		stopped := make(chan error, 1)
+		go func() { stopped <- srv.Stop(ctx) }()
+		synctest.Wait()
+		if len(entered) != 2 {
+			t.Errorf("started %d drains, want both before releasing either", len(entered))
+		}
+		for len(entered) > 0 {
+			actual := <-entered
+			deadline, ok := actual.Deadline()
+			want, _ := ctx.Deadline()
+			if !ok || !deadline.Equal(want) {
+				t.Errorf("consumer deadline = %v, want %v", deadline, want)
+			}
+		}
+		close(release)
+		if err := <-stopped; err != nil {
+			t.Fatal(err)
+		}
+		if err := <-started; err != nil {
+			t.Fatal(err)
+		}
+	})
 }
 
 func TestServerStopReportsConsumerCloseErrors(t *testing.T) {

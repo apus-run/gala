@@ -4,7 +4,11 @@ package kafka
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"sync"
 	"testing"
@@ -13,7 +17,56 @@ import (
 	"github.com/apus-run/gala/components/mq"
 	"github.com/twmb/franz-go/pkg/kfake"
 	"github.com/twmb/franz-go/pkg/kmsg"
+	"github.com/twmb/franz-go/pkg/sasl/plain"
 )
+
+func TestKafkaProtocolSASLTLS(t *testing.T) {
+	cert := httptest.NewTLSServer(http.NotFoundHandler())
+	defer cert.Close()
+	roots := x509.NewCertPool()
+	roots.AddCert(cert.Certificate())
+	cluster := kfake.MustCluster(kfake.NumBrokers(1), kfake.SeedTopics(1, "events"),
+		kfake.TLS(cert.TLS.Clone()), kfake.EnableSASL(), kfake.Superuser("PLAIN", "test", "test-password"))
+	defer cluster.Close()
+
+	f := NewFactory(WithTLSConfig(&tls.Config{RootCAs: roots}),
+		WithSASL(plain.Auth{User: "test", Pass: "test-password"}.AsMechanism()))
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	consumer, err := f.NewConsumer(mq.ConsumerConfig{Addr: cluster.ListenAddrs(), Topic: "events", ConsumerGroup: "test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer consumer.Close()
+	delivered := make(chan string, 1)
+	consumer.RegisterHandler(handlerFunc(func(_ context.Context, msg *mq.MessageExt) error {
+		delivered <- msg.MsgID
+		return nil
+	}))
+	if err := consumer.Start(); err != nil {
+		t.Fatal(err)
+	}
+	if err := consumer.(*Consumer).WaitReady(ctx); err != nil {
+		t.Fatal(err)
+	}
+	producer, err := f.NewProducer(mq.ProducerConfig{Addr: cluster.ListenAddrs()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer producer.Close()
+	sent, err := producer.Send(ctx, mq.NewMessage("events", []byte("authenticated")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case id := <-delivered:
+		if id == "" || id != sent.MessageID {
+			t.Fatalf("received %q, sent %q", id, sent.MessageID)
+		}
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+}
 
 // This uses real Kafka protocol requests against an in-process broker, without Docker.
 func TestKafkaProtocolRetryAndCommit(t *testing.T) {
@@ -96,6 +149,9 @@ func TestKafkaProtocolRetryAndCommit(t *testing.T) {
 	}))
 	if err := consumer.Start(); err != nil {
 		t.Fatal(err)
+	}
+	if err := consumer.(*Consumer).WaitReady(ctx); err != nil {
+		t.Fatalf("wait for assignment: %v", err)
 	}
 	select {
 	case <-committed:

@@ -8,6 +8,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/apus-run/gala"
@@ -277,49 +278,63 @@ func TestServerRuntimeSubscribeLockFreeAndReplace(t *testing.T) {
 }
 
 func TestServerRuntimeSubscribeRaceWithStopSelfClean(t *testing.T) {
-	factory := newFakeFactory()
-	inStart := make(chan struct{})
-	releaseStart := make(chan struct{})
-	var racedConsumer *fakeConsumer
+	synctest.Test(t, func(t *testing.T) {
+		factory := newFakeFactory()
+		inStart := make(chan struct{})
+		releaseStart := make(chan struct{})
+		var racedConsumer *fakeConsumer
 
-	factory.onNew = func(cfg mq.ConsumerConfig, c *fakeConsumer) error {
-		if cfg.Topic == "raced" {
-			racedConsumer = c
-			c.onStart = func(*fakeConsumer) error {
-				close(inStart)
-				<-releaseStart
-				return nil
+		factory.onNew = func(cfg mq.ConsumerConfig, c *fakeConsumer) error {
+			if cfg.Topic == "raced" {
+				racedConsumer = c
+				c.onStart = func(*fakeConsumer) error {
+					close(inStart)
+					<-releaseStart
+					return nil
+				}
+			}
+			return nil
+		}
+
+		srv := galamq.NewServer(galamq.WithFactory(factory))
+		startErrCh := make(chan error, 1)
+		go func() {
+			startErrCh <- srv.Start(context.Background())
+		}()
+		<-srv.Ready()
+
+		noop := func(context.Context, *mq.MessageExt, *orderEvent) error { return nil }
+		regErrCh := make(chan error, 1)
+		go func() {
+			regErrCh <- galamq.RegisterSubscriber[orderEvent](srv, mq.ConsumerConfig{Topic: "raced"}, noop)
+		}()
+
+		<-inStart
+		stopErrCh := make(chan error, 1)
+		go func() { stopErrCh <- srv.Stop(context.Background()) }()
+		<-startErrCh
+		synctest.Wait()
+		var stopReturned bool
+		select {
+		case err := <-stopErrCh:
+			stopReturned = true
+			t.Errorf("Stop returned before the in-flight consumer was released: %v", err)
+		default:
+		}
+
+		close(releaseStart)
+		if err := <-regErrCh; !errors.Is(err, galamq.ErrServerStopping) {
+			t.Fatalf("raced RegisterSubscriber err = %v, want ErrServerStopping", err)
+		}
+		if racedConsumer == nil || racedConsumer.closes.Load() != 1 {
+			t.Fatalf("raced consumer was not self-cleaned: closes=%d", racedConsumer.closes.Load())
+		}
+		if !stopReturned {
+			if err := <-stopErrCh; err != nil {
+				t.Fatalf("Stop() error = %v", err)
 			}
 		}
-		return nil
-	}
-
-	srv := galamq.NewServer(galamq.WithFactory(factory))
-	startErrCh := make(chan error, 1)
-	go func() {
-		startErrCh <- srv.Start(context.Background())
-	}()
-	<-srv.Ready()
-
-	noop := func(context.Context, *mq.MessageExt, *orderEvent) error { return nil }
-	regErrCh := make(chan error, 1)
-	go func() {
-		regErrCh <- galamq.RegisterSubscriber[orderEvent](srv, mq.ConsumerConfig{Topic: "raced"}, noop)
-	}()
-
-	<-inStart
-	if err := srv.Stop(context.Background()); err != nil {
-		t.Fatalf("Stop() error = %v", err)
-	}
-	<-startErrCh
-
-	close(releaseStart)
-	if err := <-regErrCh; !errors.Is(err, galamq.ErrServerStopping) {
-		t.Fatalf("raced RegisterSubscriber err = %v, want ErrServerStopping", err)
-	}
-	if racedConsumer == nil || racedConsumer.closes.Load() != 1 {
-		t.Fatalf("raced consumer was not self-cleaned: closes=%d", racedConsumer.closes.Load())
-	}
+	})
 }
 
 func TestServerStartFailureReverseRollback(t *testing.T) {

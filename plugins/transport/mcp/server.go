@@ -7,15 +7,15 @@
 // Server embeds *mcpserver.MCPServer, so MCP tools are registered directly on
 // it. Both SSE (default) and Streamable HTTP transports are supported via
 // [Type]; stdio mode of mcp-go is not exposed. Start listens on the configured
-// address (default ":8000") and Stop shuts the active HTTP transport down,
+// address (default "127.0.0.1:8000") and Stop shuts the active HTTP transport down,
 // closing the listener too when Start never became healthy. Endpoint returns
 // the advertised URL, mapping wildcard hosts to 127.0.0.1; an explicit Endpoint
-// option wins over the derived one. One middleware wraps the whole HTTP server.
+// option wins over the derived one. Middleware wraps both HTTP entry points.
 // Server 内嵌 *mcpserver.MCPServer，MCP 工具直接注册其上。通过 [Type] 支持 SSE
 // （默认）与 Streamable HTTP 两种传输模式，未暴露 mcp-go 的 stdio 模式。Start 在
-// 配置地址（默认 ":8000"）上监听，Stop 关闭当前 HTTP 传输服务；Start 从未健康过时
+// 配置地址（默认 "127.0.0.1:8000"）上监听，Stop 关闭当前 HTTP 传输服务；Start 从未健康过时
 // 还会关闭监听器。Endpoint 返回对外地址，通配 host 映射为 127.0.0.1；显式的
-// Endpoint 选项优先于推导值。仅支持一个包裹整个 HTTP 服务的中间件。
+// Endpoint 选项优先于推导值。中间件同样应用于独立监听和挂载入口。
 //
 // # Example | 示例
 //
@@ -26,6 +26,7 @@
 package mcp
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -84,9 +85,11 @@ func (f ServerOptionFunc) apply(o *Server) {
 }
 
 const (
-	defaultReadHeaderTimeout = 5 * time.Second
-	defaultIdleTimeout       = 60 * time.Second
-	defaultMaxHeaderBytes    = 1 << 20 // 1 MiB
+	defaultReadHeaderTimeout  = 5 * time.Second
+	defaultRequestReadTimeout = 15 * time.Second
+	defaultMaxRequestBytes    = 1 << 20 // 1 MiB
+	defaultIdleTimeout        = 60 * time.Second
+	defaultMaxHeaderBytes     = 1 << 20 // 1 MiB
 )
 
 // Address sets the server address | Address 设置服务监听地址.
@@ -203,6 +206,33 @@ func WithReadHeaderTimeout(d time.Duration) ServerOption {
 	})
 }
 
+// WithAllowedOrigins allows the listed browser origins, including scheme and
+// port if present. Requests without an Origin header remain allowed. Configure
+// the transport's CORS options when serving cross-origin browser clients.
+func WithAllowedOrigins(origins ...string) ServerOption {
+	return ServerOptionFunc(func(s *Server) { s.allowedOrigins = slices.Clone(origins) })
+}
+
+// WithMaxRequestBytes sets the maximum POST body size. Non-positive values
+// leave the default limit in place.
+func WithMaxRequestBytes(n int64) ServerOption {
+	return ServerOptionFunc(func(s *Server) {
+		if n > 0 {
+			s.maxRequestBytes = n
+		}
+	})
+}
+
+// WithRequestReadTimeout sets the time allowed to read a request.
+// Non-positive values leave the default timeout in place.
+func WithRequestReadTimeout(d time.Duration) ServerOption {
+	return ServerOptionFunc(func(s *Server) {
+		if d > 0 {
+			s.requestReadTimeout = d
+		}
+	})
+}
+
 // WithIdleTimeout sets the HTTP server IdleTimeout (default 60s).
 // WithIdleTimeout 设置 HTTP 服务空闲连接超时（默认 60s）。
 func WithIdleTimeout(d time.Duration) ServerOption {
@@ -226,17 +256,26 @@ func WithMaxHeaderBytes(n int) ServerOption {
 // Server is a MCP server | Server 是一个 MCP 服务.
 type Server struct {
 	*mcpserver.MCPServer
-	mu               sync.Mutex
-	srv              *http.Server
-	transport        httpTransport
-	lis              net.Listener
-	cancelBase       context.CancelFunc
-	streamCtx        context.Context
-	streamCancel     context.CancelFunc
-	started          bool
-	stopped          bool
-	stopping         atomic.Bool
-	healthy          atomic.Bool
+	handler            http.Handler
+	requestReadTimeout time.Duration
+	maxRequestBytes    int64
+	allowedOrigins     []string
+	requestCtx         context.Context
+	requestCancel      context.CancelFunc
+	inFlight           int // guarded by mu
+	requestsDrained    chan struct{}
+
+	mu                sync.Mutex
+	srv               *http.Server
+	transport         httpTransport
+	lis               net.Listener
+	cancelBase        context.CancelFunc
+	streamCtx         context.Context
+	streamCancel      context.CancelFunc
+	started           bool
+	stopped           bool
+	stopping          atomic.Bool
+	healthy           atomic.Bool
 	ready             chan struct{}
 	readyOnce         sync.Once
 	middlewares       []MiddlewareFunc
@@ -254,35 +293,59 @@ type Server struct {
 	httpConfigErr     error
 }
 
-// NewServer creates a new MCP server | NewServer 创建一个新的 MCP 服务.
+// NewServer creates a new MCP server bound to loopback by default.
+// NewServer 创建 MCP 服务，默认监听回环地址。
 func NewServer(name, version string, opts ...ServerOption) *Server {
 	streamCtx, streamCancel := context.WithCancel(context.Background())
+	requestCtx, requestCancel := context.WithCancel(context.Background())
 	srv := &Server{
-		address:           ":8000",
-		serverType:        ServerTypeSSE,
-		readHeaderTimeout: defaultReadHeaderTimeout,
-		idleTimeout:       defaultIdleTimeout,
-		maxHeaderBytes:    defaultMaxHeaderBytes,
-		streamCtx:         streamCtx,
-		streamCancel:      streamCancel,
-		ready:             make(chan struct{}),
+		address:            "127.0.0.1:8000",
+		serverType:         ServerTypeSSE,
+		readHeaderTimeout:  defaultReadHeaderTimeout,
+		requestReadTimeout: defaultRequestReadTimeout,
+		maxRequestBytes:    defaultMaxRequestBytes,
+		idleTimeout:        defaultIdleTimeout,
+		maxHeaderBytes:     defaultMaxHeaderBytes,
+		streamCtx:          streamCtx,
+		streamCancel:       streamCancel,
+		requestCtx:         requestCtx,
+		requestCancel:      requestCancel,
+		requestsDrained:    make(chan struct{}),
+		ready:              make(chan struct{}),
 	}
 	for _, o := range opts {
 		if o != nil {
 			o.apply(srv)
 		}
 	}
-	srv.MCPServer = mcpserver.NewMCPServer(name, version, srv.srvOpts...)
+	srvOpts := srv.srvOpts
+	if srv.serverType == ServerTypeSSE {
+		// The legacy SDK acknowledges POST before running the MCP handler.
+		srvOpts = append([]mcpserver.ServerOption{
+			mcpserver.WithToolHandlerMiddleware(func(next mcpserver.ToolHandlerFunc) mcpserver.ToolHandlerFunc {
+				return trackLegacyRequest(srv, next)
+			}),
+			mcpserver.WithResourceHandlerMiddleware(func(next mcpserver.ResourceHandlerFunc) mcpserver.ResourceHandlerFunc {
+				return trackLegacyRequest(srv, next)
+			}),
+			mcpserver.WithPromptHandlerMiddleware(func(next mcpserver.PromptHandlerFunc) mcpserver.PromptHandlerFunc {
+				return trackLegacyRequest(srv, next)
+			}),
+		}, srvOpts...)
+	}
+	srv.MCPServer = mcpserver.NewMCPServer(name, version, srvOpts...)
 
-	var handler http.Handler = srv
+	var handler http.Handler = http.HandlerFunc(srv.serveTransport)
 	for i := len(srv.middlewares) - 1; i >= 0; i-- {
 		if wrapped := srv.middlewares[i](handler); wrapped != nil {
 			handler = wrapped
 		}
 	}
+	srv.handler = handler
 	srv.srv = &http.Server{
 		Addr:              srv.address,
-		Handler:           handler,
+		Handler:           srv,
+		ReadTimeout:       srv.requestReadTimeout,
 		ReadHeaderTimeout: srv.readHeaderTimeout,
 		IdleTimeout:       srv.idleTimeout,
 		MaxHeaderBytes:    srv.maxHeaderBytes,
@@ -304,6 +367,71 @@ func NewServer(name, version string, opts ...ServerOption) *Server {
 // ServeHTTP implements the http.Handler interface | ServeHTTP 实现 http.Handler
 // 接口.
 func (s *Server) ServeHTTP(res http.ResponseWriter, req *http.Request) {
+	if s.httpConfigErr != nil || !s.beginRequest() {
+		http.Error(res, http.StatusText(http.StatusServiceUnavailable), http.StatusServiceUnavailable)
+		return
+	}
+	defer s.finishRequest()
+	ctx, cancel := context.WithCancel(req.Context())
+	defer cancel()
+	stop := context.AfterFunc(s.requestCtx, cancel)
+	defer stop()
+	req = req.WithContext(ctx)
+	if origins := req.Header.Values("Origin"); len(origins) != 0 {
+		if len(origins) != 1 || origins[0] == "" || origins[0] == "null" || !slices.Contains(s.allowedOrigins, origins[0]) {
+			http.Error(res, http.StatusText(http.StatusForbidden), http.StatusForbidden)
+			return
+		}
+	}
+	if req.Method == http.MethodPost && req.Body != nil && req.Body != http.NoBody {
+		if req.ContentLength > s.maxRequestBytes {
+			http.Error(res, http.StatusText(http.StatusRequestEntityTooLarge), http.StatusRequestEntityTooLarge)
+			return
+		}
+		req.Body = http.MaxBytesReader(res, req.Body, s.maxRequestBytes)
+		rc := http.NewResponseController(res)
+		if err := rc.SetReadDeadline(time.Now().Add(s.requestReadTimeout)); err == nil {
+			defer rc.SetReadDeadline(time.Time{})
+		}
+	}
+	s.handler.ServeHTTP(res, req)
+}
+
+func (s *Server) beginRequest() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.stopping.Load() {
+		return false
+	}
+	s.inFlight++
+	return true
+}
+
+func (s *Server) finishRequest() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.inFlight--
+	if s.stopped && s.inFlight == 0 {
+		close(s.requestsDrained)
+	}
+}
+
+func trackLegacyRequest[Request, Result any](s *Server, next func(context.Context, Request) (Result, error)) func(context.Context, Request) (Result, error) {
+	return func(ctx context.Context, req Request) (Result, error) {
+		if !s.beginRequest() {
+			var zero Result
+			return zero, http.ErrServerClosed
+		}
+		defer s.finishRequest()
+		ctx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		stop := context.AfterFunc(s.requestCtx, cancel)
+		defer stop()
+		return next(ctx, req)
+	}
+}
+
+func (s *Server) serveTransport(res http.ResponseWriter, req *http.Request) {
 	if s.stopping.Load() || s.httpConfigErr != nil {
 		http.Error(res, http.StatusText(http.StatusServiceUnavailable), http.StatusServiceUnavailable)
 		return
@@ -319,7 +447,34 @@ func (s *Server) ServeHTTP(res http.ResponseWriter, req *http.Request) {
 		defer stop()
 		req = req.WithContext(ctx)
 	}
+	if req.Method == http.MethodPost && req.Body != nil && req.Body != http.NoBody {
+		var code int
+		req, code = readRequestBody(req)
+		if code != 0 {
+			http.Error(res, http.StatusText(code), code)
+			return
+		}
+	}
 	s.transport.ServeHTTP(res, req)
+}
+
+func readRequestBody(r *http.Request) (*http.Request, int) {
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		var sizeErr *http.MaxBytesError
+		var netErr net.Error
+		switch {
+		case errors.As(err, &sizeErr):
+			return nil, http.StatusRequestEntityTooLarge
+		case errors.As(err, &netErr) && netErr.Timeout():
+			return nil, http.StatusRequestTimeout
+		default:
+			return nil, http.StatusBadRequest
+		}
+	}
+	request := r.WithContext(r.Context())
+	request.Body = io.NopCloser(bytes.NewReader(body))
+	return request, 0
 }
 
 // Endpoint return a real address to registry endpoint.
@@ -417,12 +572,20 @@ func (s *Server) Stop(ctx context.Context) error {
 		ctx = context.Background()
 	}
 	lis, cancelBase := s.beginShutdown()
+	defer s.requestCancel()
 	err := s.transport.Shutdown(ctx)
 	if cancelBase != nil {
 		cancelBase()
 	}
 	if err != nil {
 		_ = s.srv.Close()
+	}
+	if err == nil {
+		select {
+		case <-s.requestsDrained:
+		case <-ctx.Done():
+			err = ctx.Err()
+		}
 	}
 	return errors.Join(err, closeListener(lis))
 }
@@ -431,6 +594,7 @@ func (s *Server) Stop(ctx context.Context) error {
 // Close 释放 MCP 服务以及尚未进入 Serve 的预绑定监听器.
 func (s *Server) Close() error {
 	lis, cancelBase := s.beginShutdown()
+	s.requestCancel()
 	if cancelBase != nil {
 		cancelBase()
 	}
@@ -445,7 +609,12 @@ func (s *Server) beginShutdown() (net.Listener, context.CancelFunc) {
 	s.streamCancel()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.stopped = true
+	if !s.stopped {
+		s.stopped = true
+		if s.inFlight == 0 {
+			close(s.requestsDrained)
+		}
+	}
 	cancelBase := s.cancelBase
 	s.cancelBase = nil
 	lis := s.lis

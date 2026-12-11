@@ -3,8 +3,10 @@ package ws
 import (
 	"context"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -12,6 +14,116 @@ import (
 
 	"github.com/gorilla/websocket"
 )
+
+func TestSessionCallbackPanicIsIsolated(t *testing.T) {
+	disconnected := make(chan error, 1)
+	_, endpoint, _ := startTestServer(t,
+		WithOnMessage(func(*Session, int, []byte) error { panic("message callback failed") }),
+		WithOnDisconnect(func(_ *Session, err error) {
+			disconnected <- err
+			panic("disconnect callback failed")
+		}),
+	)
+	conn, _, err := websocket.DefaultDialer.Dial(endpoint+"/ws", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	if err := conn.WriteMessage(websocket.TextMessage, []byte("message")); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case got := <-disconnected:
+		if got == nil || !strings.Contains(got.Error(), "OnMessage panicked") {
+			t.Fatalf("disconnect error = %v, want recovered message callback panic", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("session was not closed after the callback panic")
+	}
+}
+
+type slowCloseListener struct {
+	net.Listener
+	closeWrites chan struct{}
+	release     <-chan struct{}
+}
+
+func (l slowCloseListener) Accept() (net.Conn, error) {
+	conn, err := l.Listener.Accept()
+	if err != nil {
+		return nil, err
+	}
+	return &slowCloseConn{Conn: conn, closeWrites: l.closeWrites, release: l.release, closed: make(chan struct{})}, nil
+}
+
+type slowCloseConn struct {
+	net.Conn
+	closeWrites chan struct{}
+	release     <-chan struct{}
+	closed      chan struct{}
+	closeOnce   sync.Once
+}
+
+func (c *slowCloseConn) Write(data []byte) (int, error) {
+	if len(data) != 0 && data[0] == 0x80|websocket.CloseMessage {
+		c.closeWrites <- struct{}{}
+		select {
+		case <-c.closed:
+		case <-c.release:
+		}
+		return 0, net.ErrClosed
+	}
+	return c.Conn.Write(data)
+}
+
+func (c *slowCloseConn) Close() error {
+	c.closeOnce.Do(func() { close(c.closed) })
+	return c.Conn.Close()
+}
+
+func TestStopCancelsPendingCloseFrameAndReleasesRemainingSessions(t *testing.T) {
+	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	closeWrites, release := make(chan struct{}, 2), make(chan struct{})
+	connected := make(chan struct{}, 2)
+	srv, endpoint, _ := startTestServer(t,
+		WithListener(slowCloseListener{Listener: lis, closeWrites: closeWrites, release: release}),
+		WithOnConnect(func(*Session) error { connected <- struct{}{}; return nil }),
+	)
+	t.Cleanup(func() { close(release) })
+	for range 2 {
+		conn, _, err := websocket.DefaultDialer.Dial(endpoint+"/ws", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = conn.Close() })
+		<-connected
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	stopped := make(chan error, 1)
+	go func() { stopped <- srv.Stop(ctx) }()
+	select {
+	case <-closeWrites:
+	case <-time.After(time.Second):
+		t.Fatal("server did not send the first close frame")
+	}
+	cancel()
+	select {
+	case err := <-stopped:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("Stop() = %v, want context.Canceled", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("Stop remained blocked on a close frame")
+	}
+	if srv.SessionCount() != 0 || len(closeWrites) != 0 {
+		t.Fatal("Stop did not force-close all remaining sessions")
+	}
+}
 
 func startTestServer(t *testing.T, opts ...ServerOption) (*Server, string, func()) {
 	t.Helper()
@@ -84,8 +196,10 @@ func TestStopPreventsStartingPumpsAfterOnConnect(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal("OnConnect did not run")
 	}
-	if err := srv.Stop(ctx); err != nil {
-		t.Fatalf("Stop with OnConnect pending: %v", err)
+	stopCtx, stopCancel := context.WithTimeout(ctx, 50*time.Millisecond)
+	defer stopCancel()
+	if err := srv.Stop(stopCtx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Stop with OnConnect pending = %v, want deadline exceeded", err)
 	}
 	if sess.Context().Err() == nil || srv.SessionCount() != 0 {
 		t.Fatal("Stop did not close and remove the pending session")
@@ -99,8 +213,35 @@ func TestStopPreventsStartingPumpsAfterOnConnect(t *testing.T) {
 	if err := srv.Stop(ctx); err != nil {
 		t.Fatalf("Stop after OnConnect: %v", err)
 	}
-	if got := disconnects.Load(); got != 0 {
+	if got := disconnects.Load(); got != 1 {
 		t.Fatalf("OnDisconnect called %d times after the stopped session resumed", got)
+	}
+}
+
+func TestReadLimitAppliesAfterDecompression(t *testing.T) {
+	const limit = 64
+	var messages atomic.Int32
+	_, endpoint, _ := startTestServer(t, WithEnableCompression(true), WithReadLimit(limit),
+		WithOnMessage(func(*Session, int, []byte) error { messages.Add(1); return nil }))
+	dialer := *websocket.DefaultDialer
+	dialer.EnableCompression = true
+	conn, resp, err := dialer.DialContext(t.Context(), endpoint+"/ws", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if !strings.Contains(resp.Header.Get("Sec-WebSocket-Extensions"), "permessage-deflate") {
+		t.Fatal("compression was not negotiated")
+	}
+	_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+	if err := conn.WriteMessage(websocket.TextMessage, []byte(strings.Repeat("event data ", 10))); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := conn.ReadMessage(); !websocket.IsCloseError(err, websocket.CloseMessageTooBig) {
+		t.Fatalf("client read = %v, want MessageTooBig", err)
+	}
+	if got := messages.Load(); got != 0 {
+		t.Fatalf("OnMessage called %d times for an oversized decoded message", got)
 	}
 }
 

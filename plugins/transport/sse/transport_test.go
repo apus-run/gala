@@ -30,7 +30,7 @@ func TestStreamLifetime(t *testing.T) {
 			if tc.manual && !srv.CreateStream("events") {
 				t.Fatal("CreateStream() failed")
 			}
-			st, sub := srv.subscribe("events", "")
+			st, sub, _ := srv.subscribe("events", "")
 			if st == nil || sub == nil {
 				t.Fatal("failed to subscribe")
 			}
@@ -49,13 +49,13 @@ func TestSubscribeDuringLastUnsubscribe(t *testing.T) {
 	srv := NewServer(WithAutoStream(true))
 	t.Cleanup(func() { _ = srv.Close() })
 	for range 100 {
-		oldStream, oldSub := srv.subscribe("events", "")
+		oldStream, oldSub, _ := srv.subscribe("events", "")
 		disconnected := make(chan struct{})
 		go func() {
 			srv.unsubscribe("events", oldStream, oldSub)
 			close(disconnected)
 		}()
-		newStream, newSub := srv.subscribe("events", "")
+		newStream, newSub, _ := srv.subscribe("events", "")
 		<-disconnected
 		if newStream == nil || newSub == nil || srv.SubscriberCount("events") != 1 {
 			t.Fatal("replacement subscriber did not attach to a live stream")
@@ -71,7 +71,7 @@ func TestSubscribeDuringLastUnsubscribe(t *testing.T) {
 func TestRemoveStreamDisconnectsOnlyItsSubscribers(t *testing.T) {
 	srv := NewServer(WithAutoStream(true))
 	t.Cleanup(func() { _ = srv.Close() })
-	oldStream, oldSub := srv.subscribe("events", "")
+	oldStream, oldSub, _ := srv.subscribe("events", "")
 	srv.RemoveStream("events")
 	if _, ok := <-oldSub.ch; ok || srv.StreamExists("events") {
 		t.Fatal("RemoveStream did not close and unregister the old stream")
@@ -80,7 +80,7 @@ func TestRemoveStreamDisconnectsOnlyItsSubscribers(t *testing.T) {
 		t.Fatal("removed stream accepted a publication")
 	}
 	oldStream.close()
-	newStream, newSub := srv.subscribe("events", "")
+	newStream, newSub, _ := srv.subscribe("events", "")
 	srv.unsubscribe("events", oldStream, oldSub)
 	if newStream == oldStream || newSub == nil || srv.SubscriberCount("events") != 1 {
 		t.Fatal("cleanup of old subscriber affected its replacement")
@@ -100,7 +100,7 @@ func TestPublicationPreservesLiveAndReplayQueuesOnInvalidEvent(t *testing.T) {
 	if !srv.CreateStream("events") {
 		t.Fatal("CreateStream failed")
 	}
-	_, live := srv.subscribe("events", "")
+	_, live, _ := srv.subscribe("events", "")
 	if err := srv.Publish("events", csse.Event{ID: "first"}); err != nil {
 		t.Fatal(err)
 	}
@@ -125,8 +125,10 @@ func TestPublicationPreservesLiveAndReplayQueuesOnInvalidEvent(t *testing.T) {
 	}
 	srv.Broadcast(csse.Event{ID: "last"})
 	assertQueuedEvent(t, live, "last")
-	_, replay := srv.subscribe("events", "first")
-	assertQueuedEvent(t, replay, "last")
+	_, replay, _ := srv.subscribe("events", "first")
+	if len(replay.replay) != 1 || replay.replay[0].event.ID != "last" {
+		t.Fatalf("replayed events = %+v, want last", replay.replay)
+	}
 	if len(live.ch) != 0 || len(replay.ch) != 0 {
 		t.Fatal("an unexpected event reached live delivery or replay")
 	}
@@ -152,23 +154,127 @@ func assertQueuedEvent(t *testing.T, sub *subscriber, id string) {
 	}
 }
 
-func TestReplaySkipsExpiredAndRespectsSubscriberBuffer(t *testing.T) {
+func TestReplayLeavesRoomForLiveEvents(t *testing.T) {
 	st := newStream(NewOptions(WithReplay(3), WithBufferSize(1), WithEventTTL(time.Second)), false)
 	now := time.Unix(1000, 0)
 	st.publish(csse.Event{ID: "expired"}, now.Add(-2*time.Second))
 	st.publish(csse.Event{ID: "first-live"}, now)
 	st.publish(csse.Event{ID: "second-live"}, now)
-	sub := st.subscribe("evicted-event", now)
-	assertQueuedEvent(t, sub, "first-live")
-	if len(sub.ch) != 0 {
-		t.Fatal("replay exceeded the subscriber's single-event buffer")
+	sub, err := st.subscribe("expired", now)
+	if err != nil {
+		t.Fatal(err)
 	}
+	if len(sub.replay) != 2 || sub.replay[0].event.ID != "first-live" || sub.replay[1].event.ID != "second-live" {
+		t.Fatalf("replay snapshot = %+v, want both unexpired events", sub.replay)
+	}
+	st.publish(csse.Event{ID: "new-live"}, now)
+	assertQueuedEvent(t, sub, "new-live")
+}
+
+func TestReplayDisconnectsSlowSubscribersAndResumesWithoutGap(t *testing.T) {
+	srv := NewServer(WithReplay(4), WithBufferSize(1))
+	defer srv.Close()
+	srv.CreateStream("news")
+	_, sub, err := srv.subscribe("news", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := srv.Publish("news", csse.Event{ID: "first"}); err != nil {
+		t.Fatal(err)
+	}
+	assertQueuedEvent(t, sub, "first")
+	for _, id := range []string{"second", "third"} {
+		if err := srv.Publish("news", csse.Event{ID: id}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	select {
+	case <-sub.done:
+	default:
+		t.Fatal("overflow with replay enabled should disconnect the subscriber")
+	}
+	_, resumed, err := srv.subscribe("news", "first")
+	if err != nil || len(resumed.replay) != 2 || resumed.replay[0].event.ID != "second" || resumed.replay[1].event.ID != "third" {
+		t.Fatalf("resumed subscription = %+v, error = %v", resumed, err)
+	}
+}
+
+func TestReplayRequiresResyncForUnavailableCursor(t *testing.T) {
+	srv := NewServer(WithReplay(1))
+	defer srv.Close()
+	srv.CreateStream("news")
+	if err := srv.Publish("news", csse.Event{Data: []byte("message")}); err != nil {
+		t.Fatal(err)
+	}
+	old := srv.streams["news"].history[0].event.ID
+	srv.RemoveStream("news")
+	srv.CreateStream("news")
+	if err := srv.Publish("news", csse.Event{Data: []byte("new message")}); err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodGet, "/?stream=news", nil)
+	req.Header.Set("Last-Event-ID", old)
+	resp := httptest.NewRecorder()
+	srv.ServeHTTP(resp, req)
+	if resp.Code != http.StatusConflict || srv.SubscriberCount("news") != 0 {
+		t.Fatalf("unavailable cursor returned %d or left a subscriber", resp.Code)
+	}
+}
+
+func TestReplayRequiresResyncWhenEventsAfterCursorExpired(t *testing.T) {
+	st := newStream(NewOptions(WithReplay(4), WithEventTTL(time.Second)), false)
+	now := time.Unix(1000, 0)
+	st.publish(csse.Event{ID: "anchor"}, now.Add(-3*time.Second))
+	st.publish(csse.Event{ID: "expired"}, now.Add(-2*time.Second))
+	st.publish(csse.Event{ID: "recent"}, now)
+	if _, err := st.subscribe("anchor", now); !errors.Is(err, ErrReplayUnavailable) {
+		t.Fatalf("resume across expired event = %v, want resync", err)
+	}
+}
+
+func TestAutoStreamLimitsAndIdleExpiry(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		srv := NewServer(WithAutoStream(true), WithReplay(4), WithAutoStreamLimits(1, time.Minute), WithMaxSubscribers(1))
+		defer srv.Close()
+		st, sub, _ := srv.subscribe("first", "")
+		if st == nil || sub == nil {
+			t.Fatal("first subscriber was not admitted")
+		}
+		busy := httptest.NewRecorder()
+		srv.ServeHTTP(busy, httptest.NewRequest(http.MethodGet, "/?stream=first", nil))
+		if busy.Code != http.StatusServiceUnavailable {
+			t.Fatalf("subscription at capacity returned %d", busy.Code)
+		}
+		srv.unsubscribe("first", st, sub)
+		if _, next, _ := srv.subscribe("second", ""); next != nil {
+			t.Fatal("idle replay stream did not count against the stream limit")
+		}
+		time.Sleep(30 * time.Second)
+		reconnected, active, _ := srv.subscribe("first", "")
+		if reconnected != st || active == nil {
+			t.Fatal("reconnect did not retain the replay stream")
+		}
+		srv.unsubscribe("first", st, active)
+		time.Sleep(30 * time.Second)
+		synctest.Wait()
+		if !srv.StreamExists("first") {
+			t.Fatal("original idle timer evicted the reconnected stream")
+		}
+		time.Sleep(30 * time.Second)
+		synctest.Wait()
+		if srv.StreamExists("first") {
+			t.Fatal("idle stream still exists after its retention period")
+		}
+		if _, next, _ := srv.subscribe("second", ""); next == nil {
+			t.Fatal("expired stream did not release capacity")
+		}
+	})
 }
 
 func TestBackpressureKeepsNewestQueuedEvent(t *testing.T) {
 	st := newStream(NewOptions(WithBufferSize(1), WithBackpressure(BackpressureDropOldest)), false)
 	now := time.Now()
-	sub := st.subscribe("", now)
+	sub, _ := st.subscribe("", now)
 	st.publish(csse.Event{ID: "old"}, now)
 	st.publish(csse.Event{ID: "new"}, now)
 	assertQueuedEvent(t, sub, "new")
