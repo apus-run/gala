@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/apus-run/gala/components/task"
 	"github.com/apus-run/gala/components/task/cron"
 	"github.com/apus-run/gala/server/middleware"
 )
@@ -307,5 +308,76 @@ func TestStopTimeoutStoppingGuardsAndValidation(t *testing.T) {
 	}
 	if err := <-startDone; err != nil {
 		t.Fatalf("Start returned %v, want nil", err)
+	}
+}
+
+type retryLocker struct {
+	calls atomic.Int32
+	err   error
+}
+
+func (l *retryLocker) Lock(context.Context) error    { return nil }
+func (l *retryLocker) Refresh(context.Context) error { return nil }
+func (l *retryLocker) Unlock(context.Context) error {
+	if l.calls.Add(1) == 1 {
+		return l.err
+	}
+	return nil
+}
+
+func TestCanceledStartReportsAndRetriesLeaseRelease(t *testing.T) {
+	lease := &retryLocker{err: errors.New("lease release failed")}
+	s := NewServer(WithCronOptions(cron.WithInterval(5*time.Millisecond),
+		cron.WithLockerProvider(func(context.Context, string) (task.Locker, error) { return lease, nil })))
+	entered := make(chan struct{}, 1)
+	if err := s.Add("test", "* * * * *", func(ctx context.Context) error {
+		entered <- struct{}{}
+		<-ctx.Done()
+		return nil
+	}, WithCronJobOptions(cron.SkipIfRunning())); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- s.Start(ctx) }()
+	select {
+	case <-entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("no real cron tick")
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) || !errors.Is(err, lease.err) {
+			t.Fatalf("Start lost shutdown cause: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("shutdown stuck")
+	}
+	if s.Health() || lease.calls.Load() != 1 {
+		t.Fatal("unexpected state after failed release")
+	}
+	if err := s.Stop(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if lease.calls.Load() != 2 {
+		t.Fatalf("unlock calls=%d want 2", lease.calls.Load())
+	}
+	ready := s.Ready()
+	go func() { done <- s.Start(t.Context()) }()
+	select {
+	case <-ready:
+	case <-time.After(time.Second):
+		t.Fatal("restart did not become ready")
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
 	}
 }

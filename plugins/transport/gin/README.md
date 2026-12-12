@@ -37,6 +37,7 @@ import (
 func main() {
 	srv := galagin.NewServer(
 		galagin.WithAddress("127.0.0.1:8080"),
+		galagin.WithMetadataHeaders("x-request-id"),
 		galagin.WithRequestTimeout(10*time.Second),
 		galagin.WithMiddlewares(auditMiddleware()),
 	)
@@ -44,7 +45,7 @@ func main() {
 
 	srv.GET("/users/:id", func(c *gin.Context) {
 		pattern, _ := galagin.RoutePatternFromContext(c.Request.Context())
-		reqID := server.RequestMetadataFromContext(c.Request.Context()).Get("x-request-id")
+		reqID := server.GetRequestMetadata(c.Request.Context(), "x-request-id")
 		c.JSON(http.StatusOK, gin.H{
 			"id":      c.Param("id"),
 			"pattern": pattern,
@@ -128,7 +129,7 @@ func corsFilter(next http.Handler) http.Handler {
 func tenantAuthMiddleware() middleware.Middleware {
 	return func(next middleware.Handler) middleware.Handler {
 		return func(ctx context.Context, req any) (any, error) {
-			tenantID := server.RequestMetadataFromContext(ctx).Get("x-tenant-id")
+			tenantID := server.GetRequestMetadata(ctx, "x-tenant-id")
 			if tenantID == "" {
 				return nil, &bizError{Code: http.StatusUnauthorized, Msg: "missing x-tenant-id"}
 			}

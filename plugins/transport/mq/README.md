@@ -20,6 +20,8 @@ go get github.com/apus-run/gala/plugins/transport/mq
 
 ## 快速开始
 
+以下示例使用 `github.com/apus-run/gala/components/mq/kafka`，连接本地 Kafka 的 `orders.created` 主题。
+
 ```go
 package main
 
@@ -29,6 +31,7 @@ import (
 
 	"github.com/apus-run/gala"
 	"github.com/apus-run/gala/components/mq"
+	"github.com/apus-run/gala/components/mq/kafka"
 	galamq "github.com/apus-run/gala/plugins/transport/mq"
 	"github.com/apus-run/gala/server"
 )
@@ -39,10 +42,9 @@ type OrderCreated struct {
 }
 
 func main() {
-	var factory mq.Factory // 注入具体的 Kafka / RocketMQ / Memory Factory
-
 	srv := galamq.NewServer(
-		galamq.WithFactory(factory),
+		galamq.WithFactory(kafka.NewFactory()),
+		galamq.WithMetadataHeaders("x-request-id"),
 		galamq.WithDefaultConfig(mq.ConsumerConfig{
 			Addr:          []string{"127.0.0.1:9092"},
 			ConsumerGroup: "order-service",
@@ -53,7 +55,7 @@ func main() {
 		srv,
 		mq.ConsumerConfig{Topic: "orders.created"},
 		func(ctx context.Context, msg *mq.MessageExt, payload *OrderCreated) error {
-			reqID := server.RequestMetadataFromContext(ctx).Get("x-request-id")
+			reqID := server.GetRequestMetadata(ctx, "x-request-id")
 			slog.Info("order received", "order_id", payload.OrderID, "req_id", reqID)
 			return nil
 		},

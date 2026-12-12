@@ -55,15 +55,21 @@ type Server struct {
 	cron   *cron.Cron
 	engine cronEngine
 
-	mu           sync.Mutex
-	state        serverState
-	healthy      bool
-	baseCtx      context.Context
-	baseCancel   context.CancelFunc
-	stopCh       chan struct{}
-	stoppingDone chan struct{}
-	lastStopErr  error
-	ready        chan struct{}
+	mu         sync.Mutex
+	state      serverState
+	healthy    bool
+	baseCtx    context.Context
+	baseCancel context.CancelFunc
+	stopCh     chan struct{}
+	shutdown   *shutdownCycle
+	ready      chan struct{}
+}
+
+// Each caller observes the result of the shutdown it joined, even if a
+// later Stop has already retried a failed lease release.
+type shutdownCycle struct {
+	done chan struct{}
+	err  error
 }
 
 // NewServer 创建 Cron 传输服务。
@@ -205,6 +211,11 @@ func (s *Server) Start(ctx context.Context) error {
 		s.mu.Unlock()
 		return ErrServerStopping
 	}
+	if s.shutdown != nil && s.shutdown.err != nil {
+		err := s.shutdown.err
+		s.mu.Unlock()
+		return err
+	}
 	if err := ctx.Err(); err != nil {
 		s.mu.Unlock()
 		return err
@@ -216,6 +227,7 @@ func (s *Server) Start(ctx context.Context) error {
 	s.baseCtx = baseCtx
 	s.baseCancel = baseCancel
 	s.stopCh = stopCh
+	s.shutdown = nil
 	s.state = stateRunning
 	s.healthy = true
 	s.engine.Start()
@@ -226,75 +238,59 @@ func (s *Server) Start(ctx context.Context) error {
 	case <-stopCh:
 		return nil
 	case <-base.Done():
-		_ = s.Stop(context.Background())
-		return base.Err()
+		return errors.Join(base.Err(), s.stop(context.Background(), stopCh))
 	}
 }
 
 // Stop 优雅停止调度器：取消任务上下文、停止新触发并等待在途任务排空与租约释放。
 func (s *Server) Stop(ctx context.Context) error {
+	return s.stop(ctx, nil)
+}
+
+func (s *Server) stop(ctx context.Context, run chan struct{}) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-
 	s.mu.Lock()
-	switch s.state {
-	default:
+	// Cancellation from an older Start must never stop a restarted server.
+	if run != nil && s.stopCh != run {
 		s.mu.Unlock()
 		return nil
-
-	case stateStopping:
-		done := s.stoppingDone
-		s.mu.Unlock()
-		select {
-		case <-done:
-			s.mu.Lock()
-			err := s.lastStopErr
+	}
+	cycle := s.shutdown
+	if s.state != stateStopping {
+		if s.state == stateStopped && (cycle == nil || cycle.err == nil) {
 			s.mu.Unlock()
-			return err
-		case <-ctx.Done():
-			return ctx.Err()
+			return nil
 		}
-
-	case stateRunning:
+		// A failed Shutdown retains the lease in the engine. Retry just the
+		// drain/release step, without closing the same channels twice.
+		if s.state == stateRunning {
+			s.healthy = false
+			s.baseCancel()
+			s.baseCancel = nil
+			close(s.stopCh)
+			s.ready = make(chan struct{})
+		}
 		s.state = stateStopping
-		s.healthy = false
-		cancel := s.baseCancel
-		s.baseCancel = nil
-		stopCh := s.stopCh
-		s.stopCh = nil
-		done := make(chan struct{})
-		s.stoppingDone = done
-		s.mu.Unlock()
-
-		if cancel != nil {
-			cancel()
-		}
-		if stopCh != nil {
-			close(stopCh)
-		}
-
+		cycle = &shutdownCycle{done: make(chan struct{})}
+		s.shutdown = cycle
 		go func() {
 			err := s.engine.Shutdown(context.Background())
 			s.mu.Lock()
-			s.lastStopErr = err
+			cycle.err = err
 			s.state = stateStopped
 			s.baseCtx = context.Background()
-			s.stoppingDone = nil
-			s.ready = make(chan struct{})
+			close(cycle.done)
 			s.mu.Unlock()
-			close(done)
 		}()
-
-		select {
-		case <-done:
-			s.mu.Lock()
-			err := s.lastStopErr
-			s.mu.Unlock()
-			return err
-		case <-ctx.Done():
-			return ctx.Err()
-		}
+	}
+	s.mu.Unlock()
+	select {
+	case <-cycle.done:
+		return cycle.err
+	case <-ctx.Done():
+		return ctx.Err()
 	}
 }
 

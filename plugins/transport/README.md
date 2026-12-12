@@ -37,6 +37,7 @@ import (
 
 	"github.com/apus-run/gala"
 	"github.com/apus-run/gala/components/mq"
+	"github.com/apus-run/gala/components/mq/kafka"
 	taskcron "github.com/apus-run/gala/components/task/cron"
 	galaasynq "github.com/apus-run/gala/plugins/transport/asynq"
 	galacron "github.com/apus-run/gala/plugins/transport/cron"
@@ -59,30 +60,37 @@ func main() {
 	)
 
 	// 3. 事件流消费（MQ）
-	var mqFactory mq.Factory // 注入具体 Kafka / RocketMQ Factory
-	mqSrv := galamq.NewServer(galamq.WithFactory(mqFactory))
-	_ = galamq.RegisterSubscriber(mqSrv, mq.ConsumerConfig{Topic: "orders.created", ConsumerGroup: "order-svc"},
+	mqSrv := galamq.NewServer(galamq.WithFactory(kafka.NewFactory()))
+	if err := galamq.RegisterSubscriber(mqSrv, mq.ConsumerConfig{
+		Addr: []string{"127.0.0.1:9092"}, Topic: "orders.created", ConsumerGroup: "order-svc",
+	},
 		func(ctx context.Context, msg *mq.MessageExt, ev *map[string]any) error {
 			return sseSrv.PublishJSON("orders", "created", ev)
 		},
-	)
+	); err != nil {
+		panic(err)
+	}
 
 	// 4. 异步任务 Worker（Asynq）
 	workerSrv := galaasynq.NewServer(
 		galaasynq.WithRedisAddr("127.0.0.1:6379"),
 		galaasynq.WithConcurrency(10),
 	)
-	_ = galaasynq.RegisterHandler(workerSrv, "order:auto_cancel",
+	if err := galaasynq.RegisterHandler(workerSrv, "order:auto_cancel",
 		func(ctx context.Context, task *asynq.Task, p *map[string]string) error {
 			return nil
 		},
-	)
+	); err != nil {
+		panic(err)
+	}
 
 	// 5. 进程内定时巡检（Cron）
 	cronSrv := galacron.NewServer()
-	_ = cronSrv.Add("cache-warmup", "0 */5 * * * *", func(ctx context.Context) error {
+	if err := cronSrv.Add("cache-warmup", "*/5 * * * *", func(ctx context.Context) error {
 		return nil
-	}, galacron.WithCronJobOptions(taskcron.SkipIfRunning()))
+	}, galacron.WithCronJobOptions(taskcron.SkipIfRunning())); err != nil {
+		panic(err)
+	}
 
 	// 统一托管：并行启动、等待 Ready、收到退出信号后统一优雅排空
 	app := gala.New(

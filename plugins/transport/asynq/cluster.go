@@ -71,17 +71,31 @@ type queueHealthClient struct {
 func (c *queueHealthClient) Ping(ctx context.Context) *redis.StatusCmd {
 	ctx, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
-	for _, key := range c.keys {
-		primary, err := c.MasterForKey(ctx, key)
-		if err == nil {
-			// A write detects NOREPLICAS and READONLY. The probe key expires
-			// automatically and is separate from Asynq's task and queue data.
-			err = primary.Set(ctx, key, "ok", 30*time.Second).Err()
-		}
-		if err != nil {
-			c.ReloadState(ctx)
-			return redis.NewStatusResult("", fmt.Errorf("asynq: probe %s: %w", key, err))
-		}
+	if err := probeQueueWrites(ctx, c.ClusterClient, c.keys); err != nil {
+		return redis.NewStatusResult("", err)
 	}
 	return redis.NewStatusResult("PONG", nil)
+}
+
+// Use separate expiring keys in each target slot. Reads can still succeed
+// when Redis rejects writes with NOREPLICAS or READONLY.
+func probeQueueWrites(ctx context.Context, client redis.UniversalClient, keys []string) error {
+	cluster, _ := client.(*redis.ClusterClient)
+	for _, key := range keys {
+		target := client
+		var err error
+		if cluster != nil {
+			target, err = cluster.MasterForKey(ctx, key)
+		}
+		if err == nil {
+			err = target.Set(ctx, key, "ok", 30*time.Second).Err()
+		}
+		if err != nil {
+			if cluster != nil {
+				cluster.ReloadState(ctx)
+			}
+			return fmt.Errorf("asynq: probe %s: %w", key, err)
+		}
+	}
+	return nil
 }

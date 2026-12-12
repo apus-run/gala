@@ -102,19 +102,28 @@ entryID, err := galaasynq.RegisterPeriodicTask(
 // 运行期可动态取消：_ = sched.Unregister(entryID)
 ```
 
+Scheduler 启动时会在注册队列的 `asynq:{<queue>}:healthcheck` 键上执行带 30 秒 TTL 的 `SET`。请在 `Register` 或 `RegisterPeriodicTask` 的选项中传入 `asynq.Queue(...)`，省略时探测 `default`。启动探测失败可直接重试 `Start`，或调用 `Close` 释放连接。运行中投递失败会使 `Health()` 返回 `false`，该队列投递恢复或移除最后一项注册后清除故障。多队列中任一队列仍有故障都会保持不健康。
+
 ### 2. 等待任务结果（`WaitResult`）
 
 ```go
 // 1) Worker 侧写回结果：_, _ = task.ResultWriter().Write(resultBytes)
 // 2) 入队时必须设置 asynq.Retention(...)，否则完成后任务会立即从 Redis 删除
 info, err := galaasynq.Enqueue(ctx, client, "report:build", req, nil, asynq.Retention(5*time.Minute))
+if err != nil {
+	return err
+}
 
 // 3) 轮询等待完成、归档或 ctx 超时（pollInterval <= 0 默认 500ms）
 inspector := asynq.NewInspector(asynq.RedisClientOpt{Addr: "127.0.0.1:6379"})
 defer inspector.Close()
 
 doneInfo, err := galaasynq.WaitResult(ctx, inspector, info.Queue, info.ID, 200*time.Millisecond)
-// 若任务进入归档（重试耗尽），返回包装了 ErrTaskArchived 的错误
+// 归档返回 ErrTaskArchived，记录被删除或已过期返回 asynq.ErrTaskNotFound。
+if err != nil {
+	return err
+}
+return consumeResult(doneInfo.Result)
 ```
 
 ### 3. Redis Cluster 生产增强（`RedisClusterConnOpt`）
@@ -202,10 +211,7 @@ func handleExport(ctx context.Context, client *asynq.Client, inspector *asynq.In
 	if err != nil {
 		return info.ID, "", err
 	}
-	if done != nil {
-		return info.ID, string(done.Result), nil
-	}
-	return info.ID, "", nil
+	return info.ID, string(done.Result), nil
 }
 ```
 
@@ -281,7 +287,7 @@ _ = app.Run()
 | `NewTask[T any](typename string, payload T, codec encoding.Codec, opts ...asynq.Option) (*asynq.Task, error)` | 编码强类型载荷为 `*asynq.Task`（`codec == nil` 默认使用 `"json"`） |
 | `Enqueue[T any](ctx context.Context, client *asynq.Client, typename string, payload T, codec encoding.Codec, opts ...asynq.Option) (*asynq.TaskInfo, error)` | 编码并立即通过 `*asynq.Client` 投递任务 |
 | `RegisterPeriodicTask[T any](s *Scheduler, cronspec, typename string, payload T, opts ...asynq.Option) (string, error)` | 编码强类型载荷并向 `Scheduler` 注册周期任务，返回 `entryID` |
-| `WaitResult(ctx context.Context, inspector TaskInspector, queue, taskID string, pollInterval time.Duration) (*asynq.TaskInfo, error)` | 轮询任务状态直到完成、归档（返回 `ErrTaskArchived`）或 `ctx` 结束；`pollInterval <= 0` 默认 `500ms`；`Retention=0` 任务完成后返回 `(nil, nil)` |
+| `WaitResult(ctx context.Context, inspector TaskInspector, queue, taskID string, pollInterval time.Duration) (*asynq.TaskInfo, error)` | 轮询任务状态直到完成、归档（返回 `ErrTaskArchived`）或 `ctx` 结束；`pollInterval <= 0` 默认 `500ms`；仅 `Completed` 返回成功，记录缺失返回 `asynq.ErrTaskNotFound` |
 
 ### Worker `Server` 方法
 
@@ -310,4 +316,4 @@ _ = app.Run()
 - **Handler 注册时机**：Worker `Server` 的 `Handle` / `HandleFunc` / `RegisterHandler` 仅允许在 `Start` 之前调用，启动后再注册将返回 `ErrServerStarted`。
 - **Scheduler 多副本重复投递**：底层 `*asynq.Scheduler` 不自带分布式选主，生产环境请保持**单实例部署**或在外层配合分布式选主（如基于 etcd/Redis 租约）；若需要内置分布式锁的进程内定时调度，请参考 `plugins/transport/cron`。
 - **Scheduler 重启需重新注册**：`Stop()` 会释放底层 `*asynq.Scheduler` 实例，若同一对象再次 `Start()`，需重新调用 `Register` / `RegisterPeriodicTask`。
-- **Cluster ACL 权限**：使用 Redis Cluster 时，Redis 账号需要对各队列的 `asynq:{<queue>}:healthcheck` 具备 `SET` 权限以完成槽位健康探测。
+- **写探测权限**：Scheduler 和 Cluster Worker 的 Redis 账号需要对各队列的 `asynq:{<queue>}:healthcheck` 具备 `SET` 权限以完成槽位健康探测。

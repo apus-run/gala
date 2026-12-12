@@ -28,7 +28,7 @@ func newFakeSchedulerRunner() *fakeSchedulerRunner {
 	return &fakeSchedulerRunner{entries: make(map[string]*asynq.Task)}
 }
 
-func (f *fakeSchedulerRunner) Start() error {
+func (f *fakeSchedulerRunner) Start(context.Context, []string) error {
 	f.startCalls.Add(1)
 	if f.startDelay > 0 {
 		time.Sleep(f.startDelay)
@@ -60,9 +60,8 @@ func (f *fakeSchedulerRunner) Unregister(entryID string) error {
 }
 
 func TestSchedulerLifecycleRegisterAndRestart(t *testing.T) {
-	if real := defaultSchedulerFactory(asynq.RedisClientOpt{Addr: "127.0.0.1:6379"}, &asynq.SchedulerOpts{Location: time.UTC}); real == nil {
-		t.Fatal("expected non-nil defaultSchedulerFactory result")
-	}
+	real := defaultSchedulerFactory(asynq.RedisClientOpt{Addr: "127.0.0.1:6379"}, &asynq.SchedulerOpts{Location: time.UTC})
+	real.Shutdown()
 
 	r := newFakeSchedulerRunner()
 	s := NewScheduler(
@@ -295,7 +294,7 @@ func TestWaitResult(t *testing.T) {
 		t.Fatalf("WaitResult completed: info=%+v err=%v", info, err)
 	}
 
-	// ErrTaskNotFound treated as completed (Retention=0).
+	// Missing records cannot establish completion, even with Retention=0.
 	ins2 := &fakeInspector{
 		steps: []struct {
 			info *asynq.TaskInfo
@@ -304,7 +303,7 @@ func TestWaitResult(t *testing.T) {
 			{err: asynq.ErrTaskNotFound},
 		},
 	}
-	if info, err := WaitResult(context.Background(), ins2, "default", "id-2", 0); err != nil || info != nil {
+	if info, err := WaitResult(context.Background(), ins2, "default", "id-2", 0); !errors.Is(err, asynq.ErrTaskNotFound) || info != nil {
 		t.Fatalf("WaitResult ErrTaskNotFound: info=%+v err=%v", info, err)
 	}
 
@@ -317,7 +316,7 @@ func TestWaitResult(t *testing.T) {
 			{info: nil, err: nil},
 		},
 	}
-	if info, err := WaitResult(context.Background(), insNil, "default", "id-nil", time.Millisecond); err != nil || info != nil {
+	if info, err := WaitResult(context.Background(), insNil, "default", "id-nil", time.Millisecond); !errors.Is(err, asynq.ErrTaskNotFound) || info != nil {
 		t.Fatalf("WaitResult nil info: info=%+v err=%v", info, err)
 	}
 
@@ -361,5 +360,102 @@ func TestWaitResult(t *testing.T) {
 	defer cancel()
 	if _, err := WaitResult(ctx, ins5, "default", "id-5", 50*time.Millisecond); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("WaitResult timeout = %v, want DeadlineExceeded", err)
+	}
+}
+
+type blockingInspector struct {
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (i blockingInspector) GetTaskInfo(string, string) (*asynq.TaskInfo, error) {
+	close(i.entered)
+	<-i.release
+	return &asynq.TaskInfo{State: asynq.TaskStateCompleted}, nil
+}
+
+func TestWaitResultCancellation(t *testing.T) {
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+	unused := &fakeInspector{}
+	if _, err := WaitResult(canceled, unused, "q", "id", 0); !errors.Is(err, context.Canceled) || unused.idx.Load() != 0 {
+		t.Fatalf("canceled wait queried inspector or returned %v", err)
+	}
+	inspector := blockingInspector{make(chan struct{}), make(chan struct{})}
+	defer close(inspector.release)
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	done := make(chan error, 1)
+	go func() {
+		_, err := WaitResult(ctx, inspector, "q", "task", time.Second)
+		done <- err
+	}()
+	select {
+	case <-inspector.entered:
+	case <-time.After(time.Second):
+		t.Fatal("lookup did not start")
+	}
+	stop()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("WaitResult returned %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("cancellation waited for blocked inspector")
+	}
+}
+
+func TestSchedulerHealthTracksQueues(t *testing.T) {
+	var postCalls, errorCalls atomic.Int32
+	s := NewScheduler(WithSchedulerRedisAddr("unused"), WithSchedulerOpts(&asynq.SchedulerOpts{
+		PostEnqueueFunc:     func(*asynq.TaskInfo, error) { postCalls.Add(1) },
+		EnqueueErrorHandler: func(*asynq.Task, []asynq.Option, error) { errorCalls.Add(1) },
+	}))
+	var callbacks *asynq.SchedulerOpts
+	s.factory = func(_ asynq.RedisConnOpt, opts *asynq.SchedulerOpts) schedulerRunner {
+		callbacks = opts
+		return newFakeSchedulerRunner()
+	}
+	task := asynq.NewTask("test", nil)
+	options := []asynq.Option{asynq.Queue("other"), asynq.Queue("events")}
+	id, err := s.Register("@daily", task, options...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Register("@daily", task, asynq.Queue("orders")); err != nil {
+		t.Fatal(err)
+	}
+	ready := s.Ready()
+	go func() { _ = s.Start(t.Context()) }()
+	defer s.Close()
+	select {
+	case <-ready:
+	case <-time.After(time.Second):
+		t.Fatal("not ready")
+	}
+	failed := errors.New("write rejected")
+	fail := func() {
+		callbacks.PostEnqueueFunc(nil, failed)
+		callbacks.EnqueueErrorHandler(task, options, failed)
+	}
+	fail()
+	callbacks.PostEnqueueFunc(&asynq.TaskInfo{Queue: "orders"}, nil)
+	if s.Health() {
+		t.Fatal("healthy shard masked failing queue")
+	}
+	callbacks.PostEnqueueFunc(&asynq.TaskInfo{Queue: "events"}, nil)
+	if !s.Health() {
+		t.Fatal("recovered queue still unhealthy")
+	}
+	fail()
+	if err := s.Unregister(id); err != nil {
+		t.Fatal(err)
+	}
+	if !s.Health() {
+		t.Fatal("removed queue still affects health")
+	}
+	if postCalls.Load() != 4 || errorCalls.Load() != 2 {
+		t.Fatal("original enqueue callbacks were lost or duplicated")
 	}
 }

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/hibiken/asynq"
+	"github.com/redis/go-redis/v9"
 
 	galaasynq "github.com/apus-run/gala/plugins/transport/asynq"
 )
@@ -194,5 +195,126 @@ func checkRedisDelivery(t *testing.T, opt asynq.RedisConnOpt) {
 	}
 	if err := <-startErrCh; err != nil {
 		t.Fatalf("Start returned error: %v", err)
+	}
+}
+
+// These checks temporarily reject writes and pause a disposable Redis node.
+func TestIntegrationSchedulerWriteHealth(t *testing.T) {
+	addr := os.Getenv("ASYNQ_TEST_FAULT_ADDR")
+	seeds := os.Getenv("ASYNQ_TEST_FAULT_CLUSTER")
+	if addr == "" && seeds == "" {
+		t.Skip("requires a disposable Redis fault fixture")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	queue := "scheduler-" + rand.Text()
+	var opt asynq.RedisConnOpt = asynq.RedisClientOpt{Addr: addr}
+	if seeds != "" {
+		opt = galaasynq.RedisClusterConnOpt{RedisClusterClientOpt: asynq.RedisClusterClientOpt{Addrs: strings.Split(seeds, ",")}}
+	}
+	client := opt.MakeRedisClient().(redis.UniversalClient)
+	defer client.Close()
+	primary := client
+	if cluster, ok := client.(*redis.ClusterClient); ok {
+		target, err := cluster.MasterForKey(ctx, "asynq:{"+queue+"}:pending")
+		if err != nil {
+			t.Fatal(err)
+		}
+		primary = target
+	}
+	const config = "min-replicas-to-write"
+	previous, err := primary.ConfigGet(ctx, config).Result()
+	if err != nil {
+		t.Fatal(err)
+	}
+	set := func(value string) {
+		t.Helper()
+		if err := primary.ConfigSet(ctx, config, value).Err(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	defer set(previous[config])
+	results := make(chan error, 16)
+	sched := galaasynq.NewScheduler(galaasynq.WithSchedulerRedisConnOpt(opt),
+		galaasynq.WithSchedulerOpts(&asynq.SchedulerOpts{PostEnqueueFunc: func(_ *asynq.TaskInfo, e error) { results <- e }}))
+	defer sched.Close()
+	if _, err := galaasynq.RegisterPeriodicTask(sched, "@every 1s", "integration:periodic", pingPayload{"ok"}, asynq.Queue(queue)); err != nil {
+		t.Fatal(err)
+	}
+	set("2")
+	if err := sched.Start(ctx); err == nil || !strings.Contains(err.Error(), "NOREPLICAS") || sched.Health() {
+		t.Fatalf("unwritable startup: %v, health=%v", err, sched.Health())
+	}
+	select {
+	case <-sched.Ready():
+		t.Fatal("unwritable scheduler advertised ready")
+	default:
+	}
+	set(previous[config])
+	exit := make(chan error, 1)
+	go func() { exit <- sched.Start(ctx) }()
+	await := func(healthy bool) {
+		t.Helper()
+		for {
+			select {
+			case err := <-results:
+				if err != nil && !strings.Contains(err.Error(), "NOREPLICAS") {
+					t.Fatal(err)
+				}
+				if (err == nil) == healthy && sched.Health() == healthy {
+					return
+				}
+			case err := <-exit:
+				t.Fatalf("scheduler stopped: %v", err)
+			case <-ctx.Done():
+				t.Fatalf("waiting for scheduler health=%v: %v", healthy, ctx.Err())
+			}
+		}
+	}
+	await(true)
+	set("2")
+	await(false)
+	set(previous[config])
+	await(true)
+	if err := sched.Stop(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-exit; err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestIntegrationWaitResultMissingAndDeadline(t *testing.T) {
+	addr := os.Getenv("ASYNQ_TEST_FAULT_ADDR")
+	if addr == "" {
+		t.Skip("requires a disposable Redis fault fixture")
+	}
+	opt := asynq.RedisClientOpt{Addr: addr}
+	client := asynq.NewClient(opt)
+	defer client.Close()
+	inspector := asynq.NewInspector(opt)
+	defer inspector.Close()
+	queue := "wait-" + rand.Text()
+	task, err := client.Enqueue(asynq.NewTask("test:wait", nil), asynq.Queue(queue), asynq.Retention(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := inspector.DeleteTask(queue, task.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := galaasynq.WaitResult(t.Context(), inspector, queue, task.ID, 0); !errors.Is(err, asynq.ErrTaskNotFound) {
+		t.Fatalf("deleted unprocessed task: %v", err)
+	}
+	raw := redis.NewClient(&redis.Options{Addr: addr})
+	defer raw.Close()
+	if err := raw.Do(t.Context(), "CLIENT", "PAUSE", 500, "ALL").Err(); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 25*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	_, err = galaasynq.WaitResult(ctx, inspector, queue, task.ID, 0)
+	if took := time.Since(start); !errors.Is(err, context.DeadlineExceeded) || took > 250*time.Millisecond {
+		t.Fatalf("blocked inspector: elapsed=%v err=%v", took, err)
 	}
 }

@@ -45,7 +45,7 @@ func main() {
 
 	err := srv.Add(
 		"cleanup-expired-sessions",
-		"0 */5 * * * *", // 具体表达式格式遵循 components/task/cron
+		"*/5 * * * *", // 分、时、日、月、星期，每五分钟执行一次
 		func(ctx context.Context) error {
 			// ctx 会在 Server Stop 时自动取消，便于长任务及时中断
 			slog.Info("cleaning expired sessions")
@@ -71,12 +71,14 @@ func main() {
 每次任务触发都会按 **Server 级中间件（`WithMiddlewares`）→ 单任务级中间件（`WithJobMiddlewares`）→ `JobFunc(ctx)`** 的顺序执行（中间件在 `Add` 时预编译，无运行时重复组装开销）。中间件收到的 `req` 为 `jobID`（`string`），便于统一记录耗时、链路追踪、指标打点与 panic/错误治理。
 
 ```go
-_ = srv.Add(
+if err := srv.Add(
 	"daily-report",
-	"0 0 2 * * *",
+	"0 2 * * *",
 	buildDailyReport,
 	galacron.WithJobMiddlewares(traceMiddleware),
-)
+); err != nil {
+	panic(err)
+}
 ```
 
 ### 2. 运行期动态管理与观测
@@ -89,6 +91,7 @@ _ = srv.Add(
 ### 3. 生命周期上下文与优雅停机
 
 - `Start(ctx)` 通过 `server.RequestBaseContext(ctx)` 派生运行期 `baseCtx`，避免 `gala.Service` 启动超时 `ctx` 误杀正在运行的定时任务。
+- 父上下文取消时，`Start` 返回的错误包含取消原因及租约释放错误。释放失败后，再次调用 `Stop` 或 `Close` 重试，成功后可重新启动。
 - `Stop(ctx)` 会先取消 `baseCtx` 通知所有在途任务退出，随后停止新触发并调用底层 `Shutdown` 等待在途任务排空及分布式锁租约释放。
 
 ## 多业务场景与调用示例
@@ -106,9 +109,9 @@ srv := galacron.NewServer(
 	}),
 )
 
-_ = srv.Add(
+if err := srv.Add(
 	"daily-reconcile",
-	"0 30 1 * * *",
+	"30 1 * * *",
 	func(ctx context.Context) error {
 		var cursor int64
 		for {
@@ -130,7 +133,9 @@ _ = srv.Add(
 		}
 	},
 	galacron.WithCronJobOptions(taskcron.SkipIfRunning()),
-)
+); err != nil {
+	panic(err)
+}
 ```
 
 ### 场景 2：统一观测中间件（耗时日志 + 指标统计）
