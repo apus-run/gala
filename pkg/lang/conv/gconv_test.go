@@ -13,8 +13,8 @@ import (
 
 	"github.com/apus-run/gala/pkg/lang/cond"
 	"github.com/apus-run/gala/pkg/lang/constraints"
-	"github.com/apus-run/gala/pkg/lang/result"
 	"github.com/apus-run/gala/pkg/lang/value"
+	"github.com/apus-run/gala/pkg/result"
 )
 
 func TestTo(t *testing.T) {

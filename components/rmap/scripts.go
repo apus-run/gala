@@ -25,36 +25,20 @@ var (
 	// luaAppendUnique 追加项到集合（仅去重追加）并返回结果的 Lua 脚本.
 	luaAppendUnique = redis.NewScript(`
 	  local v = redis.call("HGET", KEYS[1], ARGV[1])
-	  local newValues = {}
-	  local changed = false
-
-	  -- Split ARGV[2] into a table of new values
-	  for value in string.gmatch(ARGV[2], "[^,]+") do
-	    table.insert(newValues, value)
+	  local seen, additions = {}, {}
+	  for item in string.gmatch(v or "", "[^,]+") do
+	    seen[item] = true
+	  end
+	  for item in string.gmatch(ARGV[2], "[^,]+") do
+	    if not seen[item] then
+	      seen[item] = true
+	      table.insert(additions, item)
+	    end
 	  end
 
-	  -- If the value exists, process it, else set it directly
-	  if v then
-	    local existingValues = {}
-	    -- Split existing values into a table
-	    for value in string.gmatch(v, "[^,]+") do
-	      existingValues[value] = true
-	    end
-
-	    -- Append unique new values to v
-	    for _, newValue in ipairs(newValues) do
-	      if not existingValues[newValue] then
-	        v = (v == "") and newValue or v .. "," .. newValue
-	        changed = true
-	      end
-	    end
-	  else
-	    v = table.concat(newValues, ",")
-	    changed = true
-	  end
-
-	  -- If changes were made, update the hash and publish the event
-	  if changed then
+	  if not v or #additions > 0 then
+	    local suffix = table.concat(additions, ",")
+	    v = (v and v ~= "") and v .. "," .. suffix or suffix
 	    redis.call("HSET", KEYS[1], ARGV[1], v)
 	    local msg = struct.pack("ic0ic0", string.len(ARGV[1]), ARGV[1], string.len(v), v)
 	    redis.call("PUBLISH", KEYS[2], "set:" .. msg)

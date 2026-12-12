@@ -52,7 +52,7 @@ import (
 
 	"github.com/redis/go-redis/v9"
 
-	"github.com/apus-run/gala/pkg/lang/safego"
+	"github.com/apus-run/gala/pkg/safego"
 )
 
 type (
@@ -62,13 +62,13 @@ type (
 	// Map 是元素变更时发出事件的复制 map。多个进程可加入同名复制 map 并更新它.
 	Map struct {
 		Name                 string
-		chankey              string                // Redis pubsub channel name | Redis pub/sub 频道名
-		hashkey              string                // Redis hash key | Redis hash 键
-		msgch                <-chan *redis.Message // channel to receive map updates | 接收 map 更新的频道
-		chans                []chan EventKind      // channels to send notifications | 发送通知的频道列表
-		done                 chan struct{}         // channel to signal shutdown | 通知关闭的频道
-		wait                 sync.WaitGroup        // wait for read goroutine to exit | 等待读 goroutine 退出
-		sub                  *redis.PubSub         // subscription to map updates | map 更新的订阅
+		chankey              string           // Redis pubsub channel name | Redis pub/sub 频道名
+		hashkey              string           // Redis hash key | Redis hash 键
+		msgch                <-chan any       // channel to receive map updates | 接收 map 更新的频道
+		chans                []chan EventKind // channels to send notifications | 发送通知的频道列表
+		done                 chan struct{}    // channel to signal shutdown | 通知关闭的频道
+		wait                 sync.WaitGroup   // wait for read goroutine to exit | 等待读 goroutine 退出
+		sub                  *redis.PubSub    // subscription to map updates | map 更新的订阅
 		rdb                  *redis.Client
 		setScript            *redis.Script
 		testAndSetScript     *redis.Script
@@ -87,8 +87,9 @@ type (
 		closing bool // true if Close was called | 已调用 Close 则为 true
 		closed  bool // true if Close returned - used by tests | Close 已返回则为 true（测试用）
 
-		wlock   sync.Mutex
-		waiters sync.Map // map of key to []*setWaiter | key 到 []*setWaiter 的映射
+		// A matching update wakes every caller. Only the map lock protects
+		// registration, removal and channel closure.
+		waiters map[setNotification]map[chan struct{}]struct{}
 	}
 
 	// EventKind is the type of map event | EventKind 是 map 事件的类型.
@@ -98,15 +99,6 @@ type (
 	setNotification struct {
 		key   string
 		value string
-	}
-
-	// setWaiter represents a waiting SetAndWait operation | setWaiter 表示一次等待中的 SetAndWait 操作.
-	setWaiter struct {
-		ch     chan setNotification
-		key    string
-		value  string
-		ctx    context.Context // context for cancellation | 用于取消的 ctx
-		cancel func()          // cleanup function | 清理函数
 	}
 )
 
@@ -294,72 +286,32 @@ func (sm *Map) Set(ctx context.Context, key, value string) (string, error) {
 // - The context is cancelled
 // - The map is stopped
 // - There's an issue with the Redis operation
+// After reconnection a matching snapshot can also satisfy the wait. Use a deadline
+// if another writer might overwrite the value during a disconnect.
 // SetAndWait 是便捷方法：调用 Set 并等待更新生效、通知发出。相同 key 与 value 的
 // 并发调用是允许的——更新生效时每次调用各自收到通知。以下情况返回错误：key 为空；
 // key 含等号；ctx 被取消；map 已停止；Redis 操作出错.
 func (sm *Map) SetAndWait(ctx context.Context, key, value string) (string, error) {
-	notifyCh := make(chan setNotification, 1)
-
-	// Create cancellable context for cleanup
-	// 创建可取消的 ctx 以便清理
-	waitCtx, cancel := context.WithCancel(ctx)
-	waiter := &setWaiter{
-		ch:     notifyCh,
-		key:    key,
-		value:  value,
-		ctx:    waitCtx,
-		cancel: cancel,
+	match := setNotification{key: key, value: value}
+	ready := make(chan struct{})
+	sm.lock.Lock()
+	if sm.waiters == nil {
+		sm.waiters = make(map[setNotification]map[chan struct{}]struct{})
 	}
+	if sm.waiters[match] == nil {
+		sm.waiters[match] = make(map[chan struct{}]struct{})
+	}
+	sm.waiters[match][ready] = struct{}{}
+	sm.lock.Unlock()
 
-	// First mark the channel as closing before removing from waiters
-	// 先标记关闭，再从等待者列表移除
 	defer func() {
-		// Cancel first to prevent new sends
-		// 先取消以阻止新的发送
-		cancel()
-
-		// Remove waiter under lock
-		// 持锁移除等待者
-		sm.wlock.Lock()
-		if v, ok := sm.waiters.Load(key); ok {
-			waiters := v.([]*setWaiter)
-			newWaiters := make([]*setWaiter, 0, len(waiters))
-			for _, w := range waiters {
-				if w != waiter {
-					newWaiters = append(newWaiters, w)
-				}
-			}
-			if len(newWaiters) > 0 {
-				sm.waiters.Store(key, newWaiters)
-			} else {
-				sm.waiters.Delete(key)
-			}
+		sm.lock.Lock()
+		defer sm.lock.Unlock()
+		delete(sm.waiters[match], ready)
+		if len(sm.waiters[match]) == 0 {
+			delete(sm.waiters, match)
 		}
-		sm.wlock.Unlock()
-
-		// Do not close(notifyCh): run() sends to waiter.ch after releasing wlock (it holds a
-		// waiter snapshot), racing with this would send on a closed channel and panic. The
-		// sender's select also watches waiter.ctx.Done(); after cancel() above it will not
-		// block; the channel is left to the GC once it has no readers.
-		// 不能 close(notifyCh)：run() 在释放 wlock 之后才向 waiter.ch 发送（它取的是 waiter 快照），
-		// 与这里并发就是向已关闭的 channel 发送，直接 panic。发送方的 select 里有 waiter.ctx.Done()，
-		// 上面 cancel() 之后不会再阻塞；channel 没有读者之后交给 GC 回收。
 	}()
-
-	// Prepare new waiters list under lock
-	// 持锁准备新的等待者列表
-	sm.wlock.Lock()
-	if v, ok := sm.waiters.Load(key); ok {
-		waiters := v.([]*setWaiter)
-		newWaiters := append(append([]*setWaiter(nil), waiters...), waiter) // Note: need to copy to avoid data race | 注意：需复制以防数据竞争
-		sm.waiters.Store(key, newWaiters)
-	} else {
-		sm.waiters.Store(key, []*setWaiter{waiter})
-	}
-	sm.wlock.Unlock()
-
-	// Call Set - if it fails, the deferred cleanup will remove our waiter
-	// 调用 Set——失败时由 defer 清理移除等待者
 	prev, err := sm.Set(ctx, key, value)
 	if err != nil {
 		return "", err
@@ -372,13 +324,8 @@ func (sm *Map) SetAndWait(ctx context.Context, key, value string) (string, error
 		return "", ctx.Err()
 	case <-sm.done:
 		return "", fmt.Errorf("rmap: %s is stopped", sm.Name)
-	case ev := <-notifyCh:
-		if ev.key == key && ev.value == value {
-			return prev, nil
-		}
-		// This shouldn't happen as we only send matching notifications
-		// 不应发生：我们只发送匹配的通知
-		return "", fmt.Errorf("rmap: received unexpected notification key=%s value=%s", ev.key, ev.value)
+	case <-ready:
+		return prev, nil
 	}
 }
 
@@ -605,14 +552,21 @@ func (sm *Map) Reset(ctx context.Context) error {
 // TestAndReset(ctx, []string{"color", "size"}, []string{"blue", "large"}) would clear the map
 // only if the "color" key has value "blue" and the "size" key has value "large",
 // and return true if the map was cleared.
+// Keys and tests must have the same length. Two empty lists reset unconditionally.
 // TestAndReset 校验给定 keys 的值与 tests 匹配时清空 map，清空则返回 true。错误条件：
 // 任一 key 为空；任一 key 含等号；Redis 操作出错.
 // 示例：TestAndReset(ctx, []string{"color", "size"}, []string{"blue", "large"}) 仅在
 // "color" 为 "blue" 且 "size" 为 "large" 时清空 map，并返回是否清空.
 func (sm *Map) TestAndReset(ctx context.Context, keys, tests []string) (bool, error) {
+	if len(keys) != len(tests) {
+		return false, errors.New("rmap: testAndReset requires one test per key")
+	}
 	args := make([]any, 1+len(keys)+len(tests))
 	args[0] = "*"
 	for i, k := range keys {
+		if err := sm.validateKey("testAndReset", k); err != nil {
+			return false, err
+		}
 		args[i+1] = k
 	}
 	for i, t := range tests {
@@ -642,17 +596,6 @@ func (sm *Map) Close() {
 	close(sm.done)
 	sm.wait.Wait()
 
-	// Clean up all waiters
-	// 清理所有等待者
-	sm.wlock.Lock()
-	sm.waiters.Range(func(key, value any) bool {
-		waiters := value.([]*setWaiter)
-		for _, w := range waiters {
-			w.cancel()
-		}
-		return true
-	})
-	sm.wlock.Unlock()
 	sm.lock.Lock()
 	sm.closed = true
 	sm.lock.Unlock()
@@ -676,34 +619,52 @@ func (sm *Map) init(ctx context.Context) error {
 		sm.setIfNotExistsScript,
 	} {
 		if err := script.Load(ctx, sm.rdb).Err(); err != nil {
-			return fmt.Errorf("rmap: %s failed to load Lua scripts %v: %w", sm.Name, script, err)
+			return fmt.Errorf("rmap: %s failed to load Lua scripts: %w", sm.Name, err)
 		}
 	}
 
-	// Subscribe to updates.
-	// 订阅更新.
-	sm.sub = sm.rdb.Subscribe(ctx, sm.chankey)
-	_, err := sm.sub.Receive(ctx) // Fail fast if we can't subscribe.
-	if err != nil {
+	// Subscribe before reading the hash so updates during the snapshot are queued.
+	sub := sm.rdb.Subscribe(ctx, sm.chankey)
+	if _, err := sub.ReceiveTimeout(ctx, sm.rdb.Options().ReadTimeout); err != nil {
+		_ = sub.Close()
 		return fmt.Errorf("rmap: %s failed to join: %w", sm.Name, err)
 	}
-	sm.msgch = sm.sub.Channel()
-
-	// read initial content
-	// 读取初始内容
-	// Note: there's a (very) small window where we might be receiving
-	// updates for changes that are already applied by the time we call
-	// HGetAll. This is not a problem because we'll just overwrite the
-	// local copy with the same data.
-	// 注意：存在一个（很）小的窗口，收到的更新可能对应 HGetAll 之前已应用的变更。
-	// 这不是问题——本地副本会被相同数据覆盖.
-	cmd := sm.rdb.HGetAll(ctx, sm.hashkey)
-	if err := cmd.Err(); err != nil {
+	ch := sub.ChannelWithSubscriptions()
+	content, err := sm.rdb.HGetAll(ctx, sm.hashkey).Result()
+	if err != nil {
+		_ = sub.Close()
 		return fmt.Errorf("rmap: %s failed to read initial content: %w", sm.Name, err)
 	}
-	sm.content = cmd.Val()
+	sm.lock.Lock()
+	changed := !maps.Equal(sm.content, content)
+	sm.sub, sm.msgch, sm.content = sub, ch, content
+	if changed {
+		sm.notifyLocked(EventChange)
+	}
+	for match := range sm.waiters {
+		if v, ok := content[match.key]; ok && v == match.value {
+			sm.wakeLocked(match)
+		}
+	}
+	sm.lock.Unlock()
 
 	return nil
+}
+
+func (sm *Map) wakeLocked(match setNotification) {
+	for ready := range sm.waiters[match] {
+		close(ready)
+	}
+	delete(sm.waiters, match)
+}
+
+func (sm *Map) notifyLocked(kind EventKind) {
+	for _, c := range sm.chans {
+		select {
+		case c <- kind:
+		default:
+		}
+	}
 }
 
 // run updates the local copy of the replicated map whenever a remote update is
@@ -712,12 +673,19 @@ func (sm *Map) init(ctx context.Context) error {
 func (sm *Map) run() {
 	for {
 		select {
-		case msg, ok := <-sm.msgch:
+		case event, open := <-sm.msgch:
+			// Receive consumed the initial SUBSCRIBE acknowledgement. Another
+			// one means go-redis reconnected and updates may have been lost.
+			msg, ok := event.(*redis.Message)
 			if !ok {
-				// disconnected from Redis server, attempt to reconnect forever
-				// 与 Redis 服务端断连，无限重连
-				slog.Error("disconnected")
-				sm.reconnect()
+				if open {
+					_ = sm.sub.Close()
+				}
+				slog.Info("disconnected")
+				if !sm.reconnect() {
+					sm.shutdownRun()
+					return
+				}
 				continue
 			}
 			parts := strings.SplitN(msg.Payload, ":", 2)
@@ -728,7 +696,6 @@ func (sm *Map) run() {
 			op, data := parts[0], []byte(parts[1])
 			sm.lock.Lock()
 			kind := EventChange
-			var notification *setNotification
 			switch op {
 			case "reset":
 				sm.content = make(map[string]string)
@@ -758,48 +725,15 @@ func (sm *Map) run() {
 					continue
 				}
 				sm.content[key] = val
-				notification = &setNotification{key: key, value: val}
+				sm.wakeLocked(setNotification{key: key, value: val})
 				slog.Debug("set", "key", key, "val", val)
+			default:
+				sm.lock.Unlock()
+				continue
 			}
 
-			for _, c := range sm.chans {
-				select {
-				case c <- kind:
-				default:
-				}
-			}
+			sm.notifyLocked(kind)
 			sm.lock.Unlock()
-
-			// For set operations, notify waiters after releasing lock
-			// set 操作在释放锁之后再通知等待者
-			if notification != nil {
-				// Load waiters for this key
-				// 加载该 key 的等待者
-				if w, ok := sm.waiters.Load(notification.key); ok {
-					// Take lock only while reading waiters list
-					// 仅在读取等待者列表时持锁
-					sm.wlock.Lock()
-					waiters := w.([]*setWaiter)
-					sm.wlock.Unlock()
-
-					// Notify matching waiters - no lock needed as each waiter has its own channel
-					// 通知匹配的等待者——各自持有频道，无需加锁
-					for _, waiter := range waiters {
-						if waiter.key == notification.key && waiter.value == notification.value {
-							select {
-							case waiter.ch <- *notification:
-							case <-sm.done:
-								sm.shutdownRun()
-								return
-							case <-waiter.ctx.Done():
-								// Waiter was cancelled or timed out
-								// 等待者已取消或超时
-								continue
-							}
-						}
-					}
-				}
-			}
 
 		case <-sm.done:
 			sm.shutdownRun()
@@ -828,9 +762,18 @@ func (sm *Map) shutdownRun() {
 	sm.wait.Done()
 }
 
+func (sm *Map) validateKey(name, key string) error {
+	if len(key) == 0 {
+		return fmt.Errorf("rmap: %s key cannot be empty in %q", sm.Name, name)
+	}
+	if strings.Contains(key, "=") {
+		return fmt.Errorf("rmap: %s key %q cannot contain '=' in %q", sm.Name, key, name)
+	}
+	return nil
+}
+
 // runLuaScript runs the given Lua script, the first argument must be the key.
-// It is the caller's responsibility to make sure the map is locked.
-// runLuaScript 运行给定 Lua 脚本，第一个参数必须是 key。调用方需自行保证加锁.
+// runLuaScript 运行给定 Lua 脚本，第一个参数必须是 key。关闭后仅允许 reset.
 func (sm *Map) runLuaScript(ctx context.Context, name string, script *redis.Script, args ...any) (any, error) {
 	sm.lock.RLock()
 	if sm.closing && name != "reset" {
@@ -839,11 +782,8 @@ func (sm *Map) runLuaScript(ctx context.Context, name string, script *redis.Scri
 	}
 	sm.lock.RUnlock()
 	key := args[0].(string)
-	if len(key) == 0 {
-		return nil, fmt.Errorf("rmap: %s key cannot be empty in %q", sm.Name, name)
-	}
-	if strings.Contains(key, "=") {
-		return nil, fmt.Errorf("rmap: %s key %q cannot contain '=' in %q", sm.Name, key, name)
+	if err := sm.validateKey(name, key); err != nil {
+		return nil, err
 	}
 	res, err := script.EvalSha(ctx, sm.rdb, []string{sm.hashkey, sm.chankey}, args...).Result()
 	if err != nil && err != redis.Nil {
@@ -853,29 +793,26 @@ func (sm *Map) runLuaScript(ctx context.Context, name string, script *redis.Scri
 	return res, nil
 }
 
-// reconnect attempts to reconnect to the Redis server forever | reconnect 无限尝试重连 Redis 服务端.
-func (sm *Map) reconnect() {
-	var count int
-	for {
-		count++
-		slog.Info("reconnect", "attempt", count)
-		sm.lock.Lock()
-		if sm.closing {
-			sm.lock.Unlock()
-			return
+// reconnect refreshes the snapshot after a lost subscription. Backoff must
+// not keep Close waiting for another attempt.
+func (sm *Map) reconnect() bool {
+	for attempt := 1; ; attempt++ {
+		select {
+		case <-sm.done:
+			return false
+		default:
 		}
-		sm.sub = sm.rdb.Subscribe(context.Background(), sm.chankey)
-		_, err := sm.sub.Receive(context.Background())
-		if err != nil {
-			sm.lock.Unlock()
-			slog.Error("failed to reconnect", slog.Any("err", err), "attempt", count)
-			time.Sleep(time.Duration(rand.Float64()*5+1) * time.Second)
-			continue
+		err := sm.init(context.Background())
+		if err == nil {
+			slog.Info("reconnected")
+			return true
 		}
-		sm.msgch = sm.sub.Channel()
-		sm.lock.Unlock()
-		slog.Info("reconnected")
-		break
+		slog.Error("failed to reconnect", slog.Any("err", err), "attempt", attempt)
+		select {
+		case <-sm.done:
+			return false
+		case <-time.After(time.Duration(rand.Float64()*5+1) * time.Second):
+		}
 	}
 }
 
@@ -893,9 +830,9 @@ func unpackString(data []byte) (string, []byte, error) {
 	if len(data) < 4 {
 		return "", nil, errors.New("rmap: buffer too short for length")
 	}
-	length := int(binary.LittleEndian.Uint32(data))
+	length := binary.LittleEndian.Uint32(data)
 	data = data[4:]
-	if len(data) < length {
+	if uint64(len(data)) < uint64(length) {
 		return "", nil, errors.New("rmap: buffer too short for string")
 	}
 	return string(data[:length]), data[length:], nil

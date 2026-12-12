@@ -78,19 +78,35 @@ func runRocketMQRealBrokerEndToEnd(t *testing.T) {
 		t.Fatalf("create retry topic: %v", err)
 	}
 
-	consumer, err := NewFactory().NewConsumer(mq.ConsumerConfig{Addr: addrs, Topic: topic, ConsumerGroup: group, ConsumeGoroutineNums: 1, ConsumeTimeout: 5 * time.Second})
+	consumer, err := NewFactory().NewConsumer(mq.ConsumerConfig{Addr: addrs, Topic: topic, ConsumerGroup: group, ConsumeGoroutineNums: 4, ConsumeTimeout: 5 * time.Second})
 	if err != nil {
 		t.Fatal(err)
 	}
 	var mu sync.Mutex
 	counts := make(map[string]int)
 	var retried atomic.Bool
+	// Both deliveries must enter the handler concurrently. A global lock
+	// around consumption would hide queue races and fail this check.
+	var entered atomic.Int32
+	bothReady := make(chan struct{})
 	delivered := make(chan struct{}, 8)
 	bootstrapConsumed := make(chan struct{}, 1)
 	retryRedelivered := make(chan struct{}, 1)
 	badMessage := make(chan error, 1)
-	consumer.RegisterHandler(handlerFunc(func(_ context.Context, message *mq.MessageExt) error {
+	consumer.RegisterHandler(handlerFunc(func(handlerCtx context.Context, message *mq.MessageExt) error {
 		body := string(message.Body)
+		if body == "batch-1" || body == "batch-2" {
+			if entered.Add(1) == 2 {
+				close(bothReady)
+			}
+			select {
+			case <-bothReady:
+			case <-handlerCtx.Done():
+				return handlerCtx.Err()
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
 		if message.MsgID == "" || (message.Topic != topic && body != "retry") {
 			select {
 			case badMessage <- fmt.Errorf("invalid RocketMQ message metadata: %+v", message):
@@ -165,7 +181,10 @@ func runRocketMQRealBrokerEndToEnd(t *testing.T) {
 		select {
 		case <-delivered:
 		case <-ctx.Done():
-			t.Fatal(ctx.Err())
+			mu.Lock()
+			snapshot := fmt.Sprint(counts)
+			mu.Unlock()
+			t.Fatalf("waiting for deliveries: %v, counts=%s", ctx.Err(), snapshot)
 		}
 	}
 	select {

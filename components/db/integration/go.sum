@@ -1,11 +1,7 @@
 filippo.io/edwards25519 v1.2.0 h1:crnVqOiS4jqYleHd9vaKZ+HKtHfllngJIiOpNpoJsjo=
 filippo.io/edwards25519 v1.2.0/go.mod h1:xzAOLCNug/yB62zG1bQ8uziwrIqIuxhctzJT18Q77mc=
-github.com/apus-run/gala/components/db v0.18.1 h1:u9p34oRtfRZRwwmxZukYe6CDl5u+bYHLG8kQ7qj8No4=
-github.com/apus-run/gala/components/db v0.18.1/go.mod h1:Y1nwE2+3ltCj+tjSgW5tQJw3CgoHgmgVtn9avIP990U=
 github.com/apus-run/gala/components/db/page v0.18.1 h1:DwvOztesusDABGLQ5Awio714KgOjNU56LRZPajcm7Kg=
 github.com/apus-run/gala/components/db/page v0.18.1/go.mod h1:HsGDhxrM58p04/tYeZ1sl/SVwN5GzOvInkTYZCFix2o=
-github.com/apus-run/gala/components/db/repo v0.18.1 h1:fDtwqDn5U2juT0pR86yPpIskxE0KKnyAR3GlAuBD4Eg=
-github.com/apus-run/gala/components/db/repo v0.18.1/go.mod h1:+b5mRf4bV5PzrMNAcxCGA1CBJPeJPTJ3Mw50YZYXxUU=
 github.com/apus-run/gala/components/db/where v0.18.1 h1:uDLZ4Cg96R5cOwyxTq5yZwSY9FVFQzKjWhYGnsc8uMQ=
 github.com/apus-run/gala/components/db/where v0.18.1/go.mod h1:ttMaFfNmRXh4VkcCcQ8jX+bvkslfttpAxszYcjX6XRk=
 github.com/davecgh/go-spew v1.1.0/go.mod h1:J7Y8YcW2NihsgmVo/mv3lAwl/skON4iLHjSsI+c5H38=

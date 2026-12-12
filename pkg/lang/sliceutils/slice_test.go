@@ -8,8 +8,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/apus-run/gala/pkg/lang/result"
 	"github.com/apus-run/gala/pkg/lang/sliceutils"
+	"github.com/apus-run/gala/pkg/result"
 )
 
 type randomTestStruct struct {
@@ -161,7 +161,7 @@ func TestFindRevReadsElementAfterPredicate(t *testing.T) {
 		}
 		return false
 	})
-	assert.Equal(t, 30, got.Val())
+	assert.Equal(t, 30, got.V)
 }
 
 func (t testType) String() string {
@@ -209,4 +209,19 @@ func TestWithoutNeverAliasesAndAlwaysDeduplicates(t *testing.T) {
 	assert.Equal(t, []int{1, 2}, sliceutils.Without([]int{1, 1, 2}, nil))
 	assert.Equal(t, []int{1, 3}, sliceutils.Without([]int{1, 2, 3}, []int{2}))
 	assert.Empty(t, sliceutils.Without[int](nil, []int{1}))
+}
+
+func TestFindDistinguishesZeroFromAbsent(t *testing.T) {
+	values := []int{-1, 0, 1, 2}
+	even := func(n int) bool { return n%2 == 0 }
+	first := sliceutils.Find(values, even)
+	last := sliceutils.FindRev(values, even)
+	require.True(t, first.Valid)
+	require.Zero(t, first.V)
+	require.True(t, last.Valid)
+	require.Equal(t, 2, last.V)
+	for _, input := range [][]int{nil, {1, 3}} {
+		require.False(t, sliceutils.Find(input, even).Valid)
+		require.False(t, sliceutils.FindRev(input, even).Valid)
+	}
 }

@@ -6,10 +6,10 @@ import (
 	"strconv"
 	"testing"
 
-	"github.com/apus-run/gala/pkg/lang/optional/of"
-	"github.com/apus-run/gala/pkg/lang/result"
 	"github.com/apus-run/gala/pkg/lang/sliceutils"
 	"github.com/apus-run/gala/pkg/lang/value"
+	"github.com/apus-run/gala/pkg/optional"
+	"github.com/apus-run/gala/pkg/result"
 
 	"github.com/stretchr/testify/assert"
 )
@@ -393,32 +393,32 @@ func TestFoldValues(t *testing.T) {
 }
 
 func TestLoad(t *testing.T) {
-	assert.Equal(t, of.Nil[int](), Load[int, int](nil, 1))
-	assert.Equal(t, of.OK(1),
+	assert.Equal(t, optional.Value[int]{}, Load[int, int](nil, 1))
+	assert.Equal(t, optional.New(1),
 		Load(map[int]int{1: 1, 2: 2, 3: 3, 4: 4}, 1))
-	assert.Equal(t, of.OK(2),
+	assert.Equal(t, optional.New(2),
 		Load(map[int]int{1: 1, 2: 2, 3: 3, 4: 4}, 2))
-	assert.Equal(t, of.Nil[int](),
+	assert.Equal(t, optional.Value[int]{},
 		Load(map[int]int{1: 1, 2: 2, 3: 3, 4: 4}, 5))
 }
 
 func TestLoadAndDelete(t *testing.T) {
 	{
-		assert.Equal(t, of.Nil[int](), LoadAndDelete[int, int](nil, 1))
+		assert.Equal(t, optional.Value[int]{}, LoadAndDelete[int, int](nil, 1))
 	}
 	{
 		m := map[int]int{1: 1, 2: 2, 3: 3, 4: 4}
-		assert.Equal(t, of.OK(1), LoadAndDelete(m, 1))
+		assert.Equal(t, optional.New(1), LoadAndDelete(m, 1))
 		assert.Equal(t, map[int]int{2: 2, 3: 3, 4: 4}, m)
 	}
 	{
 		m := map[int]int{1: 1, 2: 2, 3: 3, 4: 4}
-		assert.Equal(t, of.OK(2), LoadAndDelete(m, 2))
+		assert.Equal(t, optional.New(2), LoadAndDelete(m, 2))
 		assert.Equal(t, map[int]int{1: 1, 3: 3, 4: 4}, m)
 	}
 	{
 		m := map[int]int{1: 1, 2: 2, 3: 3, 4: 4}
-		assert.Equal(t, of.Nil[int](), LoadAndDelete(m, 5))
+		assert.Equal(t, optional.Value[int]{}, LoadAndDelete(m, 5))
 		assert.Equal(t, map[int]int{1: 1, 2: 2, 3: 3, 4: 4}, m)
 	}
 }
@@ -504,48 +504,48 @@ func TestInvert(t *testing.T) {
 }
 
 func TestLoadKey(t *testing.T) {
-	assert.Equal(t, of.Nil[int](), LoadKey[int, string](nil, ""))
-	assert.Equal(t, of.OK(1),
+	assert.Equal(t, optional.Value[int]{}, LoadKey[int, string](nil, ""))
+	assert.Equal(t, optional.New(1),
 		LoadKey(map[int]string{1: "1", 2: "2", 3: "3", 4: "4"}, "1"))
-	assert.Equal(t, of.OK(2),
+	assert.Equal(t, optional.New(2),
 		LoadKey(map[int]string{1: "1", 2: "2", 3: "3", 4: "4"}, "2"))
-	assert.Equal(t, of.Nil[int](),
+	assert.Equal(t, optional.Value[int]{},
 		LoadKey(map[int]string{1: "1", 2: "2", 3: "3", 4: "4"}, "5"))
 }
 
 func TestLoadBy(t *testing.T) {
-	assert.Equal(t, of.Nil[string](),
+	assert.Equal(t, optional.Value[string]{},
 		LoadBy[int, string](nil, func(k int, v string) bool {
 			return v == ""
 		}))
-	assert.Equal(t, of.OK("1"),
+	assert.Equal(t, optional.New("1"),
 		LoadBy(map[int]string{1: "1", 2: "2", 3: "3", 4: "4"}, func(k int, v string) bool {
 			return k == 1
 		}))
-	assert.Equal(t, of.OK("2"),
+	assert.Equal(t, optional.New("2"),
 		LoadBy(map[int]string{1: "1", 2: "2", 3: "3", 4: "4"}, func(k int, v string) bool {
 			return v == "2"
 		}))
-	assert.Equal(t, of.Nil[string](),
+	assert.Equal(t, optional.Value[string]{},
 		LoadBy(map[int]string{1: "1", 2: "2", 3: "3", 4: "4"}, func(k int, v string) bool {
 			return k == 0 || v == ""
 		}))
 }
 
 func TestLoadKeyBy(t *testing.T) {
-	assert.Equal(t, of.Nil[int](),
+	assert.Equal(t, optional.Value[int]{},
 		LoadKeyBy[int, string](nil, func(k int, v string) bool {
 			return v == ""
 		}))
-	assert.Equal(t, of.OK(1),
+	assert.Equal(t, optional.New(1),
 		LoadKeyBy(map[int]string{1: "1", 2: "2", 3: "3", 4: "4"}, func(k int, v string) bool {
 			return k == 1
 		}))
-	assert.Equal(t, of.OK(2),
+	assert.Equal(t, optional.New(2),
 		LoadKeyBy(map[int]string{1: "1", 2: "2", 3: "3", 4: "4"}, func(k int, v string) bool {
 			return v == "2"
 		}))
-	assert.Equal(t, of.Nil[int](),
+	assert.Equal(t, optional.Value[int]{},
 		LoadKeyBy(map[int]string{1: "1", 2: "2", 3: "3", 4: "4"}, func(k int, v string) bool {
 			return k == 0 || v == ""
 		}))
@@ -585,15 +585,15 @@ func TestLoadAll(t *testing.T) {
 }
 
 func TestLoadAny(t *testing.T) {
-	assert.Equal(t, of.Nil[int](), LoadAny(map[int]int{}, 1, 2, 3))
-	assert.Equal(t, of.Nil[string](), LoadAny(map[int]string{1: "1", 2: "2"}))
-	assert.Equal(t, of.OK("1"),
+	assert.Equal(t, optional.Value[int]{}, LoadAny(map[int]int{}, 1, 2, 3))
+	assert.Equal(t, optional.Value[string]{}, LoadAny(map[int]string{1: "1", 2: "2"}))
+	assert.Equal(t, optional.New("1"),
 		LoadAny(map[int]string{1: "1", 2: "2", 3: "3"}, 1, 2))
-	assert.Equal(t, of.OK("2"),
+	assert.Equal(t, optional.New("2"),
 		LoadAny(map[int]string{1: "1", 2: "2", 3: "3"}, 2, 1))
-	assert.Equal(t, of.OK("1"),
+	assert.Equal(t, optional.New("1"),
 		LoadAny(map[int]string{1: "1", 2: "2", 3: "3"}, 9, 1))
-	assert.Equal(t, of.Nil[string](),
+	assert.Equal(t, optional.Value[string]{},
 		LoadAny(map[int]string{1: "1", 2: "2", 3: "3"}, 9, 10))
 }
 

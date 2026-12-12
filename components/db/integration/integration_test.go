@@ -85,9 +85,9 @@ func forEach(t *testing.T, fn func(t *testing.T, p db.Provider, b backend)) {
 	_ = ran
 }
 
-func mustRepository[T any](t *testing.T, p db.Provider) repo.Repository[T] {
+func mustRepository[T any](t *testing.T, p db.Provider) *repo.Repository[T] {
 	t.Helper()
-	r, err := repo.NewGormRepository[T](p)
+	r, err := repo.New[T](p)
 	require.NoError(t, err)
 	return r
 }
@@ -791,12 +791,16 @@ func TestRepoLimitedWritesWithScopedModelAndAggregate(t *testing.T) {
 			source := tx.Scopes(func(q *gorm.DB) *gorm.DB {
 				return q.Model(&Account{ID: accounts[1].ID}).Limit(2)
 			})
-			q := r.WithTransaction(source).WhereNotNull("id").OrderByAsc("id")
-			require.NoError(t, q.Limit(0).Delete(ctx))
-			rows, err := q.Limit(1).Find(ctx)
+			base := r.WithTransaction(source).WhereNotNull("id").OrderByAsc("id")
+			require.NoError(t, base.Limit(0).Delete(ctx))
+			q := base.Limit(1)
+			rows, err := q.Find(ctx)
 			require.NoError(t, err)
 			require.Len(t, rows, 1)
 			require.Equal(t, accounts[0].ID, rows[0].ID)
+			both, err := base.Find(ctx)
+			require.NoError(t, err)
+			require.Len(t, both, 2)
 			require.NoError(t, q.Update(ctx, map[string]any{"balance": 5}))
 			var stored []Account
 			require.NoError(t, tx.Order("id").Find(&stored).Error)
@@ -1151,7 +1155,7 @@ type Ticket struct {
 	Note  *string
 }
 
-func ticketRepo(t *testing.T, p db.Provider) repo.Repository[Ticket] {
+func ticketRepo(t *testing.T, p db.Provider) *repo.Repository[Ticket] {
 	t.Helper()
 	ctx := context.Background()
 	require.NoError(t, p.DB(ctx).Migrator().DropTable(&Ticket{}))

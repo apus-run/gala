@@ -11,7 +11,7 @@ import (
 	"github.com/apache/rocketmq-client-go/v2/primitive"
 
 	"github.com/apus-run/gala/components/mq"
-	"github.com/apus-run/gala/pkg/lang/safego"
+	"github.com/apus-run/gala/pkg/safego"
 )
 
 var (

@@ -6,8 +6,6 @@ package regex
 import (
 	"fmt"
 	"regexp"
-
-	"github.com/pkg/errors"
 )
 
 // A WholeStringMatcher is something that can match a string against a regex, but only matches
@@ -49,7 +47,7 @@ func CompileWholeStringMatcher(re string, flags Flags) (WholeStringMatcher, erro
 	}
 	compiled, err := regexp.Compile(fmt.Sprintf("^(?%s:%s)$", flags.regexRepr(), re))
 	if err != nil {
-		return nil, errors.Wrap(err, "regex: invalid regex")
+		return nil, fmt.Errorf("regex: invalid regex: %w", err)
 	}
 	return &wholeStringMatcher{r: compiled}, nil
 }

@@ -23,7 +23,7 @@ type Item struct {
 	Note  *string
 }
 
-func newItemRepo(t *testing.T, opts ...gorm.Option) (Repository[Item], *gorm.DB) {
+func newItemRepo(t *testing.T, opts ...gorm.Option) (*Repository[Item], *gorm.DB) {
 	t.Helper()
 	p := setupTestDB(t, opts...)
 	db := p.DB(t.Context())
@@ -361,7 +361,7 @@ func TestLimitedWritesRejectAmbiguousProjection(t *testing.T) {
 	r, g := newItemRepo(t)
 	seedItems(t, g)
 	ctx := t.Context()
-	for _, q := range []Query[Item]{
+	for _, q := range []*Query[Item]{
 		r.WhereNotNull("id").Select("MAX(id) AS id").Limit(1),
 		r.WhereNotNull("id").Select("DISTINCT grp").OrderByAsc("grp").Offset(1).Limit(1),
 		r.WithTransaction(g.Select("COALESCE(MAX(id), ?) AS id", 0)).WhereNotNull("id").Limit(1),
@@ -499,7 +499,7 @@ func TestLimitedWriteProjectionErrorsPreserveRows(t *testing.T) {
 
 func TestRepositoryModelTypeAtConstruction(t *testing.T) {
 	p := setupTestDB(t)
-	typed, err := NewGormRepository[*UserModel](p)
+	typed, err := New[*UserModel](p)
 	require.NoError(t, err)
 	require.NoError(t, p.DB(t.Context()).Create(&UserModel{Name: "one"}).Error)
 	row, err := typed.FindByID(t.Context(), 1)
@@ -510,21 +510,21 @@ func TestRepositoryModelTypeAtConstruction(t *testing.T) {
 	require.Len(t, rows, 1)
 	require.Equal(t, "one", rows[0].Name)
 
-	_, err = NewGormRepository[any](p)
+	_, err = New[any](p)
 	require.Error(t, err)
-	_, err = NewGormRepository[*any](p)
+	_, err = New[*any](p)
 	require.Error(t, err)
-	_, err = NewGormRepository[int](p)
+	_, err = New[int](p)
 	require.Error(t, err)
-	_, err = NewGormRepository[[]UserModel](p)
+	_, err = New[[]UserModel](p)
 	require.Error(t, err)
-	_, err = NewGormRepository[**UserModel](p)
+	_, err = New[**UserModel](p)
 	require.Error(t, err)
-	_, err = NewGormRepository[UserModel](nil)
+	_, err = New[UserModel](nil)
 	require.Error(t, err)
 	type wrappedProvider struct{ db.Provider }
 	var uninitialized *wrappedProvider
-	_, err = NewGormRepository[UserModel](uninitialized)
+	_, err = New[UserModel](uninitialized)
 	require.Error(t, err)
 }
 
@@ -737,7 +737,7 @@ func TestRepo_WhereQueries(t *testing.T) {
 
 	cases := []struct {
 		name string
-		q    Query[Item]
+		q    *Query[Item]
 		want string
 	}{
 		{"Where", r.Where("grp", "x"), "ab"},
@@ -815,7 +815,7 @@ func TestRepo_GroupByHaving(t *testing.T) {
 	}
 	var out []agg
 	q := r.WhereNotNull("name").GroupBy("grp").Having("COUNT(*) >= ?", 2).Select("grp", "COUNT(*) AS n")
-	g := q.(*GormQuery[Item])
+	g := q
 	if err := g.db(ctx).Model(&Item{}).Order("`grp`").Scan(&out).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -1010,7 +1010,7 @@ func TestRepoDuplicateKeyMapsToErrDuplicateRecord(t *testing.T) {
 
 func TestRepoPointerModelCreateBatchOver100(t *testing.T) {
 	p := setupTestDB(t)
-	r, err := NewGormRepository[*UserModel](p)
+	r, err := New[*UserModel](p)
 	require.NoError(t, err)
 	rows := make([]*UserModel, 105)
 	for i := range rows {
@@ -1080,7 +1080,7 @@ func TestRepo_RepositoryLevelWhere(t *testing.T) {
 
 	cases := []struct {
 		name string
-		q    Query[Item]
+		q    *Query[Item]
 		want string
 	}{
 		{"Where", r.Where("grp", "x"), "ab"},
@@ -1145,7 +1145,7 @@ func TestRepo_PropagatesNonNotFoundErrors(t *testing.T) {
 	notNotFound("Paginate.Execute", err)
 }
 
-// GormQuery 自己的链式 Where* 与仓库级入口是两份实现，从仓库级入口起链再调用一遍。
+// Query 自己的链式 Where* 与仓库级入口是两份实现，从仓库级入口起链再调用一遍。
 func TestRepo_ChainedWhere(t *testing.T) {
 	r, db := newItemRepo(t)
 	ctx := context.Background()
@@ -1153,7 +1153,7 @@ func TestRepo_ChainedWhere(t *testing.T) {
 
 	cases := []struct {
 		name string
-		q    Query[Item]
+		q    *Query[Item]
 		want string
 	}{
 		{"Where", r.Limit(10).Where("grp", "x"), "ab"},
@@ -1367,7 +1367,7 @@ func TestRepo_GroupByAndPluckWithClauses(t *testing.T) {
 	}
 	var out []agg
 	q := r.WhereNotNull("name").GroupBy("items.grp").Having("COUNT(*) >= ?", 2).Select("grp", "COUNT(*) AS n")
-	if err := q.(*GormQuery[Item]).db(ctx).Model(&Item{}).Order("grp").Scan(&out).Error; err != nil {
+	if err := q.db(ctx).Model(&Item{}).Order("grp").Scan(&out).Error; err != nil {
 		t.Fatal(err)
 	}
 	if len(out) != 2 || out[0].N != 2 || out[1].Grp != "y" {

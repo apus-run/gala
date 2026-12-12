@@ -6,11 +6,11 @@ package maputils
 import (
 	"maps"
 
-	"github.com/apus-run/gala/pkg/lang/optional/of"
 	"github.com/apus-run/gala/pkg/lang/ptr"
-	"github.com/apus-run/gala/pkg/lang/result"
 	"github.com/apus-run/gala/pkg/lang/sliceutils"
 	"github.com/apus-run/gala/pkg/lang/value"
+	"github.com/apus-run/gala/pkg/optional"
+	"github.com/apus-run/gala/pkg/result"
 )
 
 // ToAnyValue converts a map[K]V to map[K]any.
@@ -1040,25 +1040,25 @@ func IntersectBy[M ~map[K]V, K comparable, V any](ms []M, onConflict ConflictFun
 
 // Load returns the value stored in the map for a key.
 //
-// If the value was not found in the map. of.Nil[V]() is returned.
+// If the value was not found in the map. optional.Value[V]{} is returned.
 //
-// If the given map is nil, of.Nil[V]() is returned.
-// Load 返回 map 中该键存储的值；键不存在或入参 map 为 nil 时返回 of.Nil[V]()。
+// If the given map is nil, optional.Value[V]{} is returned.
+// Load 返回 map 中该键存储的值；键不存在或入参 map 为 nil 时返回 optional.Value[V]{}。
 //
 // 💡 HINT: See also [LoadAny], [LoadAll], [LoadSome] if you have multiple values
 // to load.
 // 💡 提示：要加载多个值时另见 [LoadAny]、[LoadAll]、[LoadSome]。
 //
 // 💡 AKA: Get
-func Load[K comparable, V any](m map[K]V, k K) of.O[V] {
+func Load[K comparable, V any](m map[K]V, k K) optional.Value[V] {
 	if m == nil || len(m) == 0 {
-		return of.Nil[V]()
+		return optional.Value[V]{}
 	}
 	v, ok := m[k]
 	if !ok {
-		return of.Nil[V]()
+		return optional.Value[V]{}
 	}
-	return of.OK(v)
+	return optional.New(v)
 }
 
 // LoadOrStore returns the existing value for the key if present.
@@ -1107,22 +1107,22 @@ func LoadOrStoreLazy[K comparable, V any](m map[K]V, k K, f func() V) (v V, load
 // 🚀 EXAMPLE:
 //
 //	var m = map[string]int { "foo": 1 }
-//	LoadAndDelete(m, "bar") ⏩ of.Nil()
-//	LoadAndDelete(m, "foo") ⏩ of.OK(1)
-//	LoadAndDelete(m, "foo") ⏩ of.Nil()
+//	LoadAndDelete(m, "bar") ⏩ optional.Value[int]{}
+//	LoadAndDelete(m, "foo") ⏩ optional.New(1)
+//	LoadAndDelete(m, "foo") ⏩ optional.Value[int]{}
 //
 // 💡 HINT: If you want to delete an element "randomly", use [Pop].
 // 💡 提示：想"随机"删除一个元素时用 [Pop]。
-func LoadAndDelete[K comparable, V any](m map[K]V, k K) of.O[V] {
+func LoadAndDelete[K comparable, V any](m map[K]V, k K) optional.Value[V] {
 	if m == nil || len(m) == 0 {
-		return of.Nil[V]()
+		return optional.Value[V]{}
 	}
 	v, ok := m[k]
 	if !ok {
-		return of.Nil[V]()
+		return optional.Value[V]{}
 	}
 	delete(m, k)
-	return of.OK(v)
+	return optional.New(v)
 }
 
 // LoadKey find the first key that mapped to the specified value.
@@ -1134,17 +1134,17 @@ func LoadAndDelete[K comparable, V any](m map[K]V, k K) of.O[V] {
 // 🚀 EXAMPLE:
 //
 //	m := map[int]string{1: "1", 2: "2", 3: "3", 4: "4"}
-//	LoadKey(m, "1") ⏩ of.OK(1)
-//	LoadKey(m, "a") ⏩ of.Nil[int]()
+//	LoadKey(m, "1") ⏩ optional.New(1)
+//	LoadKey(m, "a") ⏩ optional.Value[int]{}
 //
 // 💡 AKA: FindKey, FindByKey, GetKey, GetByKey
-func LoadKey[K, V comparable](m map[K]V, v V) of.O[K] {
+func LoadKey[K, V comparable](m map[K]V, v V) optional.Value[K] {
 	for k, vv := range m {
 		if vv == v {
-			return of.OK(k)
+			return optional.New(k)
 		}
 	}
-	return of.Nil[K]()
+	return optional.Value[K]{}
 }
 
 // LoadBy find the first value that satisfy the predicate f.
@@ -1154,16 +1154,16 @@ func LoadKey[K, V comparable](m map[K]V, v V) of.O[K] {
 // 💡 说明：LoadBy 的时间复杂度为 O(N)。
 //
 // 💡 AKA: FindBy, FindValueBy, GetBy, GetValueBy
-func LoadBy[K comparable, V any](m map[K]V, f func(K, V) bool) of.O[V] {
+func LoadBy[K comparable, V any](m map[K]V, f func(K, V) bool) optional.Value[V] {
 	if len(m) == 0 {
-		return of.Nil[V]()
+		return optional.Value[V]{}
 	}
 	for k, v := range m {
 		if f(k, v) {
-			return of.OK(v)
+			return optional.New(v)
 		}
 	}
-	return of.Nil[V]()
+	return optional.Value[V]{}
 }
 
 // LoadKeyBy find the first key that satisfy the predicate f.
@@ -1173,16 +1173,16 @@ func LoadBy[K comparable, V any](m map[K]V, f func(K, V) bool) of.O[V] {
 // 💡 说明：LoadKeyBy 的时间复杂度为 O(N)。
 //
 // 💡 AKA: FindKeyBy, GetKeyBy
-func LoadKeyBy[K comparable, V any](m map[K]V, f func(K, V) bool) of.O[K] {
+func LoadKeyBy[K comparable, V any](m map[K]V, f func(K, V) bool) optional.Value[K] {
 	if len(m) == 0 {
-		return of.Nil[K]()
+		return optional.Value[K]{}
 	}
 	for k, v := range m {
 		if f(k, v) {
-			return of.OK(k)
+			return optional.New(k)
 		}
 	}
-	return of.Nil[K]()
+	return optional.Value[K]{}
 }
 
 // LoadAll returns the all value stored in the map for given keys.
@@ -1214,24 +1214,24 @@ func LoadAll[K comparable, V any](m map[K]V, ks ...K) []V {
 
 // LoadAny returns the all value stored in the map for given keys.
 //
-// If no value is found in the map, of.Nil[V]() is returned.
+// If no value is found in the map, optional.Value[V]{} is returned.
 // Otherwise, the first found value is returned.
-// LoadAny 在给定键中查找值：一个都没找到时返回 of.Nil[V]()，
+// LoadAny 在给定键中查找值：一个都没找到时返回 optional.Value[V]{}，
 // 否则返回第一个找到的值。
 //
 // 🚀 EXAMPLE:
 //
 //	m := map[int]string{1: "1", 2: "2", 3: "3"}
-//	LoadAny(m, 1, 2) ⏩ of.OK("1")
-//	LoadAny(m, 5, 1) ⏩ of.OK("1")
-//	LoadAny(m, 5, 6) ⏩ of.Nil[string]()
-func LoadAny[K comparable, V any](m map[K]V, ks ...K) (r of.O[V]) {
+//	LoadAny(m, 1, 2) ⏩ optional.New("1")
+//	LoadAny(m, 5, 1) ⏩ optional.New("1")
+//	LoadAny(m, 5, 6) ⏩ optional.Value[string]{}
+func LoadAny[K comparable, V any](m map[K]V, ks ...K) (r optional.Value[V]) {
 	if m == nil || len(m) == 0 || len(ks) == 0 {
 		return
 	}
 	for _, k := range ks {
 		if v, ok := m[k]; ok {
-			return of.OK(v)
+			return optional.New(v)
 		}
 	}
 	return

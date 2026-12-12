@@ -9,12 +9,11 @@
 // INSERT and drops a zero primary key so the database can auto-increment;
 // Update sets every non-key column mapped by reflectx and keys on the primary
 // key — partial updates and other WHERE clauses are not supported, and
-// nested (non-embedded) struct fields are rejected.
+// nested struct fields must implement driver.Valuer to bind as one column.
 // NewDB 用 dburl 解析 DSN，连接、PING 并应用连接池配置（默认 25 打开 / 5 空闲，
 // 30 分钟存活，5 分钟空闲）。连接以 sqlx Unsafe 模式打开。Insert 生成整行 INSERT，
 // 主键为零值时剔除交由数据库自增；Update 设置 reflectx 映射出的所有非主键列并以
-// 主键为条件 —— 不支持部分更新和其它 WHERE 条件，嵌套（非内嵌）结构体字段会被
-// 拒绝。
+// 主键为条件。嵌套（非内嵌）结构体字段需实现 driver.Valuer 才能按单列绑定。
 //
 // # Features | 功能
 //
@@ -36,6 +35,7 @@ package sqlx
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"errors"
 	"fmt"
 	"reflect"
@@ -311,9 +311,15 @@ func bindModeler(mod Modeler, m *reflectx.Mapper) ([]string, []any, error) {
 		return nil, nil, fmt.Errorf("sqlx: model %T must be a struct or pointer to struct", mod)
 	}
 
-	names := []string{}
-	for k := range m.TypeMap(v.Type()).Names {
-		names = append(names, k)
+	fields := m.TypeMap(v.Type()).Names
+	names := make([]string, 0, len(fields))
+	for name, field := range fields {
+		// reflectx also indexes the exported children of a single-column Valuer.
+		// reflectx 会同时列出单列 Valuer 内部的导出字段，绑定时跳过这些子字段。
+		if strings.Contains(name, ".") && insideValuer(field) {
+			continue
+		}
+		names = append(names, name)
 	}
 	slices.Sort(names)
 
@@ -331,6 +337,15 @@ func bindModeler(mod Modeler, m *reflectx.Mapper) ([]string, []any, error) {
 	}
 
 	return names, args, nil
+}
+
+func insideValuer(field *reflectx.FieldInfo) bool {
+	for parent := field.Parent; parent != nil && parent.Field.Type != nil; parent = parent.Parent {
+		if !parent.Embedded && parent.Field.Type.Implements(reflect.TypeFor[driver.Valuer]()) {
+			return true
+		}
+	}
+	return false
 }
 
 func bindArgs(names []string, v reflect.Value, m *reflectx.Mapper) ([]any, error) {

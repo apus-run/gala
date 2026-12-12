@@ -3,6 +3,7 @@ package sqlx
 import (
 	"context"
 	"database/sql"
+	"reflect"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -32,6 +33,44 @@ type nullableModel struct {
 
 func (nullableModel) TableName() string { return "value_models" }
 func (nullableModel) KeyName() string   { return "id" }
+
+type valuerModel struct {
+	ID    int64           `db:"id"`
+	Name  sql.NullString  `db:"name"`
+	Alias *sql.NullString `db:"alias"`
+}
+
+func (valuerModel) TableName() string { return "valuer_models" }
+func (valuerModel) KeyName() string   { return "id" }
+
+func TestValuerFieldsBindAsSingleColumns(t *testing.T) {
+	db := newTestDB(t)
+	mustExec(t, db, `CREATE TABLE valuer_models (id INTEGER PRIMARY KEY, name TEXT, alias TEXT)`)
+	row := valuerModel{ID: 1, Name: sql.NullString{String: "first", Valid: true}}
+	if _, err := db.Insert(row); err != nil {
+		t.Fatal(err)
+	}
+	check := func() {
+		t.Helper()
+		var got valuerModel
+		if err := db.Get(&got, "SELECT * FROM valuer_models WHERE id = 1"); err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(got, row) {
+			t.Fatalf("got %+v, want %+v", got, row)
+		}
+	}
+	check()
+	row.Name = sql.NullString{}
+	row.Alias = &sql.NullString{String: "second", Valid: true}
+	if err := db.Transaction(t.Context(), func(ctx context.Context, tx *Tx) error {
+		_, err := tx.UpdateContext(ctx, &row)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	check()
+}
 
 func TestInvalidModels(t *testing.T) {
 	for _, tc := range []struct {

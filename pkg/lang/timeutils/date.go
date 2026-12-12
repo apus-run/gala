@@ -216,20 +216,20 @@ func (d *Date) AdvanceMonth(newMonth int) {
 
 // AdvanceDay advances this date to the next calendar date where day has the given value (wrapping the month around,
 // if necessary).
-// AdvanceDay 将本日期推进到日字段等于给定值的下一个日历日期（必要时跨月）。
+// It skips months without that day. Values outside 1 through 31 leave d unchanged.
+// AdvanceDay 跳过不含目标日的月份。目标日超出 1 至 31 时保持原值。
 func (d *Date) AdvanceDay(newDay int) {
+	if newDay < 1 || newDay > 31 || newDay == d.Day {
+		return
+	}
 	if newDay < d.Day {
 		d.AddMonth(1)
-		for newDay > DaysInMonth(d.Month, d.Year) {
-			d.AddMonth(1)
-		}
 	}
-	if newDay != d.Day {
-		d.Hour = 0
-		d.Minute = 0
-		d.Second = 0
+	for newDay > DaysInMonth(d.Month, d.Year) {
+		d.AddMonth(1)
 	}
 	d.Day = newDay
+	d.Hour, d.Minute, d.Second = 0, 0, 0
 }
 
 // AdvanceHour advances this date to the next calendar date where hour has the given value (wrapping the day around,

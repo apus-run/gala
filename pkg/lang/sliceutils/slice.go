@@ -9,8 +9,8 @@ import (
 	"sort"
 
 	"github.com/apus-run/gala/pkg/lang/constraints"
-	"github.com/apus-run/gala/pkg/lang/optional/of"
-	"github.com/apus-run/gala/pkg/lang/result"
+	"github.com/apus-run/gala/pkg/optional"
+	"github.com/apus-run/gala/pkg/result"
 )
 
 // Map applies function f to each element of slice s with type F.
@@ -301,8 +301,8 @@ func Select[T any](a []T, indices ...int) []T {
 // 🚀 EXAMPLE:
 //
 //	s := []int{0, 1, 2, 3, 4}
-//	Find(s, func(v int) bool { return v > 0 }) ⏩ of.OK(1)
-//	Find(s, func(v int) bool { return v < 0 }) ⏩ of.Nil[int]()
+//	Find(s, func(v int) bool { return v > 0 }) ⏩ optional.New(1)
+//	Find(s, func(v int) bool { return v < 0 }) ⏩ optional.Value[int]{}
 //
 // 💡 HINT:
 //
@@ -319,13 +319,13 @@ func Select[T any](a []T, indices ...int) []T {
 //   - 想统计元素出现次数，用 [Count]
 //
 // 💡 AKA: Search
-func Find[T any](s []T, f func(T) bool) of.O[T] {
+func Find[T any](s []T, f func(T) bool) optional.Value[T] {
 	for _, v := range s {
 		if f(v) {
-			return of.OK(v)
+			return optional.New(v)
 		}
 	}
-	return of.Nil[T]()
+	return optional.Value[T]{}
 }
 
 // FindRev is a variant of [Find] in reverse order.
@@ -334,19 +334,19 @@ func Find[T any](s []T, f func(T) bool) of.O[T] {
 // 🚀 EXAMPLE:
 //
 //	s := []int{0, 1, 2, 3, 4}
-//	FindRev(s, func(v int) bool { return v > 0 }) ⏩ of.OK(4)
-//	FindRev(s, func(v int) bool { return v < 0 }) ⏩ of.Nil[int]()
-func FindRev[T any](s []T, f func(T) bool) of.O[T] {
+//	FindRev(s, func(v int) bool { return v > 0 }) ⏩ optional.New(4)
+//	FindRev(s, func(v int) bool { return v < 0 }) ⏩ optional.Value[int]{}
+func FindRev[T any](s []T, f func(T) bool) optional.Value[T] {
 	for i := range slices.Backward(s) {
 		if f(s[i]) {
-			return of.OK(s[i])
+			return optional.New(s[i])
 		}
 	}
-	return of.Nil[T]()
+	return optional.Value[T]{}
 }
 
-// GroupBy adjacent elements according to key returned by function f.
-// GroupBy 依照函数 f 返回的 key 对相邻元素分组。
+// GroupBy groups elements by the key returned by f, preserving input order within each group.
+// GroupBy 按 f 返回的键分组，每组内保留元素的原始顺序。
 //
 // 🚀 EXAMPLE:
 //

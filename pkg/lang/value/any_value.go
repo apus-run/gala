@@ -1,7 +1,7 @@
 package value
 
 import (
-	"encoding/json"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"reflect"
@@ -471,7 +471,7 @@ func (av AnyValue) AsString() (string, error) {
 
 	var val string
 	valueOf := reflect.ValueOf(av.Value)
-	switch valueOf.Type().Kind() {
+	switch valueOf.Kind() {
 	case reflect.String:
 		val = valueOf.String()
 	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
@@ -566,7 +566,7 @@ func (av AnyValue) JSONScan(val any) error {
 	if err != nil {
 		return err
 	}
-	return json.Unmarshal(data, val)
+	return json.Unmarshal(data, val, json.MatchCaseInsensitiveNames(true))
 }
 
 // NewErrInvalidType creates an error representing a failed type conversion | NewErrInvalidType 创建一个代表类型转换失败的错误.

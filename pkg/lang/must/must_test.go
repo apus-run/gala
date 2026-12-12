@@ -3,6 +3,7 @@ package must
 import (
 	"errors"
 	"testing"
+	"testing/synctest"
 
 	"github.com/stretchr/testify/assert"
 )
@@ -23,10 +24,14 @@ func TestMust_AllNilErrs(t *testing.T) {
 	})
 }
 
-func TestMust_OneNonNilErr(t *testing.T) {
-	t.Parallel()
-
-	assert.Panics(t, func() {
-		Must(nil, errors.New("some error"), nil)
+func TestMustFirstError(t *testing.T) {
+	// Isolate the delayed crash timer from the rest of the test binary.
+	synctest.Test(t, func(t *testing.T) {
+		assert.PanicsWithValue(t, "first", func() { Must(nil, errors.New("first"), errors.New("second")) })
 	})
+}
+
+func TestShouldNoError(t *testing.T) {
+	assert.NoError(t, ShouldErr(nil, nil))
+	Should()
 }

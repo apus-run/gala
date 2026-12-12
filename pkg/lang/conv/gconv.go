@@ -11,8 +11,8 @@ import (
 
 	"github.com/apus-run/gala/pkg/lang/cond"
 	"github.com/apus-run/gala/pkg/lang/constraints"
-	"github.com/apus-run/gala/pkg/lang/result"
 	"github.com/apus-run/gala/pkg/lang/value"
+	"github.com/apus-run/gala/pkg/result"
 )
 
 var errUnsupported = errors.New("conv: unsupported type conversion")
@@ -156,10 +156,8 @@ func ToE[T convertible, V any](v V) (T, error) {
 			return convertT[T](toNumber[uint64](v))
 		case reflect.Float32, reflect.Float64:
 			return convertT[T](toNumber[float64](v))
-		case reflect.String:
+		default: // The only remaining member of convertible is ~string.
 			return convertT[T](toString(v))
-		default:
-			return t, errUnsupported
 		}
 	}
 }
@@ -314,11 +312,9 @@ func parseNumber[T number](s string) (T, error) {
 	case uint, uint8, uint16, uint32, uint64, uintptr:
 		tt, err := strconv.ParseUint(formatDecimalString(s), 10, 64)
 		return T(tt), err
-	case float32, float64:
+	default: // number permits only integers and floating-point types.
 		tt, err := strconv.ParseFloat(s, 64)
 		return T(tt), err
-	default:
-		return 0, errUnsupported
 	}
 }
 

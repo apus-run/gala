@@ -10,9 +10,9 @@ import (
 	"gorm.io/gorm/logger"
 )
 
-func mustRepository[T any](t *testing.T, provider db.Provider) Repository[T] {
+func mustRepository[T any](t *testing.T, provider db.Provider) *Repository[T] {
 	t.Helper()
-	r, err := NewGormRepository[T](provider)
+	r, err := New[T](provider)
 	require.NoError(t, err)
 	return r
 }

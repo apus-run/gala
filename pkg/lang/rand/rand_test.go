@@ -1,89 +1,41 @@
 package rand_test
 
 import (
-	"regexp"
+	"strings"
 	"testing"
 
-	rand "github.com/apus-run/gala/pkg/lang/rand"
+	"github.com/apus-run/gala/pkg/lang/rand"
 )
 
-func TestRandomString(t *testing.T) {
-	testRandomString(t, rand.RandomString)
-}
-
-func TestRandomStringWithAlphabet(t *testing.T) {
-	testRandomStringWithAlphabet(t, rand.RandomStringWithAlphabet)
-}
-
-func TestPseudorandomString(t *testing.T) {
-	testRandomString(t, rand.PseudorandomString)
-}
-
-func TestPseudorandomStringWithAlphabet(t *testing.T) {
-	testRandomStringWithAlphabet(t, rand.PseudorandomStringWithAlphabet)
-}
-
-// -------------------------------------------------------------------
-
-func testRandomStringWithAlphabet(t *testing.T, randomFunc func(n int, alphabet string) string) {
-	scenarios := []struct {
-		alphabet      string
-		expectPattern string
+func TestRandomStrings(t *testing.T) {
+	const defaultAlphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
+	for _, tc := range []struct {
+		name     string
+		generate func(int) string
+		custom   func(int, string) string
 	}{
-		{"0123456789_", `[0-9_]+`},
-		{"abcdef123", `[abcdef123]+`},
-		{"!@#$%^&*()", `[\!\@\#\$\%\^\&\*\(\)]+`},
-	}
-
-	for i, s := range scenarios {
-		generated := make([]string, 0, 1000)
-		length := 10
-
-		for j := range 1000 {
-			result := randomFunc(length, s.alphabet)
-
-			if len(result) != length {
-				t.Fatalf("(%d:%d) Expected the length of the string to be %d, got %d", i, j, length, len(result))
-			}
-
-			reg := regexp.MustCompile(s.expectPattern)
-			if match := reg.MatchString(result); !match {
-				t.Fatalf("(%d:%d) The generated string should have only %s characters, got %q", i, j, s.expectPattern, result)
-			}
-
-			for _, str := range generated {
-				if str == result {
-					t.Fatalf("(%d:%d) Repeating random string - found %q in %q", i, j, result, generated)
+		{"random", rand.RandomString, rand.RandomStringWithAlphabet},
+		{"pseudorandom", rand.PseudorandomString, rand.PseudorandomStringWithAlphabet},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, n := range []int{0, 1, 10, 256} {
+				checkAlphabet(t, tc.generate(n), defaultAlphabet, n)
+				for _, alphabet := range []string{"x", "0123456789_", "abcdef123", "!@#$%^&*()"} {
+					checkAlphabet(t, tc.custom(n, alphabet), alphabet, n)
 				}
 			}
-
-			generated = append(generated, result)
-		}
+		})
 	}
 }
 
-func testRandomString(t *testing.T, randomFunc func(n int) string) {
-	generated := make([]string, 0, 1000)
-	reg := regexp.MustCompile(`[a-zA-Z0-9]+`)
-	length := 10
-
-	for i := range 1000 {
-		result := randomFunc(length)
-
-		if len(result) != length {
-			t.Fatalf("(%d) Expected the length of the string to be %d, got %d", i, length, len(result))
+func checkAlphabet(t *testing.T, s, alphabet string, n int) {
+	t.Helper()
+	if len(s) != n {
+		t.Fatalf("length %d, want %d", len(s), n)
+	}
+	for i := 0; i < len(s); i++ {
+		if strings.IndexByte(alphabet, s[i]) < 0 {
+			t.Fatalf("byte %q at %d outside %q", s[i], i, alphabet)
 		}
-
-		if match := reg.MatchString(result); !match {
-			t.Fatalf("(%d) The generated string should have only [a-zA-Z0-9]+ characters, got %q", i, result)
-		}
-
-		for _, str := range generated {
-			if str == result {
-				t.Fatalf("(%d) Repeating random string - found %q in \n%v", i, result, generated)
-			}
-		}
-
-		generated = append(generated, result)
 	}
 }

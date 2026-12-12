@@ -121,3 +121,10 @@ func TestMatchWholeString(t *testing.T) {
 		})
 	}
 }
+
+func TestInvalidWholeStringPattern(t *testing.T) {
+	m, err := CompileWholeStringMatcher("[", Flags{CaseInsensitive: true})
+	if err == nil || m != nil {
+		t.Fatalf("invalid pattern returned matcher %v, error %v", m, err)
+	}
+}

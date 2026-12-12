@@ -2,7 +2,7 @@
 
 业务服务通常只需创建一个 `db.Provider`，在启动时用 `registry` 迁移模型，再用 `store.Store[T]` 读写数据。这两个包随 `components/db` 发布。需要链式查询的项目可以另外引入 `repo` 模块。
 
-[快速开始](#快速开始) · [事务与读写路由速查](#事务与读写路由速查) · [租户列表](#按租户列出活跃用户) · [批量写入](#停用账户与批量导入) · [跨表事务](#注册用户并写入事件) · [提交后回调](#提交成功后再发通知) · [旧项目升级](#独立模块与旧项目升级) · [写后读主](#写后读主) · [运行测试](#运行测试)
+[快速开始](#快速开始) · [事务与读写路由速查](#事务与读写路由速查) · [租户列表](#按租户列出活跃用户) · [批量写入](#停用账户与批量导入) · [JSON 列](#读写-json-列) · [跨表事务](#注册用户并写入事件) · [提交后回调](#提交成功后再发通知) · [旧项目升级](#独立模块与旧项目升级) · [写后读主](#写后读主) · [运行测试](#运行测试)
 
 ## 快速开始
 
@@ -225,6 +225,113 @@ func renameUsers(ctx context.Context, users *store.Store[User], firstID, secondI
 
 若显式开启 GORM 的 `SkipDefaultTransaction`，需要整批回滚的导入应放进 `p.TX`，并把 `CreateBatch` 的错误返回给事务回调。`PatchBatchByID` 在已有事务内会建立保存点，调用方可以接住批次错误，继续提交外层事务中的其他写入。[零值更新和回滚用例](./store/store_test.go)
 
+## 读写 JSON 列
+
+从 `github.com/apus-run/gala/pkg/sqljson` 导入 `sqljson`。JSON 列使用 Go 1.27 的 `encoding/json/v2`。结构体用 `sqljson.Value[T]` 包装，切片和 map 可以直接索引。需要延迟解析的文档用 `sqljson.Raw` 保存。
+
+```go
+type Ticket struct {
+	ID       uint                    `json:"id"`
+	Steps    sqljson.Array[string]   `json:"steps" gorm:"type:json;not null"`
+	Labels   sqljson.Map[string]     `json:"labels" gorm:"type:json;not null"`
+	Settings sqljson.Value[Settings] `json:"settings,omitzero" gorm:"type:json"`
+	Payload  *sqljson.Raw            `json:"payload" gorm:"type:text"`
+}
+
+type Settings struct {
+	Theme string         `json:"theme"`
+	Extra jsontext.Value `json:",embed"`
+}
+
+func newTicket(body []byte) (Ticket, error) {
+	payload, err := sqljson.ParseRaw(body)
+	if err != nil {
+		return Ticket{}, err
+	}
+	settings := sqljson.New(Settings{Theme: "dark"})
+	ticket := Ticket{Labels: make(sqljson.Map[string]), Settings: settings, Payload: &payload}
+	ticket.Steps = append(ticket.Steps, "review")
+	ticket.Labels["source"] = "webhook"
+	return ticket, nil
+}
+```
+
+读取时可以直接用 `ticket.Steps[0]` 和 `ticket.Labels["source"]`。当 `ticket.Settings.Valid` 为 true 时，用 `ticket.Settings.V.Theme` 读取主题。零值 `sqljson.Array`、`sqljson.Map`、`sqljson.Raw` 分别编码为 `[]`、`{}`、`null`，这三种类型用指针表示可空列。原始文档在解析时复制并校验，写入数据库时再次校验。
+
+### 可空列与业务零值
+
+`sqljson.Value[T]` 的零值写入 SQL `NULL`。`sqljson.New(v)` 会设置 `Valid = true`，即使 `v` 为 `0` 或 `false` 也会写入该值。
+
+```go
+var quota sqljson.Value[*int]    // SQL NULL，Valid 为 false
+quota = sqljson.New(new(0))      // JSON 数字 0，Valid 为 true
+quota = sqljson.New((*int)(nil)) // JSON null，Valid 为 true
+```
+
+`Scan(nil)` 清空 `V` 并将 `Valid` 置为 false。`Scan` 失败时两个字段都保留原值。模型编码为 JSON 时直接输出列值，两种空值都输出 `null`。使用 `json:",omitzero"` 可省略 `Valid` 为 false 的字段，保留有效的零值和 JSON null。
+
+用 `json.Unmarshal` 接收请求时，解码器可能在读到尾部非法内容前已经写入部分字段。需要保留原对象时，先解码到临时变量，整份文档验证成功后再赋值。
+
+从 `github.com/apus-run/gala/pkg/optional` 导入 `optional`。处理 PATCH 时，用 `optional.PatchField[sqljson.Value[Settings]]` 接收字段。省略字段时跳过该列，显式传入 `null` 时清空字段并写入 SQL `NULL`。嵌套值继承调用方的 JSON v2 选项，包括 `json.RejectUnknownMembers(true)`。给 `UpdateFields` 传入 `sqljson.New(settings)` 会替换整列。[三种数据库的读写用例](./integration/json_test.go)
+
+示例中的 `Extra` 使用 `encoding/json/jsontext.Value` 接住未知字段，读出并修改 `Theme` 后写回时会保留这些字段。不同版本的服务共同读写订单快照时，可以用这个方式保留新字段。
+
+### JSON 列的存储约定
+
+`Value()` 和 `Scan()` 共享固定的存储选项。以下约定描述应用交给驱动的 JSON 文本。原生 JSON 列可以重新排版、重排键或转换数字。[固定字节测试](../../pkg/sqljson/value_test.go)
+
+| 数据 | 存储约定 |
+| --- | --- |
+| 普通切片和 map | nil 写入 JSON `null`，已初始化的空集合写入 `[]` 或 `{}`。普通 `[]byte` 遵循 v2 的二进制编码规则。 |
+| `sqljson.Array`、`sqljson.Map` | 零值写入 `[]`、`{}`，包括嵌套在结构体中的字段。 |
+| map 键 | 使用 `json.Deterministic(true)` 排序。自定义编码方法负责自身的输出顺序。 |
+| 结构体字段 | 读取时优先匹配精确名称，兼容大小写差异。未知字段默认忽略，可用 `json:",embed"` 保留。 |
+| `time.Duration` | 以有符号整数纳秒读写。例如 1.5 秒存为 `1500000000`。 |
+| `sqljson.Raw` | 校验完整 JSON，保留传入文本中的空白与键顺序。 |
+
+接口层的 `json.Marshal` 和 `json.Unmarshal` 沿用 v2 调用选项。例如普通 nil 切片默认输出 `[]`，需要输出 `null` 时传入 `json.FormatNilSliceAsNull(true)`。接口中的 `time.Duration` 也需要明确约定格式。
+
+使用 `errors.As(err, &failure)` 提取 `var failure *sqljson.Error`。日志中可记录 `failure.Type` 和 `failure.Op`。底层 `failure.Err` 可能包含原始数据。四种列类型用 `%v`、`%+v`、`%#v` 打印时只显示摘要，显式调用 `sqljson.Raw.String()` 可读取原文。
+
+| 场景 | 存储方式 |
+| --- | --- |
+| 大整数 ID | 选用 `int64` 或 `uint64`。解码到 `any` 的数字默认为 `float64`，可能丢失精度。 |
+| 状态码数组 | `sqljson.Array[State]` 支持以 `uint8` 为底层类型的枚举，数据库和 JSON 接口默认使用数字数组。 |
+| 可空标量 | 需要区分 JSON `null` 和数字 `0` 时用 `sqljson.Value[*int]`。`sqljson.Value[int]` 扫描 JSON `null` 后得到有效的 `0`，写回时会存成数字 `0`。 |
+| 精确金额 | 用 `pkg/numeric.Decimal` 编码为 JSON 字符串，或用整数存储最小货币单位。MySQL 原生 JSON 和 SQLite 顶层数值都可能对高精度小数取近似值。 |
+| Webhook 验签原文 | 需要保留合法 JSON 的空格、换行和键顺序时，使用 `sqljson.Raw` 搭配容量足够的文本列。原生 JSON 列可能重新格式化内容。任意二进制原文可用字节列保存。 |
+
+支付回调可在同一事务中按订单 ID 和旧状态更新，仅当 `RowsAffected == 1` 时写入回执。回执表以订单 ID 为主键，写入失败时回滚状态变更。这里假设每笔订单只允许成功支付一次。[订单快照、租户隔离和并发回调用例](./integration/json_order_test.go)
+
+`db.NewDB` 在默认日志、自定义 Logger 和 `Debug()` 的 SQL 追踪中保留参数占位符。敏感值应作为参数传入。直接写入 SQL 字符串的文本、驱动错误信息和后续手工替换的会话 Logger 由调用方管理。
+
+### 查询和原子更新 JSON 路径
+
+导入 `github.com/apus-run/gala/components/db/jsonexpr`。下面的语句在数据库中检查旧主题并更新同一个键。两个请求同时修改不同键时，各自从数据库当前行计算新值。
+
+```go
+func changeTheme(ctx context.Context, tickets *store.Store[Ticket], id uint, old, next string) error {
+	theme := jsonexpr.At("settings", "theme")
+	filter := where.F("id", id).C(theme.Equal(old))
+	return tickets.UpdateFields(ctx, filter, map[string]any{"settings": theme.Set(next)})
+}
+```
+
+旧值不匹配时，`UpdateFields` 返回成功且没有匹配行。需要判断是否命中时可用 GORM 的 `RowsAffected`。同一条件可传给 `repository.WhereExpr(theme.Equal(old))` 或 `g.Where(theme.Equal(old))`。
+
+`Set`、`Equal`、`Contains` 共用 `sqljson.Value` 的存储编码。SQLite 比较绝对值达到 2⁵³ 的整数时，使用 JSON 原始数字文本精确匹配，避免相邻 ID 转为浮点数后误命中。请将此类 ID 存为十进制整数，带小数点或指数的写法视为不同值。需要保留顶层大整数的原文时使用 TEXT 列。
+
+| 业务操作 | 表达式 |
+| --- | --- |
+| 检查键是否存在，包含 JSON null | `theme.Exists()` |
+| 只匹配 JSON null | `theme.Equal(nil)` |
+| 判断步骤数组是否直接包含某个标量 | `jsonexpr.At("steps").Contains("review")` |
+| 至少有两个步骤 | `gorm.Expr("? >= ?", jsonexpr.At("steps").Length(), 2)` |
+| 替换第一个数组元素 | `jsonexpr.At("steps", 0).Set("review")` |
+| 将主题设为 JSON null 或删除该键 | `theme.Set(nil)` 或 `theme.Remove()` |
+
+路径中的字符串表示对象键，点是键名的一部分，非负整数表示从零开始的数组下标。列名使用表结构中的标识符。路径和值通过参数绑定。对象可以新增键，父路径缺失、列为 SQL `NULL` 或数组下标越界时保留原值。每个更新表达式修改一列中的一个路径。已在 SQLite、MySQL 8.4 和 PostgreSQL 18 上验证，PostgreSQL 覆盖 JSON 和 JSONB 列。[查询与并发更新用例](./integration/jsonexpr_test.go)
+
 ## 注册用户并写入事件
 
 注册成功时，用户表和注册事件表各写一条记录。启动时把 `User` 和 `SignupEvent` 都注册到同一个 Registry，再调用 `Migrate`。两次写入使用同一个 Provider，并传入回调的 `txCtx`。事件创建失败时，返回的错误也会撤销刚插入的用户。
@@ -298,10 +405,10 @@ go get github.com/apus-run/gala/components/db@v0.18.2 gorm.io/driver/sqlite@v1.6
 go get github.com/apus-run/gala/components/db@v0.18.2 github.com/apus-run/gala/components/db/repo@v0.18.2
 ```
 
-例如，已有的列表服务可以继续按租户筛选，按主键倒序返回第一页。启动时用 `repo.NewGormRepository[User](p)` 构造仓储，处理构造错误后把它传给列表服务。查询在 `Execute(ctx)` 时取得当前请求的会话。
+例如，已有的列表服务可以继续按租户筛选，按主键倒序返回第一页。启动时用 `repo.New[User](p)` 构造仓储，处理构造错误后把它传给列表服务。查询在 `Execute(ctx)` 时取得当前请求的会话。
 
 ```go
-func firstPage(ctx context.Context, users repo.Repository[User], tenantID string) (*page.Meta, []User, error) {
+func firstPage(ctx context.Context, users *repo.Repository[User], tenantID string) (*page.Meta, []User, error) {
 	return users.Where("tenant_id", tenantID).
 		OrderBy("id", "desc").
 		Paginate(1, 20).
@@ -312,9 +419,11 @@ func firstPage(ctx context.Context, users repo.Repository[User], tenantID string
 <details>
 <summary>链式查询、计数和受限写入的规则</summary>
 
-用 `orders, err := repo.NewGormRepository[Order](ordersDB)` 构造仓储，在初始化时处理错误。模型由泛型 `T` 指定，可以是结构体或指向结构体的一层指针。通常使用 `Order`，这样单条查询返回 `*Order`。记录条件用主键参数或 `Where` 表达。
+用 `orders, err := repo.New[Order](ordersDB)` 构造仓储，在初始化时处理错误。模型由泛型 `T` 指定，可以是结构体或指向结构体的一层指针。通常使用 `Order`，这样单条查询返回 `*Order`。记录条件用主键参数或 `Where` 表达。
 
 普通方法、链式查询的终结方法和分页的 `Execute(ctx)` 都按传入的 ctx 获取句柄。在 `ordersDB.TX` 回调中，把 `txCtx` 传给同一个仓储，单条和批量操作都会加入该事务。`DeleteBatch` 收到空 ID 列表时直接成功返回。
+
+多租户动态筛选可用 `r.Where("tenant_id", tenant).WhereExpr(clause.Or(filters...))`。条件组与租户条件通过 AND 连接，单项 OR 仍受租户条件限制。没有候选条件时，空 `clause.Or()` 会返回 nil，执行时会报错。若希望查询租户下的全部记录，应明确跳过该组。
 
 仓储的按 ID 方法要求模型恰有一个主键列，其他模型调用时返回 `repo.ErrInvalidID`。复合主键可通过完整条件定位，例如 `r.Where("tenant_id", tenant).Where("number", number)`。
 
@@ -430,3 +539,15 @@ MySQL 和 PostgreSQL 用例会重建测试表。用仓库提供的 Compose 配�
 ```sh
 (cd components/db/integration && GOWORK=off go test -race -count=1 -v -run '^TestStoreWriteRegressions$' .)
 ```
+
+### 复现 JSON 列的边界问题
+
+配置好专用测试库后，在仓库根目录重复运行订单、批量导入、连接复用和原子更新场景。保留失败输出中的 `-test.shuffle` 种子，复跑时用 `-shuffle=<种子>` 还原用例顺序。
+
+```sh
+go test -race -shuffle=on -count=30 -run '^Test(JSON|StoreJSON)' ./components/db/integration
+go test -run '^$' -fuzz '^FuzzValueReuse$' -fuzztime=1m ./pkg/sqljson
+go test -run '^$' -fuzz '^FuzzRawScan$' -fuzztime=1m ./pkg/sqljson
+```
+
+反馈业务问题时，请提供 Go 和数据库版本、列类型、字段声明、调用入口及脱敏后的最小输入。若只在复用对象时出错，请同时附上前一次输入和两次读回的 `Valid`、`V` 预期值与实际值。

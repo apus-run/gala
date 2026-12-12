@@ -29,6 +29,13 @@ check:
 test-ginx:
 	@bash ./scripts/test-modules.sh components/ginx
 
+# 关闭工作区，逐个验证 lang 和拆出的基础模块
+.PHONY: test-lang
+test-lang:
+	@for module in sqljson numeric safego date number optional result lang; do \
+		GOWORK=off bash ./scripts/test-modules.sh "pkg/$$module" -count=1 -cover || exit 1; \
+	done
+
 # 测试 authz 的全部 go 模块
 .PHONY: test-authz
 test-authz:

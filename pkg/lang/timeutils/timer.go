@@ -42,15 +42,11 @@ func TimerC(t *time.Timer) <-chan time.Time {
 	return t.C
 }
 
-// StopTimer stops the given timer, taking care of any events that are still emitted due to a race condition.
-// Note: This function must not be used if another active goroutine could read from the timer channel; otherwise,
-// this function might deadlock.
-// StopTimer 停止给定 timer，并处理竞态条件下仍会发出的事件。
-// 注意：若可能有其他活跃 goroutine 从该 timer channel 读取，禁止使用本函数，否则可能死锁。
+// StopTimer stops a timer if present. Stopping an expired or stopped timer
+// is safe. Go 1.23 and later do not require draining the timer channel.
+// StopTimer 允许传入 nil，也允许重复停止已到期或已停止的计时器。
 func StopTimer(t *time.Timer) {
 	if t != nil {
-		if !t.Stop() {
-			<-t.C
-		}
+		t.Stop()
 	}
 }

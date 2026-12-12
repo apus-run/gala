@@ -7,6 +7,7 @@ import (
 
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
+	"gorm.io/gorm/logger"
 	"gorm.io/plugin/dbresolver"
 )
 
@@ -37,12 +38,28 @@ func NewDB(dialer gorm.Dialector, opts ...gorm.Option) (Provider, error) {
 		return nil, err
 	}
 	db.TranslateError = true
+	db.Logger = parameterizedLogger{db.Logger}
 	p := &provider{db: db, ownsPool: true}
 	if err := p.registerWriteCallbacks(); err != nil {
 		_ = p.Close()
 		return nil, err
 	}
 	return p, nil
+}
+
+// Filter before Dialector.Explain calls driver.Valuer.Value, including when
+// Debug changes the log level. Keep custom loggers and their SQL filtering.
+type parameterizedLogger struct{ logger.Interface }
+
+func (l parameterizedLogger) LogMode(level logger.LogLevel) logger.Interface {
+	return parameterizedLogger{l.Interface.LogMode(level)}
+}
+
+func (l parameterizedLogger) ParamsFilter(ctx context.Context, query string, _ ...any) (string, []any) {
+	if filter, ok := l.Interface.(gorm.ParamsFilter); ok {
+		query, _ = filter.ParamsFilter(ctx, query)
+	}
+	return query, nil
 }
 
 // Unwrap recovers the underlying *gorm.DB | Unwrap 取回底层 *gorm.DB。

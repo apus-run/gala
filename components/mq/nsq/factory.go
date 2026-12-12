@@ -71,9 +71,7 @@ func (f *Factory) NewProducer(cfg mq.ProducerConfig) (mq.Producer, error) {
 	if cfg.ProducerGroup != nil {
 		config.ClientID = *cfg.ProducerGroup
 	}
-	if err := config.Validate(); err != nil {
-		return nil, err
-	}
+	// NewProducer validates the SDK config before allocating a client.
 	p := &Producer{slots: make(chan struct{}, maxPendingSends), stop: make(chan struct{})}
 	for _, addr := range cfg.Addr {
 		client, err := nsqclient.NewProducer(addr, config)
@@ -90,9 +88,6 @@ func consumerConfig(cfg mq.ConsumerConfig) (*nsqclient.Config, error) {
 	if err := validateAddresses(cfg.Addr); err != nil {
 		return nil, err
 	}
-	if !nsqclient.IsValidTopicName(cfg.Topic) || !nsqclient.IsValidChannelName(cfg.ConsumerGroup) {
-		return nil, errors.New("mq/nsq: invalid topic or consumer group (channel)")
-	}
 	if cfg.Orderly || cfg.TagExpression != "" {
 		return nil, fmt.Errorf("mq/nsq: orderly consumption or tag filtering: %w", mq.ErrUnsupported)
 	}
@@ -105,9 +100,6 @@ func consumerConfig(cfg mq.ConsumerConfig) (*nsqclient.Config, error) {
 	config.MaxAttempts = 0
 	config.MaxInFlight = max(1, cfg.ConsumeGoroutineNums)
 	config.MsgTimeout = cfg.ConsumeTimeout
-	if err := config.Validate(); err != nil {
-		return nil, err
-	}
 	return config, nil
 }
 
@@ -119,6 +111,7 @@ func (f *Factory) NewConsumer(cfg mq.ConsumerConfig) (mq.Consumer, error) {
 	if err != nil {
 		return nil, err
 	}
+	// The SDK validates both names and the config before creating handlers.
 	client, err := nsqclient.NewConsumer(cfg.Topic, cfg.ConsumerGroup, config)
 	if err != nil {
 		return nil, err

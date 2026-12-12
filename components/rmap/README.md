@@ -29,9 +29,18 @@ in-memory copies of a map across multiple nodes. Any change to the map is
 automatically replicated to all nodes and results in a notification that can be
 used to trigger actions.
 
-Upon joining a replicated map the node receives an up-to-date snapshot of its
-content. The replicated map then guarantees that any change to the map results
-in a notification.
+A node subscribes before reading its initial snapshot. On resubscription it
+reloads the hash and emits a coalesced change event if the snapshot changed.
+Subscribers should read the current map after each notification. Intermediate
+updates during a disconnect may be lost.
+
+A refreshed snapshot also wakes pending `SetAndWait` calls whose key and value
+match. Use a context deadline when other writers might overwrite the value
+before reconnection.
+
+`TestAndReset` requires one expected value per key. Two empty lists still reset
+the entire map. `AppendUniqueValues` ignores duplicates within a single append
+as well as values already stored.
 
 ## Usage
 

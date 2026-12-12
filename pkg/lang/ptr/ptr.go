@@ -130,7 +130,8 @@ func IndirectOr[T any](p *T, fallback T) T {
 // IsNull returns whether the given value v is zero value.
 // IsNull 判断给定值是否为零值。
 func IsNull[T any](p T) bool {
-	return reflect.ValueOf(p).IsZero()
+	v := reflect.ValueOf(p)
+	return !v.IsValid() || v.IsZero()
 }
 
 // IsNil returns whether the given pointer v is nil.

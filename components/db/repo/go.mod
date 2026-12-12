@@ -3,7 +3,7 @@ module github.com/apus-run/gala/components/db/repo
 go 1.27
 
 require (
-	github.com/apus-run/gala/components/db v0.18.1
+	github.com/apus-run/gala/components/db v0.20.0
 	github.com/apus-run/gala/components/db/page v0.18.1
 	github.com/stretchr/testify v1.12.1
 	gorm.io/driver/sqlite v1.6.0
@@ -18,3 +18,7 @@ require (
 	golang.org/x/text v0.42.0 // indirect
 	gorm.io/plugin/dbresolver v1.6.2 // indirect
 )
+
+replace github.com/apus-run/gala/components/db => ..
+
+replace github.com/apus-run/gala/pkg/sqljson => ../../../pkg/sqljson

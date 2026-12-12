@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	"github.com/apus-run/gala/components/db"
 	"github.com/apus-run/gala/components/db/internal/query"
@@ -33,6 +34,34 @@ func setupTestDB(t *testing.T, opts ...gorm.Option) db.Provider {
 		t.Fatalf("Failed to migrate test database: %v", err)
 	}
 	return p
+}
+
+func TestWhereExprPreservesBaseQuery(t *testing.T) {
+	r, g := newItemRepo(t)
+	seedItems(t, g)
+	base := r.WhereExpr(gorm.Expr("score >= ?", 20)).OrderByAsc("id")
+	rows, err := base.WhereExpr(gorm.Expr("grp = ?", "x")).Find(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, "b", names(rows))
+	rows, err = base.Find(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, "bcd", names(rows))
+}
+
+func TestWhereExprRejectsMissingPredicate(t *testing.T) {
+	r, g := newItemRepo(t)
+	seedItems(t, g)
+	base := r.Where("grp", "x")
+	for _, expr := range []clause.Expression{nil, (*clause.Eq)(nil)} {
+		q := base.WhereExpr(expr)
+		_, err := q.Find(t.Context())
+		require.ErrorIs(t, err, gorm.ErrInvalidData)
+		require.ErrorIs(t, q.Update(t.Context(), map[string]any{"grp": "changed"}), gorm.ErrInvalidData)
+		require.ErrorIs(t, q.Delete(t.Context()), gorm.ErrInvalidData)
+	}
+	rows, err := base.OrderByAsc("id").Find(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, "ab", names(rows))
 }
 
 func TestScalarQueriesMatchFind(t *testing.T) {
@@ -202,21 +231,12 @@ func TestConnectDB(t *testing.T) {
 	}
 }
 
-// UserRepository defines user-specific repository methods
-type UserRepository interface {
-	Repository[UserModel]
-
-	// User-specific methods
-	FindByEmail(ctx context.Context, email string) (*UserModel, error)
-}
-
-// userRepository implements UserRepository
 type userRepository struct {
-	Repository[UserModel]
+	*Repository[UserModel]
 }
 
-func NewUserRepository(p db.Provider) (UserRepository, error) {
-	r, err := NewGormRepository[UserModel](p)
+func NewUserRepository(p db.Provider) (*userRepository, error) {
+	r, err := New[UserModel](p)
 	if err != nil {
 		return nil, err
 	}
@@ -314,7 +334,7 @@ func TestFirstPageOverridesExistingWindow(t *testing.T) {
 	seedItems(t, g)
 	ctx := t.Context()
 	q := r.OrderBy("id", "asc").Limit(1).Offset(2)
-	check := func(q Query[Item]) {
+	check := func(q *Query[Item]) {
 		t.Helper()
 		meta, rows, err := q.Paginate(1, 2).Execute(ctx)
 		require.NoError(t, err)
@@ -371,4 +391,66 @@ func TestGormPaginateBeyondEnd(t *testing.T) {
 	if rows == nil || len(rows) != 0 {
 		t.Fatalf("rows = %#v, want an empty non-nil slice", rows)
 	}
+}
+
+func TestWhereExprKeepsTenantScope(t *testing.T) {
+	ctx := t.Context()
+	match := clause.Gte{Column: "score", Value: 20}
+	for _, tc := range []struct {
+		name string
+		expr clause.Expression
+	}{
+		{"single", clause.Or(match)},
+		{"multiple", clause.Or(match, clause.Eq{Column: "name", Value: "none"})},
+		{"raw", gorm.Expr("score = ?\nOR score > ?", 20, 20)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, g := newItemRepo(t)
+			seedItems(t, g)
+			q := r.Where("grp", "x").WhereExpr(tc.expr)
+			rows, err := q.Find(ctx)
+			require.NoError(t, err)
+			require.Equal(t, "b", names(rows))
+			require.NoError(t, q.Update(ctx, map[string]any{"note": "updated"}))
+			rows, err = r.Where("note", "updated").Find(ctx)
+			require.NoError(t, err)
+			require.Equal(t, "b", names(rows))
+			require.NoError(t, q.Delete(ctx))
+			rows, err = r.OrderBy("id", "asc").Find(ctx)
+			require.NoError(t, err)
+			require.Equal(t, "acd", names(rows))
+		})
+	}
+}
+
+type scoreFilter []int
+
+func (s scoreFilter) Build(b clause.Builder) {
+	clause.Eq{Column: "score", Value: s[0]}.Build(b)
+}
+
+func TestWhereExprBuildsSlicePredicate(t *testing.T) {
+	r, g := newItemRepo(t)
+	seedItems(t, g)
+	rows, err := r.Where("grp", "x").WhereExpr(scoreFilter{20}).Find(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, "b", names(rows))
+}
+
+func TestWhereExprNestedEmptyPredicates(t *testing.T) {
+	r, g := newItemRepo(t)
+	seedItems(t, g)
+	for _, expr := range []clause.Expression{
+		clause.Or(clause.Or()),
+		clause.And(clause.Eq{Column: "score", Value: 20}, (*clause.Eq)(nil)),
+		clause.Not((*clause.OrConditions)(nil)),
+		&clause.Where{Exprs: []clause.Expression{nil}},
+		clause.OrConditions{},
+	} {
+		q := r.Where("grp", "x").WhereExpr(expr)
+		require.ErrorIs(t, q.Delete(t.Context()), gorm.ErrInvalidData)
+	}
+	rows, err := r.OrderBy("id", "asc").Find(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, "abcd", names(rows))
 }

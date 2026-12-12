@@ -1,7 +1,7 @@
 package conv
 
 import (
-	"encoding/json"
+	"encoding/json/v2"
 	"strconv"
 )
 
@@ -30,7 +30,7 @@ func StrToInt64D(v string, defaultValue int64) int64 {
 // marshal error.
 // DebugJsonToStr 将 v 序列化为 JSON 字符串用于调试，序列化失败时返回 ""。
 func DebugJsonToStr(v any) string {
-	b, err := json.Marshal(v)
+	b, err := json.Marshal(v, json.Deterministic(true))
 	if err != nil {
 		return ""
 	}

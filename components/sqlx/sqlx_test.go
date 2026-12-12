@@ -570,6 +570,16 @@ func TestDB_Beginx(t *testing.T) {
 	_ = tx.Rollback()
 }
 
+func TestDB_BeginxAfterClose(t *testing.T) {
+	db := newTestDB(t)
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if tx, err := db.Beginx(); tx != nil || err == nil {
+		t.Fatalf("Beginx on closed database returned (%v, %v), want nil transaction and an error", tx, err)
+	}
+}
+
 func TestDB_MustBegin(t *testing.T) {
 	db := newTestDB(t)
 	tx := db.MustBegin()
@@ -655,6 +665,21 @@ func TestTransaction_RollbackOnError(t *testing.T) {
 	}
 	if n := countRows(t, db, "users"); n != 0 {
 		t.Fatalf("rows after rollback want 0, got %d", n)
+	}
+}
+
+func TestTransaction_RollbackFailurePreservesCallbackError(t *testing.T) {
+	db := newTestDB(t)
+	rejected := errors.New("order rejected")
+	err := db.Transaction(t.Context(), func(_ context.Context, tx *Tx) error {
+		// Rolling back here makes the outer rollback return sql.ErrTxDone.
+		if err := tx.Rollback(); err != nil {
+			t.Fatal(err)
+		}
+		return rejected
+	})
+	if !errors.Is(err, rejected) || !strings.Contains(err.Error(), sql.ErrTxDone.Error()) {
+		t.Fatalf("expected callback error and rollback failure, got %v", err)
 	}
 }
 

@@ -1986,3 +1986,15 @@ func TestStore_InvalidFilterReturnsError(t *testing.T) {
 	assert.NoError(t, err)
 	assert.Equal(t, "a", got.Name)
 }
+
+func TestSoleRejectsSkippedQuery(t *testing.T) {
+	g, provider := setupTestDB(t)
+	require.NoError(t, g.Use(genericStore.ListSimplePlugin{}))
+	require.NoError(t, g.Create(&UserModel{Name: "exists"}).Error)
+	// A replacement may skip the model query without returning an error.
+	// Sole must not report that a matching record was absent.
+	require.NoError(t, g.Callback().Query().Replace("gorm:query", func(*gorm.DB) {}))
+	got, err := genericStore.NewStore[UserModel](provider).Sole(t.Context(), where.F("name", "exists"))
+	require.ErrorIs(t, err, errors.ErrUnsupported)
+	require.Nil(t, got)
+}

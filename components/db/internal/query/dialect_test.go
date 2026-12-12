@@ -181,3 +181,20 @@ func TestFirstOrderByPrimaryKeyForProjection(t *testing.T) {
 	require.Len(t, pool.queries, 1)
 	require.NotRegexp(t, orderBy, pool.queries[0])
 }
+
+func TestFirstPrimaryKeyWithImplicitProjection(t *testing.T) {
+	g, pool := openMySQLQueryDB(t)
+	seedDialectRows(t, pool)
+	var row dialectRow
+	require.NoError(t, query.First(g.Model(&dialectRow{}), &row))
+	require.Equal(t, dialectRow{ID: 1, Name: "middle"}, row)
+	require.Len(t, pool.queries, 1)
+	require.Contains(t, pool.queries[0], "ORDER BY")
+	// DISTINCT must not order by an omitted primary key.
+	var projected dialectRow
+	require.NoError(t, query.First(g.Model(&dialectRow{}).Distinct().Omit("id"), &projected))
+	require.NotEmpty(t, projected.Name)
+	require.Zero(t, projected.ID)
+	require.Len(t, pool.queries, 2)
+	require.NotContains(t, pool.queries[1], "ORDER BY")
+}

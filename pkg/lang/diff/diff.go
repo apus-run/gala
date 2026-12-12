@@ -5,7 +5,7 @@ package diff
 
 import (
 	"bytes"
-	"encoding/json"
+	"encoding/json/v2"
 	"fmt"
 	"reflect"
 	"sort"
@@ -44,11 +44,11 @@ func StringDiff(a, b string) string {
 // ObjectDiff 将两个对象序列化为 JSON，先输出相同的部分，再依次输出 a 与 b
 // 剩余的部分。用于调试测试。
 func ObjectDiff(a, b any) string {
-	ab, err := json.Marshal(a)
+	ab, err := json.Marshal(a, json.Deterministic(true))
 	if err != nil {
 		panic(fmt.Sprintf("a: %v", err))
 	}
-	bb, err := json.Marshal(b)
+	bb, err := json.Marshal(b, json.Deterministic(true))
 	if err != nil {
 		panic(fmt.Sprintf("b: %v", err))
 	}
@@ -64,6 +64,9 @@ func ObjectDiff(a, b any) string {
 // 展示全部内容（Go 的 %#v 格式化会中途截断）。当你不明白 reflect.DeepEqual
 // 为什么返回 false、又看不到差异时，用它。
 func ObjectGoPrintDiff(a, b any) string {
+	if summary := cycleSummary(a, b); summary != "" {
+		return summary
+	}
 	s := spew.ConfigState{DisableMethods: true}
 	return StringDiff(
 		s.Sprintf("%#v", a),
@@ -72,12 +75,18 @@ func ObjectGoPrintDiff(a, b any) string {
 }
 
 // ObjectReflectDiff returns a diff computed through reflection, without
-// serializing to JSON.
+// serializing to JSON. Cyclic inputs are compared without expanding their paths.
 // ObjectReflectDiff 通过反射计算差异，不序列化为 JSON。
 func ObjectReflectDiff(a, b any) string {
+	if summary := cycleSummary(a, b); summary != "" {
+		return summary
+	}
 	vA, vB := reflect.ValueOf(a), reflect.ValueOf(b)
-	if vA.Type() != vB.Type() {
+	if reflect.TypeOf(a) != reflect.TypeOf(b) {
 		return fmt.Sprintf("type A %T and type B %T do not match", a, b)
+	}
+	if a == nil {
+		return "<no diffs>"
 	}
 	diffs := objectReflectDiff(field.NewPath("object"), vA, vB)
 	if len(diffs) == 0 {
@@ -148,11 +157,65 @@ func limit(aObj, bObj any, max int) (string, string) {
 	}
 }
 
-func public(s string) bool {
-	if len(s) == 0 {
-		return false
+// A recursive formatter can overflow its stack on a cyclic map or slice.
+func cycleSummary(a, b any) string {
+	path := make(map[reference]bool)
+	if !hasCycle(reflect.ValueOf(a), path) && !hasCycle(reflect.ValueOf(b), path) {
+		return ""
 	}
-	return s[:1] == strings.ToUpper(s[:1])
+	if reflect.DeepEqual(a, b) {
+		return "<no diffs>"
+	}
+	return "<cyclic values differ>"
+}
+
+// Track only the active path. Shared, acyclic children are ordinary values.
+type reference struct {
+	typ    reflect.Type
+	ptr    uintptr
+	length int
+}
+
+func hasCycle(v reflect.Value, path map[reference]bool) bool {
+	switch v.Kind() {
+	case reflect.Pointer, reflect.Map, reflect.Slice:
+		if v.IsNil() {
+			return false
+		}
+		ref := reference{typ: v.Type(), ptr: v.Pointer()}
+		if v.Kind() == reflect.Slice {
+			ref.length = v.Len()
+		}
+		if path[ref] {
+			return true
+		}
+		path[ref] = true
+		defer delete(path, ref)
+	}
+	switch v.Kind() {
+	case reflect.Interface, reflect.Pointer:
+		return hasCycle(v.Elem(), path)
+	case reflect.Struct:
+		for _, field := range v.Fields() {
+			if hasCycle(field, path) {
+				return true
+			}
+		}
+	case reflect.Map:
+		it := v.MapRange()
+		for it.Next() {
+			if hasCycle(it.Key(), path) || hasCycle(it.Value(), path) {
+				return true
+			}
+		}
+	case reflect.Array, reflect.Slice:
+		for i := range v.Len() {
+			if hasCycle(v.Index(i), path) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 type diff struct {
@@ -171,18 +234,19 @@ func (d orderedDiffs) Swap(i, j int) { d[i], d[j] = d[j], d[i] }
 // Less implements sort.Interface, ordering diffs by field path | 实现 sort.Interface，按字段路径排序.
 func (d orderedDiffs) Less(i, j int) bool {
 	a, b := d[i].path.String(), d[j].path.String()
-	if a < b {
-		return true
-	}
-	return false
+	return a < b
 }
 
 func objectReflectDiff(path *field.Path, a, b reflect.Value) []diff {
-	switch a.Type().Kind() {
+	// Interface fields may hold entirely different concrete types.
+	if a.Type() != b.Type() {
+		return []diff{{path: path, a: a.Interface(), b: b.Interface()}}
+	}
+	switch a.Kind() {
 	case reflect.Struct:
 		var changes []diff
 		for i := range a.Type().NumField() {
-			if !public(a.Type().Field(i).Name) {
+			if !a.Type().Field(i).IsExported() {
 				if reflect.DeepEqual(a.Interface(), b.Interface()) {
 					continue
 				}
@@ -236,24 +300,25 @@ func objectReflectDiff(path *field.Path, a, b reflect.Value) []diff {
 		if reflect.DeepEqual(a.Interface(), b.Interface()) {
 			return nil
 		}
-		aKeys := make(map[any]any)
-		for _, key := range a.MapKeys() {
-			aKeys[key.Interface()] = a.MapIndex(key).Interface()
-		}
+		// A non-reflexive key (e.g. NaN) cannot be looked up again.
+		// Use the iterator's value and compare only matching keys.
 		var missing []diff
-		for _, key := range b.MapKeys() {
-			if _, ok := aKeys[key.Interface()]; ok {
-				delete(aKeys, key.Interface())
-				if reflect.DeepEqual(a.MapIndex(key).Interface(), b.MapIndex(key).Interface()) {
-					continue
-				}
-				missing = append(missing, objectReflectDiff(path.Key(fmt.Sprintf("%s", key.Interface())), a.MapIndex(key), b.MapIndex(key))...)
-				continue
+		left := a.MapRange()
+		for left.Next() {
+			k, v := left.Key(), left.Value()
+			other := b.MapIndex(k)
+			if !other.IsValid() {
+				missing = append(missing, diff{path: path.Key(fmt.Sprint(k.Interface())), a: v.Interface()})
+			} else if !reflect.DeepEqual(v.Interface(), other.Interface()) {
+				missing = append(missing, objectReflectDiff(path.Key(fmt.Sprint(k.Interface())), v, other)...)
 			}
-			missing = append(missing, diff{path: path.Key(fmt.Sprintf("%s", key.Interface())), a: nil, b: b.MapIndex(key).Interface()})
 		}
-		for key, value := range aKeys {
-			missing = append(missing, diff{path: path.Key(fmt.Sprintf("%s", key)), a: value, b: nil})
+		right := b.MapRange()
+		for right.Next() {
+			k := right.Key()
+			if !a.MapIndex(k).IsValid() {
+				missing = append(missing, diff{path: path.Key(fmt.Sprint(k.Interface())), b: right.Value().Interface()})
+			}
 		}
 		if len(missing) == 0 {
 			missing = append(missing, diff{path: path, a: a.Interface(), b: b.Interface()})
@@ -264,9 +329,6 @@ func objectReflectDiff(path *field.Path, a, b reflect.Value) []diff {
 		if reflect.DeepEqual(a.Interface(), b.Interface()) {
 			return nil
 		}
-		if !a.CanInterface() {
-			return []diff{{path: path, a: fmt.Sprintf("%#v", a), b: fmt.Sprintf("%#v", b)}}
-		}
 		return []diff{{path: path, a: a.Interface(), b: b.Interface()}}
 	}
 }
@@ -275,6 +337,9 @@ func objectReflectDiff(path *field.Path, a, b reflect.Value) []diff {
 // enabling easy visual scanning for mismatches.
 // ObjectGoPrintSideBySide 将 a 与 b 的文本转储并排输出，便于目视扫描不匹配处。
 func ObjectGoPrintSideBySide(a, b any) string {
+	if summary := cycleSummary(a, b); summary != "" {
+		return summary
+	}
 	s := spew.ConfigState{
 		Indent: " ",
 		// Extra deep spew.

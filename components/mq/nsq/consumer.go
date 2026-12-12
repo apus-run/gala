@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/apus-run/gala/components/mq"
-	"github.com/apus-run/gala/pkg/lang/safego"
+	"github.com/apus-run/gala/pkg/safego"
 	nsqclient "github.com/nsqio/go-nsq"
 )
 

@@ -173,6 +173,13 @@ Tag 表达式过滤、延迟投递、单实例多个处理协程均明确返回 
 
 ## RocketMQ
 
+生产者和 Push 消费者直接依赖 Apache 官方模块 `github.com/apache/rocketmq-client-go/v2` 的正式版 `v2.1.2`。
+Gala 不内置 SDK 源码，不使用 Fork 或 SDK 的 `replace`，保留 NameServer 接入方式。
+
+**已知发布风险**　官方 v2.1.2 的 `processQueue.cleanExpiredMsg` 读取队列长度时没有持有队列锁，
+与 `putMessage` 或 `removeMessage` 并发执行时会发生数据竞争。真实 broker 已复现，普通投递测试通过也不能排除该问题。
+待[官方 v2 正式版本](https://github.com/apache/rocketmq-client-go/releases)修复后，升级依赖并重跑下方的[真实 broker 集成测试](#真实-broker-集成测试)。
+
 消息转换先复制 Body/Properties，再应用非空 Tag、PartitionKey 和正延迟，显式字段优先。
 工厂启用 SDK 哈希队列选择器；普通消息仍由 SDK 选择队列。
 延迟按 SDK 默认 18 档向上取整，保留超过 2 小时时截断为最大档的既有行为；不是精确定时调度，
@@ -276,18 +283,17 @@ docker run --rm --network gala-mq-real -v "$PWD:/workspace" \
   -e ROCKETMQ_BROKER_ADDR=172.31.240.11:10911 \
   golang:1.27.2 sh -c \
   'go test -tags=integration,realbroker ./... -count=1 -timeout=120s && \
-   go test -race -tags=integration ./... -count=1 -timeout=90s'
+   go test -race -tags=integration ./... -count=1 -timeout=90s && \
+   go test -race -tags=integration,realbroker ./rmq/... -count=3 -timeout=240s'
 
 docker rm -f gala-mq-broker gala-mq-namesrv gala-mq-kafka gala-mq-nsq
 docker network rm gala-mq-real
 rm -f /tmp/gala-mq-broker.conf
 ```
 
-race 测试仍连接真实 Kafka 和 NSQ，也会运行 Kafka 的 `kfake` 测试。RocketMQ 真实 broker 用例由
-`realbroker` tag 单独启用，并在不带 `-race` 的第一条命令中执行。锁定的
-`rocketmq-client-go/v2 v2.1.2` 在 broker 心跳清理与消费拉取间对 SDK 内部 `processQueue` treemap 有数据竞争，
-race detector 栈位于 `cleanExpiredMsg` / `putMessage`，因此该版本不能视为 race-clean。上述测试是单节点投递验证，
-不覆盖生产集群的高可用、磁盘故障或网络分区。
+RocketMQ 真实 broker 验收需要 `integration,realbroker` 两个标签和上面的临时服务地址。
+未配置地址时会跳过，发版前应检查 `TestRocketMQRealBrokerEndToEnd` 明确通过。
+测试检查消息属性、批内并发、异步发送、延迟和失败重投。单节点验证不覆盖集群故障转移、磁盘故障或网络分区。
 
 消融入口为 [ablation.py](ablation.py)，使用临时 Go overlay，不改动工作区。每个后端先运行完整基线，
 再逐项退化机制；指定测试失败且出现预期断言才算检出。编译失败、跳过、超时和死锁不算有效结果。

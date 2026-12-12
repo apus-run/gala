@@ -1,5 +1,5 @@
 // 测试日期边界时，用 WithClock 将时间源放入 ctx，再传给读取 scope.Now 的组件，
-// 例如 pkg/lang/date。子 ctx 和嵌套的工作单元都会继承这个设置。
+// 例如 pkg/date。子 ctx 和嵌套的工作单元都会继承这个设置。
 //
 // 需要先冻结再恢复时间时，每个独立测试创建自己的 Clock，将 clock.Now 传给 WithClock。
 // StopAt 以 time.Local 表示传入的时刻。测试特定业务时区时，可传入返回该时区时间的函数。

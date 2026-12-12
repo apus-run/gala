@@ -100,6 +100,7 @@ use (
 	./pkg/chain
 	./pkg/crypt
 	./pkg/ctxkey
+	./pkg/date
 	./pkg/encoding
 	./pkg/encoding/form
 	./pkg/encoding/json
@@ -117,10 +118,16 @@ use (
 	./pkg/lang
 	./pkg/lazy
 	./pkg/mr
+	./pkg/number
+	./pkg/numeric
 	./pkg/option
+	./pkg/optional
+	./pkg/result
 	./pkg/rid
+	./pkg/safego
 	./pkg/scope
 	./pkg/signal
+	./pkg/sqljson
 	./pkg/taskgroup
 	./pkg/templatex
 	./pkg/tlscfg
