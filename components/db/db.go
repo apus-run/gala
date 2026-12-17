@@ -187,7 +187,7 @@ func (p *provider) TX(ctx context.Context, fn func(ctx context.Context) error, o
 	if d, ok := session.Dialector.(*savepointDialector); ok {
 		session.Dialector = d.savepointDriver
 	}
-	err := session.Transaction(func(tx *gorm.DB) error {
+	run := func(tx *gorm.DB) error {
 		node.tx = tx
 		if driver, ok := tx.Dialector.(savepointDriver); ok && node.managed {
 			node.tx = tx.Session(&gorm.Session{})
@@ -195,7 +195,13 @@ func (p *provider) TX(ctx context.Context, fn func(ctx context.Context) error, o
 		}
 		defer node.end()
 		return fn(context.WithValue(ctx, txStackKey{}, node))
-	})
+	}
+	var err error
+	if pool == nil && session.Dialector.Name() == "sqlite" {
+		err = sqliteTransaction(ctx, session, run)
+	} else {
+		err = session.Transaction(run)
+	}
 	if err != nil {
 		return err
 	}

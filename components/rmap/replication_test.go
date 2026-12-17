@@ -3,6 +3,7 @@ package rmap
 import (
 	"context"
 	"fmt"
+	"maps"
 	"net"
 	"slices"
 	"sync"
@@ -186,7 +187,8 @@ func TestTransportReconnectWakesSnapshotWaiter(t *testing.T) {
 	// Reproduce a successful Redis write whose Pub/Sub notification was lost.
 	silent := redis.NewScript(`redis.call("HSET",KEYS[1],ARGV[1],ARGV[2]); return false`)
 	require.NoError(t, silent.Load(ctx, rdb).Err())
-	m.setScript = silent
+	m.scripts = maps.Clone(mapScripts)
+	m.scripts["set"] = silent
 	finished := make(chan error, 1)
 	go func() { _, err := m.SetAndWait(ctx, "order", "paid"); finished <- err }()
 	require.Eventually(t, func() bool { return rdb.HGet(ctx, m.hashkey, "order").Val() == "paid" }, time.Second, tck)

@@ -4,13 +4,54 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"testing"
+	"time"
 
 	"github.com/alicebob/miniredis/v2"
 	"github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func newTestDB(t *testing.T) Cmdable {
+	t.Helper()
+	p, err := New(&Options{Addr: miniredis.RunT(t).Addr()})
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, p.Close()) })
+	return p.DB(t.Context())
+}
+
+func TestNew(t *testing.T) {
+	cli := newTestDB(t)
+	ctx := t.Context()
+
+	key := `resource:1:name`
+	require.NoError(t, cli.Set(ctx, key, `alice`, time.Hour).Err())
+
+	got, err := cli.Get(ctx, key).Result()
+	require.NoError(t, err)
+	assert.Equal(t, `alice`, got)
+}
+
+func TestNewIsolatedLifetime(t *testing.T) {
+	parent := newTestDB(t)
+	require.NoError(t, parent.Set(t.Context(), "key", "parent", 0).Err())
+
+	var child Cmdable
+	t.Run("child", func(t *testing.T) {
+		child = newTestDB(t)
+		require.True(t, IsNilError(child.Get(t.Context(), "key").Err()))
+		require.NoError(t, child.Set(t.Context(), "key", "child", 0).Err())
+	})
+
+	if child != nil { // The child may be filtered out by -run or -skip.
+		require.True(t, IsClosedError(child.Ping(t.Context()).Err()))
+	}
+	got, err := parent.Get(t.Context(), "key").Result()
+	require.NoError(t, err)
+	assert.Equal(t, "parent", got)
+}
 
 func TestNewNilOptions(t *testing.T) {
 	p, err := New(nil)
@@ -151,6 +192,40 @@ func TestClose(t *testing.T) {
 		require.NoError(t, Close(cli))
 		assert.NoError(t, Close(cli))
 	})
+}
+
+type closeErrorConn struct {
+	net.Conn
+	err error
+}
+
+func (c closeErrorConn) Close() error {
+	return errors.Join(c.Conn.Close(), c.err)
+}
+
+func TestClosePropagatesError(t *testing.T) {
+	m := miniredis.RunT(t)
+	want := errors.New("connection close failed")
+	dial := func(ctx context.Context, network, addr string) (net.Conn, error) {
+		conn, err := new(net.Dialer).DialContext(ctx, network, addr)
+		if err != nil {
+			return nil, err
+		}
+		return closeErrorConn{conn, want}, nil
+	}
+	for _, mode := range []string{"client", "provider"} {
+		t.Run(mode, func(t *testing.T) {
+			p, err := Connect(t.Context(), &Options{Addr: m.Addr(), Dialer: dial})
+			require.NoError(t, err)
+			if mode == "client" {
+				c, ok := Unwrap(p)
+				require.True(t, ok)
+				require.ErrorIs(t, Close(c), want)
+			} else {
+				require.ErrorIs(t, p.Close(), want)
+			}
+		})
+	}
 }
 
 func TestProviderCloseTwice(t *testing.T) {

@@ -1,0 +1,96 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="746" viewBox="0 0 1120 746" role="img" aria-labelledby="title desc" lang="zh-CN">
+  <title id="title">技术架构 · Client 与 Worker 共享工作流存储</title>
+  <desc id="desc">Client 提交命令并查询进度。Worker 扫描到期实例或收到可选的 Redis 提示，领取租约后从处理函数入口重放。处理函数在步骤中调用业务服务，通过存储记录进度。内存与 GORM 均实现两组存储接口。</desc>
+  <defs>
+    <style>
+      text { font-family: Inter, "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif; fill: #252B2A }
+      .title { font-size: 28px; font-weight: 650 }
+      .label { font-size: 17px; font-weight: 600; fill: #5B5E59 }
+      .name { font-size: 22px; font-weight: 650 }
+      .body { font-size: 18px; fill: #494D4B }
+      .code { font: 17px "SFMono-Regular", Consolas, "Liberation Mono", monospace; fill: #414C47 }
+      .orange { fill: #9B4729 }
+      .green { fill: #28654D }
+      .plum { fill: #725271 }
+      .direct { fill: none; stroke: #59675F; stroke-width: 2 }
+      .optional { fill: none; stroke: #876687; stroke-width: 2; stroke-dasharray: 6 5 }
+    </style>
+    <marker id="arrow" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0L10 5L0 10Z" fill="#59675F"/></marker>
+    <marker id="hint" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0L10 5L0 10Z" fill="#876687"/></marker>
+  </defs>
+  <rect width="1120" height="746" rx="16" fill="#FAF9F6"/>
+  <text x="32" y="49" class="title">提交与执行共享一份流程状态</text>
+  <path d="M480 40H528" class="direct"/>
+  <text x="540" y="46" class="label">执行与读写</text>
+  <path d="M674 40H722" class="optional"/>
+  <text x="734" y="46" class="label plum">可选唤醒路径</text>
+  <text x="1088" y="46" class="label orange" text-anchor="end">03　技术架构</text>
+  <path d="M32 72H1088" stroke="#DAD7D0"/>
+
+  <!-- The scanner and the optional Redis consumer use the same worker. -->
+  <g class="optional">
+    <path d="M290 190H432" marker-end="url(#hint)"/>
+    <path d="M688 162H830" marker-end="url(#hint)"/>
+    <path d="M830 226H688" marker-end="url(#hint)"/>
+  </g>
+  <g class="direct" stroke-linejoin="round">
+    <path d="M161 268V374" marker-end="url(#arrow)"/>
+    <path d="M870 268V333H560V374" marker-end="url(#arrow)"/>
+    <path d="M972 268V374" marker-end="url(#arrow)"/>
+    <path d="M830 451H688" marker-end="url(#arrow)"/>
+    <path d="M161 604V512" marker-end="url(#arrow)"/>
+    <path d="M560 604V512" marker-end="url(#arrow)"/>
+    <path d="M959 512V604" marker-end="url(#arrow)"/>
+  </g>
+
+  <g text-anchor="middle">
+    <rect x="32" y="104" width="258" height="164" rx="12" fill="#FFF1E9" stroke="#CF7759" stroke-width="1.8"/>
+    <text x="161" y="145" class="name orange">Client · 接入端</text>
+    <path d="M54 166H268" stroke="#E8B59F"/>
+    <text x="161" y="204" class="body">启动流程 · 投递信号</text>
+    <text x="161" y="237" class="body">查询进度 · 取消与重试</text>
+
+    <rect x="432" y="104" width="256" height="164" rx="12" fill="#F5EFF6" stroke="#AB8AAA" stroke-dasharray="6 5" stroke-width="1.5"/>
+    <text x="560" y="145" class="name plum">Redis 提示</text>
+    <path d="M454 166H666" stroke="#DBC8DC"/>
+    <text x="560" y="204" class="body">按队列保存实例 ID</text>
+    <text x="560" y="237" class="body">就绪列表 · 延迟有序集合</text>
+
+    <rect x="830" y="104" width="258" height="164" rx="12" fill="#FFF1E9" stroke="#CF7759" stroke-width="1.8"/>
+    <text x="959" y="145" class="name orange">Worker · 执行端</text>
+    <path d="M852 166H1066" stroke="#E8B59F"/>
+    <text x="959" y="204" class="body">Run 扫描 · Advance 推进</text>
+    <text x="959" y="237" class="body">共享并发名额 · 持租续期</text>
+
+    <rect x="32" y="374" width="258" height="138" rx="12" fill="white" stroke="#C9C7BF" stroke-width="1.5"/>
+    <text x="161" y="415" class="name">ClientStore</text>
+    <text x="161" y="452" class="code">CommandStore</text>
+    <text x="161" y="483" class="code">QueryStore</text>
+    <rect x="432" y="374" width="256" height="138" rx="12" fill="white" stroke="#C9C7BF" stroke-width="1.5"/>
+    <text x="560" y="415" class="name">WorkerStore</text>
+    <text x="560" y="452" class="code">DueScanner</text>
+    <text x="560" y="483" class="code">ExecutionStore</text>
+    <rect x="830" y="374" width="258" height="138" rx="12" fill="white" stroke="#C9C7BF" stroke-width="1.5"/>
+    <text x="959" y="415" class="name">Registry · Run</text>
+    <text x="959" y="452" class="body">按名称和版本选择定义</text>
+    <text x="959" y="483" class="body">从入口重放，复用结果</text>
+
+    <rect x="32" y="604" width="656" height="110" rx="12" fill="#EBF5EF" stroke="#649D80" stroke-width="1.8"/>
+    <text x="360" y="647" class="name green">工作流存储 · 内存或 GORM</text>
+    <text x="360" y="685" class="body">实例与载荷　·　操作日志　·　属性　·　令牌和信号　·　租约校验</text>
+    <rect x="830" y="604" width="258" height="110" rx="12" fill="white" stroke="#C9C7BF" stroke-width="1.5"/>
+    <text x="959" y="647" class="name">业务服务</text>
+    <text x="959" y="685" class="body">处理业务写入与外部调用</text>
+
+    <text x="361" y="178" class="label plum">提交后通知</text>
+    <text x="759" y="150" class="code plum">RunID</text>
+    <text x="759" y="214" class="label plum">提交后通知</text>
+    <text x="715" y="321" class="code">Due · Claim · Renew · Finish</text>
+    <text x="759" y="438" class="label">记录与等待</text>
+  </g>
+  <text x="176" y="326" class="label">命令与查询</text>
+  <text x="986" y="326" class="label">执行定义</text>
+  <text x="176" y="564" class="label green">实现</text>
+  <text x="575" y="564" class="label green">实现</text>
+  <text x="973" y="564" class="code">Step / Do</text>
+</svg>

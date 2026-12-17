@@ -1,0 +1,80 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="522" viewBox="0 0 1120 522" role="img" aria-labelledby="title desc" lang="zh-CN">
+  <title id="title">业务架构 · 一笔收款，两条独立投递</title>
+  <desc id="desc">商户 shop 配置订阅。账单服务发布 invoice.paid 事件 paid-1。两个端点匹配，财务端先返回 429，重试后返回 204。通知端首次就返回 204。运营可以按事件和投递查询三条尝试记录。</desc>
+  <defs>
+    <style>
+      text { font-family: Inter, "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif; fill: #252B2A }
+      .title { font-size: 28px; font-weight: 650 }
+      .label { font-size: 17px; font-weight: 600; fill: #655F58 }
+      .name { font-size: 22px; font-weight: 650 }
+      .body { font-size: 18px; fill: #494D4B }
+      .code { font: 17px "SFMono-Regular", Consolas, "Liberation Mono", monospace }
+      .orange { fill: #9B4729 }
+      .green { fill: #28654D }
+      .plum { fill: #725271 }
+      .line { fill: none; stroke: #626963; stroke-width: 2; stroke-linejoin: round }
+    </style>
+    <marker id="arrow" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0L10 5L0 10Z" fill="#626963"/></marker>
+  </defs>
+  <rect width="1120" height="522" rx="16" fill="#FAF9F6"/>
+  <text x="32" y="49" class="title">一笔收款，两条独立投递</text>
+  <text x="1088" y="46" class="label orange" text-anchor="end">01　业务架构</text>
+  <path d="M32 72H1088" stroke="#DAD7D0"/>
+  <g text-anchor="middle">
+    <text x="140" y="109" class="label">业务发起与订阅</text>
+    <text x="410" y="109" class="label">匹配接收端</text>
+    <text x="696" y="109" class="label">分别投递与结算</text>
+    <text x="980" y="109" class="label">接收方业务</text>
+  </g>
+
+  <!-- The event and subscription rules are both inputs to fan-out. -->
+  <g fill="none" stroke-linejoin="round">
+    <path d="M248 196H273V237H304" class="line" marker-end="url(#arrow)"/>
+    <path d="M248 362H273V321H304" class="line" marker-end="url(#arrow)"/>
+    <path d="M516 279H548V196H580" class="line" marker-end="url(#arrow)"/>
+    <path d="M548 279V362H580" class="line" marker-end="url(#arrow)"/>
+    <path d="M812 196H872" class="line" marker-end="url(#arrow)"/>
+    <path d="M812 362H872" class="line" marker-end="url(#arrow)"/>
+  </g>
+  <circle cx="548" cy="279" r="4" fill="#626963"/>
+
+  <g text-anchor="middle">
+    <rect x="32" y="132" width="216" height="128" rx="12" fill="white" stroke="#C9C7BF" stroke-width="1.5"/>
+    <text x="140" y="168" class="name">账单服务</text>
+    <text x="140" y="202" class="body">确认发票已付款</text>
+    <text x="140" y="234" class="code orange">invoice.paid</text>
+    <rect x="32" y="298" width="216" height="128" rx="12" fill="white" stroke="#C9C7BF" stroke-width="1.5"/>
+    <text x="140" y="334" class="name">商户管理员</text>
+    <text x="140" y="368" class="body">登记地址和订阅类型</text>
+    <text x="140" y="400" class="body">启用两个端点</text>
+
+    <rect x="304" y="187" width="212" height="184" rx="12" fill="#FFF1E9" stroke="#CF7759" stroke-width="1.8"/>
+    <text x="410" y="226" class="name orange">发布事件</text>
+    <text x="410" y="260" class="code">shop / paid-1</text>
+    <path d="M329 278H491" stroke="#E7BBA8"/>
+    <text x="410" y="310" class="body">同租户、已启用</text>
+    <text x="410" y="340" class="body">且订阅类型匹配</text>
+
+    <rect x="580" y="132" width="232" height="128" rx="12" fill="#F6F1F7" stroke="#A28AA2" stroke-width="1.5"/>
+    <text x="696" y="168" class="name plum">投递 A · 财务</text>
+    <text x="696" y="202" class="body">首次限流，稍后重试</text>
+    <text x="696" y="234" class="code plum">HTTP 429 → 204</text>
+    <rect x="580" y="298" width="232" height="128" rx="12" fill="#F6F1F7" stroke="#A28AA2" stroke-width="1.5"/>
+    <text x="696" y="334" class="name plum">投递 B · 通知</text>
+    <text x="696" y="368" class="body">首次发送即获确认</text>
+    <text x="696" y="400" class="code plum">HTTP 204</text>
+
+    <rect x="872" y="132" width="216" height="128" rx="12" fill="#EDF6F0" stroke="#65957D" stroke-width="1.5"/>
+    <text x="980" y="168" class="name green">财务系统</text>
+    <text x="980" y="202" class="body">验签、去重</text>
+    <text x="980" y="234" class="body">核销应收款</text>
+    <rect x="872" y="298" width="216" height="128" rx="12" fill="#EDF6F0" stroke="#65957D" stroke-width="1.5"/>
+    <text x="980" y="334" class="name green">通知系统</text>
+    <text x="980" y="368" class="body">验签、去重</text>
+    <text x="980" y="400" class="body">发送付款通知</text>
+  </g>
+  <path d="M32 454H1088" stroke="#DAD7D0"/>
+  <text x="32" y="493" class="label">运营查账</text>
+  <text x="156" y="493" class="body">1 个事件　→　2 条投递　→　3 条已结算的尝试记录</text>
+  <text x="1088" y="493" class="label green" text-anchor="end">只重试 A，B 不重复发送</text>
+</svg>

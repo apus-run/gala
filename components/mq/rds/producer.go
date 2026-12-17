@@ -82,7 +82,7 @@ func (p *Producer) publish(ctx context.Context, m prepared) (mq.SendResponse, er
 	}
 	var err error
 	if m.delay > 0 {
-		err = p.client.Eval(ctx, schedule, []string{DelayKey(m.topic)}, m.data, m.delay).Err()
+		err = p.client.Eval(ctx, scripts[scheduleFile], []string{DelayKey(m.topic)}, m.data, m.delay).Err()
 	} else {
 		err = p.client.XAdd(ctx, &redis.XAddArgs{Stream: StreamKey(m.topic), Values: map[string]any{"data": m.data}}).Err()
 	}

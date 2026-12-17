@@ -33,7 +33,7 @@ package redis
 
 import (
 	"context"
-	_ "embed"
+	"embed"
 	"errors"
 	"fmt"
 	"reflect"
@@ -45,18 +45,19 @@ import (
 	"github.com/apus-run/gala/components/dlock/internal/cleanup"
 	"github.com/apus-run/gala/components/dlock/internal/opctx"
 	"github.com/apus-run/gala/components/dlock/internal/token"
+	"github.com/apus-run/gala/components/rdb/script"
 )
 
-var (
-	//go:embed lua/lock.lua
-	lockScript string
+//go:embed lua/*.lua
+var luaFiles embed.FS
 
-	//go:embed lua/unlock.lua
-	unlockScript string
-
-	//go:embed lua/refresh.lua
-	refreshScript string
+const (
+	lockFile    = "lua/lock.lua"
+	unlockFile  = "lua/unlock.lua"
+	refreshFile = "lua/refresh.lua"
 )
+
+var scripts, scriptsErr = script.ReadFS(luaFiles, lockFile, unlockFile, refreshFile)
 
 // Lock provides a distributed locking mechanism using Redis | Lock 提供基于 Redis 的分布式锁机制。
 type Lock struct {
@@ -76,6 +77,9 @@ func NewLock(_ context.Context, client redis.Cmdable, opts ...dlock.Option) (*Lo
 		return nil, errors.New("dlock/redis: nil redis client")
 	}
 
+	if scriptsErr != nil {
+		return nil, fmt.Errorf("dlock/redis: load scripts: %w", scriptsErr)
+	}
 	o := dlock.ApplyOptions(opts...)
 	if err := o.Validate(); err != nil {
 		return nil, err
@@ -100,7 +104,7 @@ func (l *Lock) Lock(ctx context.Context) error {
 	ctx, cancel := opctx.WithTimeout(ctx, l.operationTimeout)
 	defer cancel()
 
-	res, err := l.client.Eval(ctx, lockScript, []string{l.lockName}, l.token, l.lockTimeout.Milliseconds()).Text()
+	res, err := l.client.Eval(ctx, scripts[lockFile], []string{l.lockName}, l.token, l.lockTimeout.Milliseconds()).Text()
 	if err != nil {
 		return fmt.Errorf("dlock/redis: acquire lock %q: %w", l.lockName, err)
 	}
@@ -122,7 +126,7 @@ func (l *Lock) Unlock(ctx context.Context) error {
 	ctx, cancel := cleanup.Context(ctx)
 	defer cancel()
 
-	res, err := l.client.Eval(ctx, unlockScript, []string{l.lockName}, l.token).Int64()
+	res, err := l.client.Eval(ctx, scripts[unlockFile], []string{l.lockName}, l.token).Int64()
 	if err != nil {
 		return fmt.Errorf("dlock/redis: release lock %q: %w", l.lockName, err)
 	}
@@ -137,7 +141,7 @@ func (l *Lock) Refresh(ctx context.Context) error {
 	ctx, cancel := opctx.WithTimeout(ctx, l.operationTimeout)
 	defer cancel()
 
-	res, err := l.client.Eval(ctx, refreshScript, []string{l.lockName}, l.token, l.lockTimeout.Milliseconds()).Int64()
+	res, err := l.client.Eval(ctx, scripts[refreshFile], []string{l.lockName}, l.token, l.lockTimeout.Milliseconds()).Int64()
 	if err != nil {
 		return fmt.Errorf("dlock/redis: refresh lock %q: %w", l.lockName, err)
 	}

@@ -1,0 +1,82 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="550" viewBox="0 0 1120 550" role="img" aria-labelledby="title desc" lang="zh-CN">
+  <title id="title">业务架构 · 一张报销单，两种审批结果</title>
+  <desc id="desc">申请人提交报销单 42。报销应用启动审批并记录实例 ID。审批人给出决定，应用验证权限后向同一实例投递信号。流程返回通过或驳回，后续财务处理与通知由应用负责。</desc>
+  <defs>
+    <style>
+      text { font-family: Inter, "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif; fill: #252B2A }
+      .title { font-size: 28px; font-weight: 650 }
+      .label { font-size: 17px; font-weight: 600; fill: #5B5E59 }
+      .name { font-size: 22px; font-weight: 650 }
+      .body { font-size: 18px; fill: #494D4B }
+      .code { font: 17px "SFMono-Regular", Consolas, "Liberation Mono", monospace; fill: #414C47 }
+      .orange { fill: #9B4729 }
+      .green { fill: #28654D }
+      .plum { fill: #725271 }
+      .direct { fill: none; stroke: #59675F; stroke-width: 2 }
+    </style>
+    <marker id="arrow" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0L10 5L0 10Z" fill="#59675F"/></marker>
+  </defs>
+  <rect width="1120" height="550" rx="16" fill="#FAF9F6"/>
+  <text x="32" y="49" class="title">一张报销单，两种审批结果</text>
+  <text x="1088" y="46" class="label orange" text-anchor="end">01　业务架构</text>
+  <path d="M32 72H1088" stroke="#DAD7D0"/>
+  <g text-anchor="middle" class="label">
+    <text x="128" y="110" class="label">业务参与者</text>
+    <text x="382" y="110" class="label">报销应用</text>
+    <text x="664" y="110" class="label">工作流实例</text>
+    <text x="982" y="110" class="label">应用后续处理</text>
+  </g>
+
+  <!-- Both commands target the same run. The two outcomes are alternatives. -->
+  <g class="direct" stroke-linejoin="round">
+    <path d="M224 201H274" marker-end="url(#arrow)"/>
+    <path d="M224 380H274" marker-end="url(#arrow)"/>
+    <path d="M490 201H544" marker-end="url(#arrow)"/>
+    <path d="M490 380H544" marker-end="url(#arrow)"/>
+    <path d="M784 201H876" marker-end="url(#arrow)"/>
+    <path d="M784 380H876" marker-end="url(#arrow)"/>
+  </g>
+  <g text-anchor="middle">
+    <rect x="32" y="134" width="192" height="134" rx="12" fill="white" stroke="#C9C7BF" stroke-width="1.5"/>
+    <text x="128" y="174" class="name">申请人</text>
+    <text x="128" y="210" class="body">提交报销单</text>
+    <text x="128" y="240" class="body">单号 42</text>
+    <rect x="32" y="313" width="192" height="134" rx="12" fill="white" stroke="#C9C7BF" stroke-width="1.5"/>
+    <text x="128" y="353" class="name">审批人</text>
+    <text x="128" y="389" class="body">核对单据</text>
+    <text x="128" y="419" class="body">作出审批决定</text>
+
+    <rect x="274" y="134" width="216" height="134" rx="12" fill="#F5EFF6" stroke="#AB8AAA" stroke-width="1.5"/>
+    <text x="382" y="174" class="name plum">发起审批</text>
+    <text x="382" y="210" class="body">按单号防重复提交</text>
+    <text x="382" y="240" class="body">保存实例 ID</text>
+    <rect x="274" y="313" width="216" height="134" rx="12" fill="#F5EFF6" stroke="#AB8AAA" stroke-width="1.5"/>
+    <text x="382" y="353" class="name plum">接收决定</text>
+    <text x="382" y="389" class="body">校验审批权限</text>
+    <text x="382" y="419" class="body">向原实例发送信号</text>
+
+    <rect x="544" y="134" width="240" height="313" rx="12" fill="#FFF1E9" stroke="#CF7759" stroke-width="1.8"/>
+    <text x="664" y="174" class="name orange">报销审批</text>
+    <text x="664" y="209" class="code orange">expense.approval</text>
+    <path d="M566 234H762" stroke="#E8B59F"/>
+    <text x="664" y="275" class="body">登记等待与截止时间</text>
+    <text x="664" y="310" class="body">等待期间释放执行名额</text>
+    <text x="664" y="345" class="body">收到决定后恢复</text>
+    <path d="M566 374H762" stroke="#E8B59F"/>
+    <text x="664" y="416" class="label orange">完成并返回审批决定</text>
+
+    <text x="830" y="188" class="code green">true</text>
+    <text x="830" y="367" class="code plum">false</text>
+    <rect x="876" y="134" width="212" height="134" rx="12" fill="#EBF5EF" stroke="#649D80" stroke-width="1.5"/>
+    <text x="982" y="174" class="name green">审批通过</text>
+    <text x="982" y="210" class="body">更新单据状态</text>
+    <text x="982" y="240" class="body">交财务处理</text>
+    <rect x="876" y="313" width="212" height="134" rx="12" fill="white" stroke="#C9C7BF" stroke-width="1.5"/>
+    <text x="982" y="353" class="name plum">审批驳回</text>
+    <text x="982" y="389" class="body">记录驳回决定</text>
+    <text x="982" y="419" class="body">通知申请人</text>
+  </g>
+  <path d="M32 484H1088" stroke="#DAD7D0"/>
+  <text x="32" y="524" class="label">如何判断结果</text>
+  <text x="192" y="524" class="body">两种决定都可以让流程正常完成。应用读取返回值，决定报销单下一步去向。</text>
+</svg>

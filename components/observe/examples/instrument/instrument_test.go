@@ -7,17 +7,20 @@ import (
 	"log/slog"
 	"testing"
 
+	"github.com/apus-run/gala/components/observe/adapters/oteltrace"
 	"github.com/apus-run/gala/components/observe/adapters/prommetric"
 	"github.com/apus-run/gala/components/observe/examples/instrument"
 	"github.com/apus-run/gala/components/observe/metrics"
-	"github.com/apus-run/gala/components/observe/metrics/metricstest"
 	"github.com/apus-run/gala/components/observe/tracing"
-	"github.com/apus-run/gala/components/observe/tracing/tracingtest"
 	"github.com/prometheus/client_golang/prometheus"
+	"go.opentelemetry.io/otel/codes"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
+	"go.opentelemetry.io/otel/trace"
 )
 
 func TestOperation(t *testing.T) {
-	tr, mr := tracingtest.New(), metricstest.New()
+	tr, mr := newTraceRecorder(), newMetricRecorder()
 	ops := instrument.New("db", "db.client.operation",
 		instrument.WithTracerProvider(tr), instrument.WithMeterProvider(mr),
 		instrument.WithSpanKind(tracing.SpanKindClient),
@@ -59,17 +62,17 @@ func TestOperation(t *testing.T) {
 		t.Fatalf("error.type distribution: %+v", pts)
 	}
 
-	spans := tr.Spans()
-	if len(spans) != 3 || spans[0].Kind != tracing.SpanKindClient || spans[0].Attrs["user.id"] != "1" {
+	spans := tr.Ended()
+	if len(spans) != 3 || spans[0].SpanKind() != trace.SpanKindClient || spanAttr(spans[0], "user.id") != "1" {
 		t.Fatalf("spans = %+v", spans)
 	}
-	if spans[1].Status == tracing.StatusError || spans[2].Status != tracing.StatusError {
+	if spans[1].Status().Code == codes.Error || spans[2].Status().Code != codes.Error {
 		t.Fatal("span status should follow error classification")
 	}
 }
 
 func TestDoWithPanic(t *testing.T) {
-	tr, mr := tracingtest.New(), metricstest.New()
+	tr, mr := newTraceRecorder(), newMetricRecorder()
 	ops := instrument.New("job", "job.run", instrument.WithTracerProvider(tr), instrument.WithMeterProvider(mr))
 
 	var v int
@@ -98,13 +101,14 @@ func TestDoWithPanic(t *testing.T) {
 			found = true
 		}
 	}
-	if s, _ := tr.SpanByName("explode"); !found || s.Status != tracing.StatusError {
+	spans := tr.Ended()
+	if !found || len(spans) != 2 || spans[1].Name() != "explode" || spans[1].Status().Code != codes.Error {
 		t.Fatalf("panic not recorded: %+v", mr.Points("job.run.duration"))
 	}
 }
 
 func TestStartOwnsAttrsAndReservedLabels(t *testing.T) {
-	tr, mr := tracingtest.New(), metricstest.New()
+	tr, mr := newTraceRecorder(), newMetricRecorder()
 	ops := instrument.New("repo", "db", instrument.WithTracerProvider(tr), instrument.WithMeterProvider(mr),
 		instrument.WithLabels("operation", "error.type", "table"))
 	for _, err := range []error{nil, context.DeadlineExceeded} {
@@ -113,14 +117,14 @@ func TestStartOwnsAttrsAndReservedLabels(t *testing.T) {
 		attrs[0] = slog.String("table", "changed")
 		op.End(err)
 	}
-	points, spans := mr.Points("db.duration"), tr.Spans()
+	points, spans := mr.Points("db.duration"), tr.Ended()
 	if len(points) != 2 || len(spans) != 2 {
 		t.Fatalf("points=%v spans=%v", points, spans)
 	}
 	for i, wantErr := range []string{"", "timeout"} {
 		p, s := points[i], spans[i]
-		if p.Attrs["operation"] != "select" || p.Attrs["table"] != "orders" || s.Attrs["table"] != "orders" ||
-			p.Attrs["error.type"] != wantErr || s.Attrs["error.type"] != wantErr {
+		if p.Attrs["operation"] != "select" || p.Attrs["table"] != "orders" || spanAttr(s, "table") != "orders" ||
+			p.Attrs["error.type"] != wantErr || spanAttr(s, "error.type") != wantErr {
 			t.Errorf("point=%+v span=%+v", p, s)
 		}
 	}
@@ -142,4 +146,58 @@ func TestHistogramUsesConfiguredBuckets(t *testing.T) {
 	if h.GetSampleCount() != 1 || len(h.Bucket) != 2 || h.Bucket[0].GetUpperBound() != 0.01 || h.Bucket[1].GetUpperBound() != 0.2 {
 		t.Fatalf("histogram=%v", h)
 	}
+}
+
+type operationTracer struct {
+	*oteltrace.TracerProvider
+	*tracetest.SpanRecorder
+}
+
+func newTraceRecorder() operationTracer {
+	rec := tracetest.NewSpanRecorder()
+	tp := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(rec))
+	return operationTracer{oteltrace.New(tp), rec}
+}
+
+func spanAttr(span sdktrace.ReadOnlySpan, key string) string {
+	for _, a := range span.Attributes() {
+		if string(a.Key) == key {
+			return a.Value.Emit()
+		}
+	}
+	return ""
+}
+
+type metricRecorder map[string][]durationPoint
+type durationPoint struct{ Attrs map[string]string }
+
+func newMetricRecorder() metricRecorder { return make(metricRecorder) }
+
+func (r metricRecorder) Points(name string) []durationPoint { return r[name] }
+
+func (r metricRecorder) Meter(scope string) metrics.Meter {
+	return durationMeter{metrics.NoopMeterProvider().Meter(scope), r}
+}
+
+type durationMeter struct {
+	metrics.Meter
+	points metricRecorder
+}
+
+func (m durationMeter) Histogram(name string, opts ...metrics.Option) metrics.Histogram {
+	return durationHistogram{m.points, name, metrics.NewConfig(opts...)}
+}
+
+type durationHistogram struct {
+	points metricRecorder
+	name   string
+	cfg    metrics.Config
+}
+
+func (h durationHistogram) Record(_ context.Context, _ float64, attrs ...slog.Attr) {
+	labels := make(map[string]string)
+	for _, a := range h.cfg.Allowed(attrs) {
+		labels[a.Key] = a.Value.String()
+	}
+	h.points[h.name] = append(h.points[h.name], durationPoint{labels})
 }

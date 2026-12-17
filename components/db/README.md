@@ -14,6 +14,14 @@
 go test -run '^ExampleAfterCommit$' -v -count=1 ./components/db
 ```
 
+[业务示例与验证用例](./examples/README.md)可以直接运行。活动报名演示扣减名额和提交后通知，测试会让 8 位会员并发抢最后一个名额。成员列表示例按租户和 JSON 标签筛选、排序分页，并展示停用成员前后的查询结果。
+
+```sh
+go run ./components/db/examples/booking
+go run ./components/db/examples/members
+go test -race -count=1 ./components/db/examples/...
+```
+
 **在自己的项目中接入**：下面的程序演示 Registry 迁移和 Store 的增查。要试用当前工作树中的全部 API，可在 **Gala 仓库的上一级目录** 执行以下命令，使示例项目直接引用本地源码。
 
 ```sh
@@ -103,6 +111,19 @@ go run .
 | 某个库写入后，在这次请求里读主 | [`ctx = db.TrackWrites(ctx)`](#同一请求内读回刚写入的数据) | 每个 Provider 独立跟踪，回滚批次的写入标记会丢弃。 |
 | 从请求开始就读主 | [`ctx = db.ReadFromWriter(ctx)`](#同一请求内读回刚写入的数据) | 把返回的 ctx 传给后续查询，对所有 Provider 生效。 |
 | 测试提交后回调，并在用例结束时回滚 | [`testDB := db.AsCommitted(tx)`](#在可回滚的测试中运行回调) | 业务使用 testDB，测试持有外层事务并负责回滚。 |
+
+### SQLite 写锁等待
+
+通过 `db.NewDB` 创建的 Provider 在开启 SQLite 最外层事务时遇到 `SQLITE_BUSY`，会通过 [Gala Retry](../retry) 每隔 5 毫秒重试，等待预算约 3 秒。`p.TX` 和 `db.TxValue` 遵循同一规则。上下文取消或到期会提前结束等待。获取写锁后，业务回调仍使用调用方原有的上下文和截止时间。
+
+并发写入时可用 `_txlock=immediate` 让 SQLite 在 `BEGIN` 阶段申请写锁。为让短截止时间生效，创建连接时应关闭驱动内部的锁等待，否则单次驱动调用可能超过上述预算。
+
+| SQLite 驱动 | 连接参数 |
+| --- | --- |
+| `github.com/glebarez/sqlite` | `?_txlock=immediate&_pragma=busy_timeout(0)` |
+| `gorm.io/driver/sqlite` | `?_txlock=immediate&_busy_timeout=0` |
+
+只有业务回调尚未执行时才能重试。嵌套保存点、业务 SQL、提交和提交后回调的错误都会直接返回。其他数据库保持原有行为。[写锁竞争测试](integration/sqlite_test.go) · [重试边界测试](sqlite_test.go)
 
 ### 从事务返回用户主键
 

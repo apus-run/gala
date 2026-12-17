@@ -68,10 +68,14 @@ try:
   except ValueError: pass
  result['tests']=[{'name':e['Test'],'result':e['Action'],'seconds':e.get('Elapsed')} for e in events if e.get('Test') and e.get('Action') in ('pass','fail','skip')]
  if not any(t['result']=='pass' and t['name']=='TestRustFSContract' for t in result['tests']): raise RuntimeError('real contract tests did not run')
+ cases = {f'TestRustFSLostCommitResponse/{mode}/retries={n}' for mode in ('put','create','complete') for n in (1,3)}
+ passed = {t['name'] for t in result['tests'] if t['result']=='pass'}
+ if result['stages'][-1]['exit_code'] or not cases.issubset(passed):
+  raise RuntimeError('live baseline failed or lost-response cases did not run; see contract.txt')
  # Ablate the two fixes against the same real server, one factor at a time.
  with tempfile.TemporaryDirectory(prefix='gala-rustfs-ablation-') as tmp:
   mutations=[
-   ('status-zero','objectstore/s3/errors.go','errors.As(err, &sc) && sc.HTTPStatusCode() > 0','errors.As(err, &sc)'),
+   ('status-zero','objectstore/s3/errors.go','if status <= 0 ||','if status < 0 ||'),
    ('commit-retry','objectstore/s3/upload.go','func singleAttempt(o *awss3.Options) { o.RetryMaxAttempts = 1 }','func singleAttempt(o *awss3.Options) {}'),
   ]
   result['ablations']=[]
@@ -84,7 +88,12 @@ try:
    command('ablation-'+name,['go','-C',str(root/'objectstore/s3'),'test','-json','-count=1','-timeout=45s','-run','^TestRustFSLostCommitResponse$','.'],timeout=60,allow_failure=True)
    stage=result['stages'][-1]
    events=[json.loads(line) for line in (OUT/('ablation-'+name+'.txt')).read_text().splitlines() if line.startswith('{')]
-   killed=stage['exit_code']!=0 and any(e.get('Action')=='fail' and e.get('Test','').startswith('TestRustFSLostCommitResponse') for e in events)
+   # A build failure, timeout or unrelated service error is not evidence of a regression.
+   marker='want ErrIndeterminate' if name=='status-zero' else 'want one attempt'
+   expected=cases if name=='status-zero' else {case for case in cases if case.endswith('retries=3')}
+   failures={e.get('Test') for e in events if e.get('Action')=='fail' and e.get('Test') in cases}
+   detected={e.get('Test') for e in events if marker in e.get('Output','')}
+   killed=stage['exit_code']!=0 and failures==expected and expected.issubset(detected)
    if not killed: raise RuntimeError(name+': mutation survived or experiment was invalid')
    stage['expected_failure']=True
    result['ablations'].append({'name':name,'result':'KILLED'})

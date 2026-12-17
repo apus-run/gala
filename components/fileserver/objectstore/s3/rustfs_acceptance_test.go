@@ -21,7 +21,7 @@ import (
 	"time"
 
 	"github.com/apus-run/gala/components/fileserver"
-	"github.com/apus-run/gala/components/fileserver/fileservertest"
+	driver "github.com/apus-run/gala/components/fileserver/objectstore/s3"
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/aws/signer/v4"
 	awss3 "github.com/aws/aws-sdk-go-v2/service/s3"
@@ -268,7 +268,7 @@ func TestRustFSTenantPolicy(t *testing.T) {
 		t.Fatalf("scoped multipart upload: %v", err)
 	}
 	requireBytes(t, allowed, "obj", data)
-	var output fileservertest.BufferAt
+	var output driver.BufferAt
 	if err := allowed.Download(t.Context(), "obj", &output); err != nil {
 		t.Fatal(err)
 	}

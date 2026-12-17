@@ -17,10 +17,7 @@ import (
 	"time"
 
 	"github.com/apus-run/gala/registry"
-	"github.com/apus-run/gala/registry/registrytest"
 )
-
-const wait = 3 * time.Second
 
 func newRegistryFor(t *testing.T, f *fakeConsul, opts ...Option) *Registry {
 	t.Helper()
@@ -54,7 +51,7 @@ func newPair(t *testing.T) (*fakeConsul, *Registry, *Discovery) {
 	return f, r, d
 }
 
-func inst(name, id string) *registry.ServiceInstance {
+func consulInstance(name, id string) *registry.ServiceInstance {
 	return &registry.ServiceInstance{
 		Name: name, ID: id, Version: "v1",
 		Metadata:  map[string]string{"zone": "a"},
@@ -73,35 +70,6 @@ func eventually(t *testing.T, what string, cond func() bool) {
 	}
 }
 
-func recv(t *testing.T, ch <-chan registry.Event) registry.Event {
-	t.Helper()
-	select {
-	case ev, ok := <-ch:
-		if !ok {
-			t.Fatal("channel closed, expected an event")
-		}
-		return ev
-	case <-time.After(wait):
-		t.Fatal("timed out waiting for an event")
-		return registry.Event{}
-	}
-}
-
-func expectClosed(t *testing.T, ch <-chan registry.Event) {
-	t.Helper()
-	deadline := time.After(wait)
-	for {
-		select {
-		case _, ok := <-ch:
-			if !ok {
-				return
-			}
-		case <-deadline:
-			t.Fatal("channel was not closed")
-		}
-	}
-}
-
 func expectNoEvent(t *testing.T, ch <-chan registry.Event) {
 	t.Helper()
 	select {
@@ -111,20 +79,13 @@ func expectNoEvent(t *testing.T, ch <-chan registry.Event) {
 	}
 }
 
-func TestContract(t *testing.T) {
-	registrytest.Run(t, func(t *testing.T) (registry.Registry, registry.Discovery) {
-		f := newFakeConsul(t)
-		return newRegistryFor(t, f), newDiscoveryFor(t, f)
-	})
-}
-
 func TestRegisterSendsWhatConsulExpects(t *testing.T) {
 	f := newFakeConsul(t)
 	r := newRegistryFor(t, f, WithToken("s3cret"), WithDatacenter("dc9"),
 		WithTTL(10*time.Second), WithDeregisterCriticalAfter(2*time.Minute))
 	defer r.Close()
 
-	ins := inst("student-api", "i-1")
+	ins := consulInstance("student-api", "i-1")
 	if err := r.Register(context.Background(), ins); err != nil {
 		t.Fatal(err)
 	}
@@ -166,7 +127,7 @@ func TestRegisterSendsWhatConsulExpects(t *testing.T) {
 
 func TestMetadataWithReservedPrefixIsRejected(t *testing.T) {
 	f, r, _ := newPair(t)
-	ins := inst("svc", "a")
+	ins := consulInstance("svc", "a")
 	ins.Metadata["gala.id"] = "spoofed"
 	err := r.Register(context.Background(), ins)
 	if !errors.Is(err, ErrReservedMetadata) {
@@ -179,7 +140,7 @@ func TestMetadataWithReservedPrefixIsRejected(t *testing.T) {
 
 func TestEndpointsTooLongForMetaAreRejected(t *testing.T) {
 	_, r, _ := newPair(t)
-	ins := inst("svc", "a")
+	ins := consulInstance("svc", "a")
 	for range 30 {
 		ins.Endpoints = append(ins.Endpoints, "grpc://a-rather-long-host-name.example.internal:9000")
 	}
@@ -194,7 +155,7 @@ func TestKeepAlivePassesTheCheck(t *testing.T) {
 	defer r.Close()
 	r.opts.checkInterval = 10 * time.Millisecond
 
-	if err := r.Register(context.Background(), inst("svc", "a")); err != nil {
+	if err := r.Register(context.Background(), consulInstance("svc", "a")); err != nil {
 		t.Fatal(err)
 	}
 	eventually(t, "check passed repeatedly", func() bool { return f.passCount("service:svc/a") >= 3 })
@@ -216,7 +177,7 @@ func TestRegistersAgainWhenConsulForgetsTheService(t *testing.T) {
 	defer r.Close()
 	r.opts.checkInterval = 10 * time.Millisecond
 
-	if err := r.Register(context.Background(), inst("svc", "a")); err != nil {
+	if err := r.Register(context.Background(), consulInstance("svc", "a")); err != nil {
 		t.Fatal(err)
 	}
 	f.forget("svc/a") // agent restart without persisted state
@@ -231,7 +192,7 @@ func TestCriticalInstanceDisappearsAndComesBack(t *testing.T) {
 	f, r, d := newPair(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	if err := r.Register(ctx, inst("svc", "a")); err != nil {
+	if err := r.Register(ctx, consulInstance("svc", "a")); err != nil {
 		t.Fatal(err)
 	}
 	ch, err := d.Subscribe(ctx, "svc")
@@ -260,7 +221,7 @@ func TestCriticalInstanceDisappearsAndComesBack(t *testing.T) {
 func TestOnlyPassingInstancesAreQueried(t *testing.T) {
 	f, r, d := newPair(t)
 	ctx := context.Background()
-	_ = r.Register(ctx, inst("svc", "a"))
+	_ = r.Register(ctx, consulInstance("svc", "a"))
 	if _, err := d.GetService(ctx, "svc"); err != nil {
 		t.Fatal(err)
 	}
@@ -282,10 +243,10 @@ func TestWatchUsesBlockingQueries(t *testing.T) {
 	f, r, d := newPair(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	_ = r.Register(ctx, inst("svc", "a"))
+	_ = r.Register(ctx, consulInstance("svc", "a"))
 	ch, _ := d.Subscribe(ctx, "svc")
 	recv(t, ch)
-	_ = r.Register(ctx, inst("svc", "b"))
+	_ = r.Register(ctx, consulInstance("svc", "b"))
 	recv(t, ch)
 
 	eventually(t, "a blocking query with index and wait", func() bool {
@@ -302,7 +263,7 @@ func TestUpdatedInstanceProducesAdd(t *testing.T) {
 	_, r, d := newPair(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	ins := inst("svc", "a")
+	ins := consulInstance("svc", "a")
 	_ = r.Register(ctx, ins)
 	ch, _ := d.Subscribe(ctx, "svc")
 	recv(t, ch)
@@ -321,7 +282,7 @@ func TestUnchangedPollsProduceNoEvents(t *testing.T) {
 	f, r, d := newPair(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	_ = r.Register(ctx, inst("svc", "a"))
+	_ = r.Register(ctx, consulInstance("svc", "a"))
 	ch, _ := d.Subscribe(ctx, "svc")
 	recv(t, ch)
 
@@ -335,7 +296,7 @@ func TestUnchangedPollsProduceNoEvents(t *testing.T) {
 func TestDeregisterRemovesTheService(t *testing.T) {
 	f, r, _ := newPair(t)
 	ctx := context.Background()
-	ins := inst("svc", "a")
+	ins := consulInstance("svc", "a")
 	_ = r.Register(ctx, ins)
 	if err := r.Deregister(ctx, ins); err != nil {
 		t.Fatal(err)
@@ -355,7 +316,7 @@ func TestDeregisterStopsKeepAlive(t *testing.T) {
 	defer r.Close()
 	r.opts.checkInterval = 5 * time.Millisecond
 	ctx := context.Background()
-	ins := inst("svc", "a")
+	ins := consulInstance("svc", "a")
 	_ = r.Register(ctx, ins)
 	_ = r.Deregister(ctx, ins)
 
@@ -372,7 +333,7 @@ func TestDeregisterStopsKeepAlive(t *testing.T) {
 func TestDeregisterRemovesUntrackedService(t *testing.T) {
 	f, r, _ := newPair(t)
 	f.addService(fakeService{ID: "svc/old", Name: "svc"}) // from an earlier run
-	if err := r.Deregister(context.Background(), inst("svc", "old")); err != nil {
+	if err := r.Deregister(context.Background(), consulInstance("svc", "old")); err != nil {
 		t.Fatal(err)
 	}
 	if len(f.serviceIDs()) != 0 {
@@ -383,7 +344,7 @@ func TestDeregisterRemovesUntrackedService(t *testing.T) {
 func TestCloseDeregistersEverything(t *testing.T) {
 	f, r, _ := newPair(t)
 	for _, id := range []string{"a", "b", "c"} {
-		if err := r.Register(context.Background(), inst("svc", id)); err != nil {
+		if err := r.Register(context.Background(), consulInstance("svc", id)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -397,7 +358,7 @@ func TestCloseDeregistersEverything(t *testing.T) {
 
 func TestRegisterAgainReplacesTheInstance(t *testing.T) {
 	f, r, _ := newPair(t)
-	ins := inst("svc", "a")
+	ins := consulInstance("svc", "a")
 	_ = r.Register(context.Background(), ins)
 	ins.Metadata = map[string]string{"zone": "b"}
 	if err := r.Register(context.Background(), ins); err != nil {
@@ -414,7 +375,7 @@ func TestRegisterAgainReplacesTheInstance(t *testing.T) {
 func TestRegisterFailureIsReported(t *testing.T) {
 	f, r, _ := newPair(t)
 	f.setDown(true)
-	if err := r.Register(context.Background(), inst("svc", "a")); err == nil {
+	if err := r.Register(context.Background(), consulInstance("svc", "a")); err == nil {
 		t.Fatal("expected an error while Consul is failing")
 	}
 	f.setDown(false)
@@ -428,7 +389,7 @@ func TestSubscriptionSurvivesAnOutage(t *testing.T) {
 	f, r, d := newPair(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	_ = r.Register(ctx, inst("svc", "a"))
+	_ = r.Register(ctx, consulInstance("svc", "a"))
 	ch, err := d.Subscribe(ctx, "svc")
 	if err != nil {
 		t.Fatal(err)
@@ -451,7 +412,7 @@ func TestSubscriptionSurvivesAnOutage(t *testing.T) {
 
 func TestUnrecoverableWatchErrorClosesTheSubscription(t *testing.T) {
 	f, r, d := newPair(t)
-	_ = r.Register(context.Background(), inst("svc", "a"))
+	_ = r.Register(context.Background(), consulInstance("svc", "a"))
 	ch, err := d.Subscribe(context.Background(), "svc")
 	if err != nil {
 		t.Fatal(err)
@@ -572,7 +533,7 @@ func TestOptionsAreSanitized(t *testing.T) {
 
 func TestServiceIDDoesNotCollide(t *testing.T) {
 	f, r, d := newPair(t)
-	for _, ins := range []*registry.ServiceInstance{inst("a-b", "c"), inst("a", "b-c")} {
+	for _, ins := range []*registry.ServiceInstance{consulInstance("a-b", "c"), consulInstance("a", "b-c")} {
 		if err := r.Register(t.Context(), ins); err != nil {
 			t.Fatal(err)
 		}
@@ -580,7 +541,7 @@ func TestServiceIDDoesNotCollide(t *testing.T) {
 	if len(f.serviceIDs()) != 2 {
 		t.Fatalf("services collided: %v", f.serviceIDs())
 	}
-	if err := r.Deregister(t.Context(), inst("a-b", "c")); err != nil {
+	if err := r.Deregister(t.Context(), consulInstance("a-b", "c")); err != nil {
 		t.Fatal(err)
 	}
 	got, err := d.GetService(t.Context(), "a")
@@ -640,7 +601,7 @@ func TestRegistryCloseWaitsForInflightRegistration(t *testing.T) {
 	}
 	defer r.Close()
 	result := make(chan error, 1)
-	go func() { result <- r.Register(context.Background(), inst("svc", "a")) }()
+	go func() { result <- r.Register(context.Background(), consulInstance("svc", "a")) }()
 	<-started
 	var wg sync.WaitGroup
 	for range 4 {
@@ -664,8 +625,23 @@ func TestRolesHaveIndependentLifetimes(t *testing.T) {
 		t.Run(map[bool]string{false: "registry", true: "discovery"}[closeDiscovery], func(t *testing.T) {
 			_, r, d := newPair(t)
 			if closeDiscovery {
-				_ = d.Close()
-				if err := r.Register(t.Context(), inst("svc", "a")); err != nil {
+				ch, err := d.Subscribe(t.Context(), "svc")
+				if err != nil {
+					t.Fatal(err)
+				}
+				for range 2 {
+					if err := d.Close(); err != nil {
+						t.Fatal(err)
+					}
+				}
+				expectClosed(t, ch)
+				if _, err := d.Subscribe(t.Context(), "svc"); !errors.Is(err, registry.ErrClosed) {
+					t.Fatalf("Subscribe after Close: %v", err)
+				}
+				if _, err := d.GetService(t.Context(), "svc"); !errors.Is(err, registry.ErrClosed) {
+					t.Fatalf("GetService after Close: %v", err)
+				}
+				if err := r.Register(t.Context(), consulInstance("svc", "a")); err != nil {
 					t.Fatal(err)
 				}
 			} else {
@@ -680,7 +656,7 @@ func TestRolesHaveIndependentLifetimes(t *testing.T) {
 
 func TestRegisterRetryKeepsGeneratedID(t *testing.T) {
 	f, r, _ := newPair(t)
-	ins := inst("svc", "")
+	ins := consulInstance("svc", "")
 	f.setDown(true)
 	if err := r.Register(t.Context(), ins); err == nil {
 		t.Fatal("expected failure")
@@ -1015,3 +991,82 @@ func (f *fakeConsul) requests() []fakeReq {
 }
 
 func discardLogger() *slog.Logger { return slog.New(slog.NewTextHandler(io.Discard, nil)) }
+
+const wait = 3 * time.Second
+
+func recv(t *testing.T, ch <-chan registry.Event) registry.Event {
+	t.Helper()
+	select {
+	case ev, ok := <-ch:
+		if !ok {
+			t.Fatal("channel closed, expected an event")
+		}
+		return ev
+	case <-time.After(wait):
+		t.Fatal("timed out waiting for an event")
+		return registry.Event{}
+	}
+}
+
+// expectClosed drains ch and fails unless it is closed in time.
+// expectClosed 排空 ch，超时仍未关闭则判定失败.
+func expectClosed(t *testing.T, ch <-chan registry.Event) {
+	t.Helper()
+	deadline := time.After(wait)
+	for {
+		select {
+		case _, ok := <-ch:
+			if !ok {
+				return
+			}
+		case <-deadline:
+			t.Fatal("channel was not closed")
+		}
+	}
+}
+
+func TestWatchOverflowReplaysCurrentSnapshot(t *testing.T) {
+	f, r, _ := newPair(t)
+	d := newDiscoveryFor(t, f, WithBufferSize(1))
+	defer d.Close()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	ch, err := d.Subscribe(ctx, "svc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"a", "b", "c"} {
+		if err := r.Register(ctx, consulInstance("svc", id)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Do not drain the first event until a later one has stopped the watch.
+	stopped := make(chan struct{})
+	go func() { d.life.operations.Wait(); close(stopped) }()
+	select {
+	case <-stopped:
+	case <-time.After(wait):
+		t.Fatal("overflow did not stop the watch")
+	}
+	if len(ch) != 1 {
+		t.Fatalf("buffered events = %d, want 1", len(ch))
+	}
+	expectClosed(t, ch)
+	replay, err := d.Subscribe(ctx, "svc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]bool{}
+	for range 3 {
+		ev := recv(t, replay)
+		if ev.Type != registry.EventTypeAdd {
+			t.Fatalf("unexpected replay event: %+v", ev)
+		}
+		seen[ev.Instance.ID] = true
+	}
+	if !seen["a"] || !seen["b"] || !seen["c"] {
+		t.Fatalf("replayed IDs: %v", seen)
+	}
+	cancel()
+	expectClosed(t, replay)
+}

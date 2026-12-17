@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"github.com/apus-run/gala/components/fileserver"
-	"github.com/apus-run/gala/components/fileserver/fileservertest"
 )
 
 const (
@@ -158,7 +157,7 @@ func TestCrashAfterPublishKeepsCompleteObject(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = s.Close() }()
-	var buf fileservertest.BufferAt
+	var buf BufferAt
 	if err := s.Download(context.Background(), "obj", &buf); err != nil {
 		t.Fatalf("object missing after crash that followed publish: %v", err)
 	}

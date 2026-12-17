@@ -9,7 +9,6 @@ import (
 	"gorm.io/gorm/clause"
 
 	"github.com/apus-run/gala/components/db"
-	"github.com/apus-run/gala/components/db/internal/dbtest"
 	"github.com/apus-run/gala/components/db/internal/query"
 )
 
@@ -22,18 +21,18 @@ func TestByIDPreservesDialectAndGroupsExistingFilters(t *testing.T) {
 		c.Expression = where
 		c.Build(b)
 	}
-	p := dbtest.SplitProvider(t, &gorm.Config{ClauseBuilders: map[string]clause.ClauseBuilder{"WHERE": dialect}})
+	p := splitProvider(t, &gorm.Config{ClauseBuilders: map[string]clause.ClauseBuilder{"WHERE": dialect}})
 	g := p.DB(t.Context(), db.WithMaster())
-	require.NoError(t, g.Create(&[]dbtest.TxItem{
+	require.NoError(t, g.Create(&[]TxItem{
 		{ID: 2, Name: "open"}, {ID: 3, Name: "blocked"}, {ID: 4, Name: "outside"},
 	}).Error)
 	// The key list excludes 1, the dialect excludes 3, and the original filter excludes 4.
-	q := g.Model(&dbtest.TxItem{}).Where("id = ?", 1).Or("id IN ?", []int{2, 3})
-	q = query.ByID(q, &dbtest.TxItem{}, gorm.ErrInvalidData, 2, 3, 4)
-	var rows []dbtest.TxItem
+	q := g.Model(&TxItem{}).Where("id = ?", 1).Or("id IN ?", []int{2, 3})
+	q = query.ByID(q, &TxItem{}, gorm.ErrInvalidData, 2, 3, 4)
+	var rows []TxItem
 	require.NoError(t, q.Find(&rows).Error)
 	require.True(t, called)
-	require.Equal(t, []dbtest.TxItem{{ID: 2, Name: "open"}}, rows)
+	require.Equal(t, []TxItem{{ID: 2, Name: "open"}}, rows)
 }
 
 func TestLimitedWritesRejectUnsafeTargets(t *testing.T) {

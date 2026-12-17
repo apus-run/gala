@@ -135,7 +135,7 @@ defer view.Body.Close()
 
 本地属性来自已打开的文件句柄；S3 整对象读取从一次 GET 取得内容与属性，不额外 HEAD；范围读取使用 HEAD 的完整大小和 If-Match，并从 GET 取得其余属性。空范围返回 HEAD 观察到的属性与空流。不能用无版本保护的 `Stat + Read` 代替此能力。
 
-`Open` 要求大小已知；兼容 S3 服务的 GET 缺少 ContentLength 时返回 `ErrUnsupported` 并关闭响应体，原有 `Read` 仍支持未知长度。`Open` 流的生命周期与 `Read` 相同，返回后由调用方 `Close`。第三方后端可用 `fileservertest.RunOpenSuite` 验证范围与版本语义。
+`Open` 要求大小已知；兼容 S3 服务的 GET 缺少 ContentLength 时返回 `ErrUnsupported` 并关闭响应体，原有 `Read` 仍支持未知长度。`Open` 流的生命周期与 `Read` 相同，返回后由调用方 `Close`。[契约测试](storage_test.go)中的 `runOpenSuite` 验证范围与版本语义。
 
 ### 下载与范围读取
 
@@ -282,14 +282,6 @@ HTTP 下载、预览、条件请求与 Range 处理属于应用协议层，见 [
 (cd components/fileserver && go test ./filestore -run '^$' -bench . -benchmem)
 ```
 
-真实 S3 兼容服务的准备与验收步骤见 [集成测试指南](objectstore/s3/integration/README.md)。业务单元测试可使用 `fileservertest.NewMemStore()`，无需启动外部服务。
+真实 S3 兼容服务的准备与验收步骤见 [集成测试指南](objectstore/s3/integration/README.md)。业务测试可用 `filestore.New(t.TempDir())` 创建隔离的本地存储，并用 `t.Cleanup` 关闭。
 
-第三方后端实现 `fileserver.Storage` 后，用共享契约套件自测：
-
-```go
-fileservertest.RunStorageSuite(t, func(t *testing.T) fileserver.Storage {
-	return newBackend(t)
-}, fileservertest.Capabilities{IfNotExists: true})
-```
-
-套件覆盖 `doc.go` 的操作语义表、选项拒绝规则、范围规则与 Key 规则。
+第三方后端可参考[存储契约](storage_test.go)及[本地存储测试](filestore/store_test.go)。内存和本地存储共用契约用例，每次测试都创建空存储。S3 与 RustFS 的对象生命周期测试见 [S3 存储测试](objectstore/s3/store_test.go)。套件覆盖 `doc.go` 的操作语义表、选项拒绝规则、范围规则与 Key 规则。

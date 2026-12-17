@@ -31,7 +31,7 @@ func (s *Service) SendWelcome(ctx context.Context, to mail.Address) error {
 }
 ```
 
-测试时注入 `mailtest.Recorder`，无需任何网络或 Mock 框架。
+测试时可注入 `mail.SenderFunc`，在函数中记录消息或返回指定错误。完整示例见 [sender_test.go](sender_test.go)。
 
 ## 启动层组装
 

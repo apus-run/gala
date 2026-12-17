@@ -13,7 +13,6 @@ import (
 
 	"github.com/apus-run/gala/components/observe/adapters/oteltrace"
 	"github.com/apus-run/gala/components/observe/tracing"
-	"github.com/apus-run/gala/components/observe/tracing/tracingtest"
 )
 
 func TestBaggageAfterNativeExtractWithSameIDs(t *testing.T) {
@@ -30,7 +29,7 @@ func TestBaggageAfterNativeExtractWithSameIDs(t *testing.T) {
 				base, outer = tp.Tracer("test").Start(base, "outer")
 				defer outer.End()
 			}
-			rec := tracingtest.New()
+			rec := newTraceRecorder()
 			ctx, local := rec.Tracer("test").Start(base, "local")
 			defer local.End()
 			for _, state := range []string{"", "vendor=upstream"} {
@@ -138,7 +137,7 @@ func TestNativeExtractReplacesWrappedRemoteWithSameIDs(t *testing.T) {
 }
 
 func TestBaggageExtractRetainsBridge(t *testing.T) {
-	rec := tracingtest.New()
+	rec := newTraceRecorder()
 	tracer := rec.Tracer("test")
 	ctx, local := tracer.Start(t.Context(), "local")
 	defer local.End()
@@ -285,11 +284,11 @@ func TestSameIDValueSpanReplacement(t *testing.T) {
 	}
 }
 
-func TestRecorderOTelVersion00Flags(t *testing.T) {
+func TestTraceContextVersion00Flags(t *testing.T) {
 	const traceID = "4bf92f3577b34da6a3ce929d0e0e4736"
 	const spanID = "00f067aa0ba902b7"
 	const prefix = "00-" + traceID + "-" + spanID + "-"
-	rec := tracingtest.New()
+	rec := newTraceRecorder()
 	ctx, local := rec.Tracer("test").Start(t.Context(), "local")
 	defer local.End()
 	for _, tc := range []struct {
@@ -307,7 +306,7 @@ func TestRecorderOTelVersion00Flags(t *testing.T) {
 			if native.IsValid() != tc.valid || native.IsSampled() != tc.sampled {
 				t.Fatalf("OTel accepted=%t sampled=%t, want %t and %t", native.IsValid(), native.IsSampled(), tc.valid, tc.sampled)
 			}
-			got := tracing.SpanFromContext(rec.Extract(ctx, headers))
+			got := tracing.SpanFromContext(oteltrace.NewPropagator(propagation.TraceContext{}).Extract(ctx, headers))
 			if !tc.valid {
 				if got != local {
 					t.Errorf("invalid header replaced the local parent with %+v", got.SpanContext())
@@ -319,7 +318,7 @@ func TestRecorderOTelVersion00Flags(t *testing.T) {
 				Sampled: native.IsSampled(), RandomTraceID: native.TraceFlags().IsRandom(),
 			}
 			if sc := got.SpanContext(); sc != want || got.IsRecording() {
-				t.Errorf("Recorder extracted %+v, recording=%t, want remote %+v", sc, got.IsRecording(), want)
+				t.Errorf("adapter extracted %+v, recording=%t, want remote %+v", sc, got.IsRecording(), want)
 			}
 		})
 	}
@@ -329,7 +328,7 @@ func TestRecorderRandomFlagPropagation(t *testing.T) {
 	const traceID = "4bf92f3577b34da6a3ce929d0e0e4736"
 	const parentID = "00f067aa0ba902b7"
 	raw := oteltrace.NewPropagator(propagation.TraceContext{})
-	first, second := tracingtest.New(), tracingtest.New()
+	first, second := newTraceRecorder(), newTraceRecorder()
 	for _, flags := range []string{"02", "03"} {
 		t.Run(flags, func(t *testing.T) {
 			header := tracing.MapCarrier{"traceparent": "00-" + traceID + "-" + parentID + "-" + flags}

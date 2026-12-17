@@ -4,12 +4,24 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"slices"
 	"strconv"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/apus-run/gala/components/observe/adapters/oteltrace"
+	"github.com/apus-run/gala/components/observe/examples/grpc/metricsgrpc"
+	"github.com/apus-run/gala/components/observe/examples/grpc/tracinggrpc"
+	"github.com/apus-run/gala/components/observe/metrics"
+	"github.com/apus-run/gala/components/observe/tracing"
+	otelcodes "go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/propagation"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
+	"go.opentelemetry.io/otel/trace"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
@@ -18,12 +30,6 @@ import (
 	testpb "google.golang.org/grpc/interop/grpc_testing"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
-
-	"github.com/apus-run/gala/components/observe/examples/grpc/metricsgrpc"
-	"github.com/apus-run/gala/components/observe/examples/grpc/tracinggrpc"
-	"github.com/apus-run/gala/components/observe/metrics/metricstest"
-	"github.com/apus-run/gala/components/observe/tracing"
-	"github.com/apus-run/gala/components/observe/tracing/tracingtest"
 )
 
 const method = "/shop.OrderService/Get"
@@ -56,7 +62,7 @@ func connect(t *testing.T, server *grpc.Server, opts ...grpc.DialOption) *grpc.C
 }
 
 func TestUnaryClientToServer(t *testing.T) {
-	tr, mr := tracingtest.New(), metricstest.New()
+	tr, mr := newTraceRecorder(), newMetricRecorder()
 	topts := []tracinggrpc.Option{tracinggrpc.WithTracerProvider(tr), tracinggrpc.WithPropagator(tr)}
 	mopt := metricsgrpc.WithMeterProvider(mr)
 	server := grpc.NewServer(grpc.ChainUnaryInterceptor(
@@ -74,21 +80,21 @@ func TestUnaryClientToServer(t *testing.T) {
 		t.Fatalf("unregistered service: got %v, want NotFound", err)
 	}
 
-	spans := tr.Spans()
+	spans := tr.Ended()
 	if len(spans) != 2 {
 		t.Fatalf("spans = %+v", spans)
 	}
 	serverSpan, clientSpan := spans[0], spans[1]
-	if serverSpan.Kind != tracing.SpanKindServer || clientSpan.Kind != tracing.SpanKindClient ||
-		serverSpan.ParentID != clientSpan.SpanID || serverSpan.TraceID != clientSpan.TraceID || <-svc.traceID != clientSpan.TraceID {
+	if serverSpan.SpanKind() != trace.SpanKindServer || clientSpan.SpanKind() != trace.SpanKindClient ||
+		serverSpan.Parent().SpanID() != clientSpan.SpanContext().SpanID() || serverSpan.SpanContext().TraceID() != clientSpan.SpanContext().TraceID() || <-svc.traceID != clientSpan.SpanContext().TraceID().String() {
 		t.Fatalf("trace not propagated: client=%+v server=%+v", clientSpan, serverSpan)
 	}
-	if serverSpan.Name != "grpc.health.v1.Health/Check" || serverSpan.Attrs["rpc.service"] != "grpc.health.v1.Health" ||
-		serverSpan.Attrs["rpc.method"] != "Check" || serverSpan.Attrs["rpc.grpc.status_code"] != "5" {
+	if serverSpan.Name() != "grpc.health.v1.Health/Check" || spanAttr(serverSpan, "rpc.service") != "grpc.health.v1.Health" ||
+		spanAttr(serverSpan, "rpc.method") != "Check" || spanAttr(serverSpan, "rpc.grpc.status_code") != "5" {
 		t.Fatalf("server span = %+v", serverSpan)
 	}
-	if serverSpan.Status == tracing.StatusError || clientSpan.Status != tracing.StatusError {
-		t.Fatalf("NotFound: server=%v client=%v", serverSpan.Status, clientSpan.Status)
+	if serverSpan.Status().Code == otelcodes.Error || clientSpan.Status().Code != otelcodes.Error {
+		t.Fatalf("NotFound: server=%v client=%v", serverSpan.Status().Code, clientSpan.Status().Code)
 	}
 	for _, name := range []string{"rpc.server.call.duration", "rpc.client.call.duration"} {
 		if points := mr.Points(name); len(points) != 1 || points[0].Attrs["rpc.grpc.status_code"] != "5" {
@@ -98,7 +104,7 @@ func TestUnaryClientToServer(t *testing.T) {
 }
 
 func TestFilteredRPCPropagatesParent(t *testing.T) {
-	tr := tracingtest.New()
+	tr := newTraceRecorder()
 	opts := []tracinggrpc.Option{tracinggrpc.WithTracerProvider(tr), tracinggrpc.WithPropagator(tr),
 		tracinggrpc.WithFilter(func(m string) bool { return m != method })}
 	ctx, parent := tr.Tracer("app").Start(t.Context(), "parent")
@@ -133,8 +139,8 @@ func TestFilteredRPCPropagatesParent(t *testing.T) {
 	if _, err := tracinggrpc.StreamClientInterceptor(opts...)(ctx, nil, nil, method, stream); err != nil {
 		t.Fatal(err)
 	}
-	if len(md.Get("traceparent")) != 0 || len(tr.Spans()) != 0 {
-		t.Fatalf("caller metadata=%v, extra spans=%v", md, tr.Spans())
+	if len(md.Get("traceparent")) != 0 || len(tr.Ended()) != 0 {
+		t.Fatalf("caller metadata=%v, extra spans=%v", md, tr.Ended())
 	}
 }
 
@@ -156,7 +162,7 @@ func TestMetadataCarrierKeys(t *testing.T) {
 }
 
 func TestMetricsFilterForwardsUnaryAndStreamCalls(t *testing.T) {
-	rec := metricstest.New()
+	rec := newMetricRecorder()
 	opts := []metricsgrpc.Option{metricsgrpc.WithMeterProvider(rec), metricsgrpc.WithFilter(func(s string) bool { return s != "health" })}
 	ctx := t.Context()
 	want := status.Error(codes.Unavailable, "offline")
@@ -195,7 +201,7 @@ func TestMetricsFilterForwardsUnaryAndStreamCalls(t *testing.T) {
 func (s fakeServerStream) Context() context.Context { return s.ctx }
 
 func TestStreamServerContext(t *testing.T) {
-	tr := tracingtest.New()
+	tr := newTraceRecorder()
 	icpt := tracinggrpc.StreamServerInterceptor(tracinggrpc.WithTracerProvider(tr))
 	err := icpt(nil, fakeServerStream{ctx: context.Background()}, &grpc.StreamServerInfo{FullMethod: method},
 		func(_ any, ss grpc.ServerStream) error {
@@ -207,7 +213,7 @@ func TestStreamServerContext(t *testing.T) {
 	if err == nil {
 		t.Fatal("error swallowed")
 	}
-	if s := tr.Spans()[0]; s.Status != tracing.StatusError {
+	if s := tr.Ended()[0]; s.Status().Code != otelcodes.Error {
 		t.Fatal("Internal should be a server error")
 	}
 }
@@ -231,7 +237,7 @@ func TestServerContextErrorsMatchWireStatus(t *testing.T) {
 		{codes.Unavailable, fmt.Errorf("storage: %w", status.Error(codes.Unavailable, "offline"))},
 	} {
 		t.Run(tc.code.String(), func(t *testing.T) {
-			tr, mr := tracingtest.New(), metricstest.New()
+			tr, mr := newTraceRecorder(), newMetricRecorder()
 			server := grpc.NewServer(grpc.ChainUnaryInterceptor(
 				tracinggrpc.UnaryServerInterceptor(tracinggrpc.WithTracerProvider(tr)),
 				metricsgrpc.UnaryServerInterceptor(metricsgrpc.WithMeterProvider(mr))))
@@ -244,13 +250,13 @@ func TestServerContextErrorsMatchWireStatus(t *testing.T) {
 				t.Fatalf("client received %v, want %v", err, tc.code)
 			}
 			want := strconv.Itoa(int(tc.code))
-			spans, points := tr.Spans(), mr.Points("rpc.server.call.duration")
-			if len(spans) != 1 || spans[0].Attrs["rpc.grpc.status_code"] != want ||
+			spans, points := tr.Ended(), mr.Points("rpc.server.call.duration")
+			if len(spans) != 1 || spanAttr(spans[0], "rpc.grpc.status_code") != want ||
 				len(points) != 1 || points[0].Attrs["rpc.grpc.status_code"] != want {
 				t.Fatalf("wire=%s spans=%+v points=%+v", want, spans, points)
 			}
-			if (spans[0].Status == tracing.StatusError) != (tc.code != codes.Canceled) {
-				t.Errorf("server span status = %v", spans[0].Status)
+			if (spans[0].Status().Code == otelcodes.Error) != (tc.code != codes.Canceled) {
+				t.Errorf("server span status = %v", spans[0].Status().Code)
 			}
 		})
 	}
@@ -299,7 +305,7 @@ func TestClientStreamCompletion(t *testing.T) {
 		{"CreationError", codes.Canceled},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			tr, mr := tracingtest.New(), metricstest.New()
+			tr, mr := newTraceRecorder(), newMetricRecorder()
 			server := grpc.NewServer()
 			testpb.RegisterTestServiceServer(server, echoService{})
 			conn := connect(t, server, grpc.WithChainStreamInterceptor(
@@ -339,7 +345,7 @@ func TestClientStreamCompletion(t *testing.T) {
 				if _, err := stream.Recv(); err != nil {
 					t.Fatal(err)
 				}
-				if len(tr.Spans()) != 0 || len(mr.Points("rpc.client.call.duration")) != 0 {
+				if len(tr.Ended()) != 0 || len(mr.Points("rpc.client.call.duration")) != 0 {
 					t.Fatal("telemetry ended before the stream")
 				}
 				switch tc.name {
@@ -370,8 +376,8 @@ func TestClientStreamCompletion(t *testing.T) {
 				}
 			}
 			want := strconv.Itoa(int(tc.code))
-			spans, points := tr.Spans(), mr.Points("rpc.client.call.duration")
-			if len(spans) != 1 || spans[0].Attrs["rpc.grpc.status_code"] != want ||
+			spans, points := tr.Ended(), mr.Points("rpc.client.call.duration")
+			if len(spans) != 1 || spanAttr(spans[0], "rpc.grpc.status_code") != want ||
 				len(points) != 1 || points[0].Attrs["rpc.grpc.status_code"] != want {
 				t.Fatalf("want one completion with code %s: spans=%+v points=%+v", want, spans, points)
 			}
@@ -380,7 +386,7 @@ func TestClientStreamCompletion(t *testing.T) {
 }
 
 func TestServerPanicRecordsInternal(t *testing.T) {
-	tr, mr := tracingtest.New(), metricstest.New()
+	tr, mr := newTraceRecorder(), newMetricRecorder()
 	wantCode := strconv.Itoa(int(codes.Internal))
 
 	func() {
@@ -413,16 +419,82 @@ func TestServerPanicRecordsInternal(t *testing.T) {
 		})
 	}()
 
-	spans, points := tr.Spans(), mr.Points("rpc.server.call.duration")
+	spans, points := tr.Ended(), mr.Points("rpc.server.call.duration")
 	if len(spans) != 2 || len(points) != 2 {
 		t.Fatalf("spans=%+v points=%+v", spans, points)
 	}
 	for i := range 2 {
-		if spans[i].Status != tracing.StatusError || spans[i].Attrs["rpc.grpc.status_code"] != wantCode {
+		if spans[i].Status().Code != otelcodes.Error || spanAttr(spans[i], "rpc.grpc.status_code") != wantCode {
 			t.Errorf("span[%d] = %+v, want error status with code %s", i, spans[i], wantCode)
 		}
 		if points[i].Attrs["rpc.grpc.status_code"] != wantCode {
 			t.Errorf("point[%d] = %+v, want code %s", i, points[i], wantCode)
 		}
 	}
+}
+
+type traceRecorder struct {
+	*oteltrace.TracerProvider
+	oteltrace.Propagator
+	*tracetest.SpanRecorder
+}
+
+func newTraceRecorder() *traceRecorder {
+	rec := tracetest.NewSpanRecorder()
+	tp := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(rec))
+	return &traceRecorder{oteltrace.New(tp), oteltrace.NewPropagator(propagation.TraceContext{}), rec}
+}
+
+func spanAttr(span sdktrace.ReadOnlySpan, key string) string {
+	for _, a := range span.Attributes() {
+		if string(a.Key) == key {
+			return a.Value.Emit()
+		}
+	}
+	return ""
+}
+
+type metricRecorder struct {
+	mu     sync.Mutex
+	points map[string][]callPoint
+}
+
+type callPoint struct{ Attrs map[string]string }
+
+func newMetricRecorder() *metricRecorder {
+	return &metricRecorder{points: make(map[string][]callPoint)}
+}
+
+type callMeter struct {
+	metrics.Meter
+	rec *metricRecorder
+}
+
+func (r *metricRecorder) Meter(scope string) metrics.Meter {
+	return callMeter{metrics.NoopMeterProvider().Meter(scope), r}
+}
+
+func (r *metricRecorder) Points(name string) []callPoint {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.points[name])
+}
+
+type histogramFunc func(context.Context, float64, ...slog.Attr)
+
+func (f histogramFunc) Record(ctx context.Context, v float64, attrs ...slog.Attr) {
+	f(ctx, v, attrs...)
+}
+
+func (m callMeter) Histogram(name string, opts ...metrics.Option) metrics.Histogram {
+	cfg := metrics.NewConfig(opts...)
+	return histogramFunc(func(_ context.Context, _ float64, attrs ...slog.Attr) {
+		labels := make(map[string]string)
+		for _, a := range cfg.Allowed(attrs) {
+			labels[a.Key] = a.Value.String()
+		}
+		m.rec.mu.Lock()
+		defer m.rec.mu.Unlock()
+		m.rec.points[name] = append(m.rec.points[name], callPoint{labels})
+	})
 }

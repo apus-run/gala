@@ -4,17 +4,23 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
+	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
 
+	"github.com/apus-run/gala/components/observe/adapters/oteltrace"
 	"github.com/apus-run/gala/components/observe/examples/mq"
 	"github.com/apus-run/gala/components/observe/tracing"
-	"github.com/apus-run/gala/components/observe/tracing/tracingtest"
+	"go.opentelemetry.io/otel/propagation"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
+	"go.opentelemetry.io/otel/trace"
 )
 
 func TestPublishConsumePropagation(t *testing.T) {
-	tr := tracingtest.New()
+	tr := newTraceRecorder()
 	q := mq.New(1, mq.WithTracerProvider(tr), mq.WithPropagator(tr))
 
 	ctx, root := tr.Tracer("test").Start(context.Background(), "request")
@@ -32,13 +38,13 @@ func TestPublishConsumePropagation(t *testing.T) {
 	}
 	pub, published := tr.SpanByName("publish orders")
 	proc, consumed := tr.SpanByName("process orders")
-	if !published || !consumed || proc.ParentID != pub.SpanID || consumerTraceID != pub.TraceID {
+	if !published || !consumed || proc.Parent().SpanID() != pub.SpanContext().SpanID() || consumerTraceID != pub.SpanContext().TraceID().String() {
 		t.Fatalf("propagation broken: pub=%+v proc=%+v", pub, proc)
 	}
 }
 
 func TestBatchConsumeLinksUpstreams(t *testing.T) {
-	tr := tracingtest.New()
+	tr := newTraceRecorder()
 	q := mq.New(3, mq.WithTracerProvider(tr), mq.WithPropagator(tr))
 	for i := range 3 {
 		ctx, root := tr.Tracer("test").Start(context.Background(), fmt.Sprint("request-", i))
@@ -52,25 +58,25 @@ func TestBatchConsumeLinksUpstreams(t *testing.T) {
 	if err := q.ConsumeBatch(ctx, 3, func(context.Context, []mq.Message) error { return nil }); err != nil {
 		t.Fatal(err)
 	}
-	published := make(map[string]string)
-	for _, s := range tr.Spans() {
-		if s.Name == "publish orders" {
-			published[s.TraceID] = s.SpanID
+	published := make(map[trace.TraceID]trace.SpanID)
+	for _, s := range tr.Ended() {
+		if s.Name() == "publish orders" {
+			published[s.SpanContext().TraceID()] = s.SpanContext().SpanID()
 		}
 	}
 	batch, ok := tr.SpanByName("process batch")
-	if !ok || batch.ParentID != "" || batch.TraceID == worker.SpanContext().TraceID {
+	if !ok || batch.Parent().IsValid() || batch.SpanContext().TraceID().String() == worker.SpanContext().TraceID {
 		t.Fatalf("batch should start its own trace: %+v", batch)
 	}
-	if len(published) != 3 || len(batch.Links) != 3 {
-		t.Fatalf("published spans = %v, links = %+v", published, batch.Links)
+	if len(published) != 3 || len(batch.Links()) != 3 {
+		t.Fatalf("published spans = %v, links = %+v", published, batch.Links())
 	}
-	for _, link := range batch.Links {
+	for _, link := range batch.Links() {
 		sc := link.SpanContext
-		if spanID, ok := published[sc.TraceID]; !ok || spanID != sc.SpanID || sc.TraceID == batch.TraceID {
+		if spanID, ok := published[sc.TraceID()]; !ok || spanID != sc.SpanID() || sc.TraceID() == batch.SpanContext().TraceID() {
 			t.Fatalf("unexpected batch link %+v, remaining publishers: %v", sc, published)
 		}
-		delete(published, sc.TraceID)
+		delete(published, sc.TraceID())
 	}
 }
 
@@ -140,4 +146,70 @@ func TestCanceledBatchReturnsAcquiredMessages(t *testing.T) {
 			t.Fatalf("canceled before receiving any messages: %v", err)
 		}
 	})
+}
+
+type queueTracer struct {
+	*oteltrace.TracerProvider
+	oteltrace.Propagator
+	*tracetest.SpanRecorder
+}
+
+func newTraceRecorder() queueTracer {
+	rec := tracetest.NewSpanRecorder()
+	tp := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(rec))
+	return queueTracer{oteltrace.New(tp), oteltrace.NewPropagator(propagation.TraceContext{}), rec}
+}
+
+func (q queueTracer) SpanByName(name string) (sdktrace.ReadOnlySpan, bool) {
+	for _, s := range q.Ended() {
+		if s.Name() == name {
+			return s, true
+		}
+	}
+	return nil, false
+}
+
+type tenantKey struct{}
+
+// 发布端从已认证请求的上下文读取租户，把它加入本次发布的 span。
+type tenantProvider struct{ next tracing.TracerProvider }
+
+func (p tenantProvider) Tracer(scope string) tracing.Tracer {
+	return tenantTracer{p.next.Tracer(scope)}
+}
+
+func (p tenantProvider) SpanFromContext(ctx context.Context) (tracing.Span, bool) {
+	if b, ok := p.next.(tracing.ContextBridge); ok {
+		return b.SpanFromContext(ctx)
+	}
+	return nil, false
+}
+
+type tenantTracer struct{ next tracing.Tracer }
+
+func (t tenantTracer) Start(ctx context.Context, name string, opts ...tracing.SpanOption) (context.Context, tracing.Span) {
+	if id, ok := ctx.Value(tenantKey{}).(string); ok {
+		opts = append(slices.Clip(opts), tracing.WithAttrs(slog.String("tenant.id", id)))
+	}
+	return t.next.Start(ctx, name, opts...)
+}
+
+func TestPublishWithTenant(t *testing.T) {
+	rec := newTraceRecorder()
+	tp := tenantProvider{next: rec}
+	q := mq.New(1, mq.WithTracerProvider(tp), mq.WithPropagator(rec))
+	ctx := context.WithValue(t.Context(), tenantKey{}, "acme")
+	if err := q.Publish(ctx, "orders", []byte("A1")); err != nil {
+		t.Fatal(err)
+	}
+	s, ok := rec.SpanByName("publish orders")
+	if !ok {
+		t.Fatal("missing publish span")
+	}
+	for _, a := range s.Attributes() {
+		if a.Key == "tenant.id" && a.Value.AsString() == "acme" {
+			return
+		}
+	}
+	t.Fatalf("publish attributes = %v", s.Attributes())
 }

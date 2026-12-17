@@ -12,7 +12,6 @@ import (
 	"gorm.io/gorm/logger"
 
 	"github.com/apus-run/gala/components/db"
-	"github.com/apus-run/gala/components/db/internal/dbtest"
 	"github.com/apus-run/gala/components/db/internal/query"
 )
 
@@ -67,29 +66,29 @@ func TestCreateBatchLateFailureRollsBackOnlyBatch(t *testing.T) {
 
 func TestPatchExistingChecksPhysicalRowsOnWriter(t *testing.T) {
 	ctx := t.Context()
-	p := dbtest.SplitProvider(t)
+	p := splitProvider(t)
 	missing := errors.New("item not found")
-	keyed := func(id int) *gorm.DB { return query.ByID(p.DB(ctx), &dbtest.TxItem{}, gorm.ErrInvalidData, id) }
+	keyed := func(id int) *gorm.DB { return query.ByID(p.DB(ctx), &TxItem{}, gorm.ErrInvalidData, id) }
 	// Empty struct patches change no columns. Only the writer has the second row.
-	require.NoError(t, p.DB(ctx).Create(&dbtest.TxItem{ID: 2, Name: "new"}).Error)
-	require.NoError(t, query.PatchExisting(keyed(2), &dbtest.TxItem{}, missing))
-	require.ErrorIs(t, query.PatchExisting(keyed(3), &dbtest.TxItem{}, missing), missing)
-	require.NoError(t, query.PatchExisting(keyed(1), &dbtest.TxItem{Name: "applied"}, missing))
-	dbtest.AssertRoute(t, ctx, p, "applied", db.WithMaster())
-	dbtest.AssertRoute(t, ctx, p, "replica")
+	require.NoError(t, p.DB(ctx).Create(&TxItem{ID: 2, Name: "new"}).Error)
+	require.NoError(t, query.PatchExisting(keyed(2), &TxItem{}, missing))
+	require.ErrorIs(t, query.PatchExisting(keyed(3), &TxItem{}, missing), missing)
+	require.NoError(t, query.PatchExisting(keyed(1), &TxItem{Name: "applied"}, missing))
+	assertRoute(t, ctx, p, "applied", db.WithMaster())
+	assertRoute(t, ctx, p, "replica")
 
 	for _, tc := range []struct {
 		id   int
 		want bool
 	}{{1, true}, {3, false}} {
-		exists, err := query.KeyExists[dbtest.TxItem](keyed(tc.id).Group("name").Having("COUNT(*) >= ?", 1))
+		exists, err := query.KeyExists[TxItem](keyed(tc.id).Group("name").Having("COUNT(*) >= ?", 1))
 		require.NoError(t, err)
 		require.Equal(t, tc.want, exists)
 	}
 	failure := errors.New("writer unavailable")
 	root, _ := db.Unwrap(p)
 	require.NoError(t, root.Callback().Query().Before("gorm:query").Register("test:refuse_probe", func(tx *gorm.DB) { tx.AddError(failure) }))
-	require.ErrorIs(t, query.PatchExisting(keyed(2), &dbtest.TxItem{}, missing), failure)
+	require.ErrorIs(t, query.PatchExisting(keyed(2), &TxItem{}, missing), failure)
 }
 
 func TestInvalidKeyAndPatch(t *testing.T) {

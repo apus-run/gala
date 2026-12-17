@@ -79,6 +79,9 @@ func NewDiscovery(client rdb.Cmdable, opts ...DiscoveryOption) (*Discovery, erro
 	if client == nil {
 		return nil, errors.New("registry/redis: nil client")
 	}
+	if scriptsErr != nil {
+		return nil, scriptsErr
+	}
 	d := &Discovery{
 		client: client,
 

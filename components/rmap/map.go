@@ -52,6 +52,7 @@ import (
 
 	"github.com/redis/go-redis/v9"
 
+	"github.com/apus-run/gala/components/rdb/script"
 	"github.com/apus-run/gala/pkg/safego"
 )
 
@@ -61,26 +62,17 @@ type (
 	// update it.
 	// Map 是元素变更时发出事件的复制 map。多个进程可加入同名复制 map 并更新它.
 	Map struct {
-		Name                 string
-		chankey              string           // Redis pubsub channel name | Redis pub/sub 频道名
-		hashkey              string           // Redis hash key | Redis hash 键
-		msgch                <-chan any       // channel to receive map updates | 接收 map 更新的频道
-		chans                []chan EventKind // channels to send notifications | 发送通知的频道列表
-		done                 chan struct{}    // channel to signal shutdown | 通知关闭的频道
-		wait                 sync.WaitGroup   // wait for read goroutine to exit | 等待读 goroutine 退出
-		sub                  *redis.PubSub    // subscription to map updates | map 更新的订阅
-		rdb                  *redis.Client
-		setScript            *redis.Script
-		testAndSetScript     *redis.Script
-		setIfNotExistsScript *redis.Script
-		incrScript           *redis.Script
-		appendScript         *redis.Script
-		appendUniqueScript   *redis.Script
-		removeScript         *redis.Script
-		delScript            *redis.Script
-		testAndDelScript     *redis.Script
-		testAndResetScript   *redis.Script
-		resetScript          *redis.Script
+		Name    string
+		chankey string           // Redis pubsub channel name | Redis pub/sub 频道名
+		hashkey string           // Redis hash key | Redis hash 键
+		msgch   <-chan any       // channel to receive map updates | 接收 map 更新的频道
+		chans   []chan EventKind // channels to send notifications | 发送通知的频道列表
+		done    chan struct{}    // channel to signal shutdown | 通知关闭的频道
+		wait    sync.WaitGroup   // wait for read goroutine to exit | 等待读 goroutine 退出
+		sub     *redis.PubSub    // subscription to map updates | map 更新的订阅
+		rdb     *redis.Client
+		writes  redis.Scripter           // Bound once to the same client for all mutations.
+		scripts map[string]*redis.Script // Read-only, shared by all joined maps.
 
 		lock    sync.RWMutex
 		content map[string]string
@@ -122,6 +114,9 @@ const (
 //
 // Clients should call Close before exiting to stop updates and release
 // resources resulting in a read-only point-in-time copy.
+// Each mutation uses EVALSHA once. Only an unwrapped script.ErrNoScript
+// with no result and a live context triggers a refresh for future calls.
+// A wrapped error is diagnostic only. The mutation is never replayed.
 // Join 取回指定名字复制 map 的内容并订阅更新。同名加入复制 map 的所有节点最终一致。
 // 客户端可调用返回 Map 的 Map 方法获取内容副本，并通过 Subscribe 订阅内容变更通知
 // （注意多次远端变更可能合并为一次通知）。返回的 Map 可安全并发使用。
@@ -134,24 +129,18 @@ func Join(ctx context.Context, name string, rdb *redis.Client) (*Map, error) {
 		return nil, ctx.Err()
 	}
 
+	if loadErr != nil {
+		return nil, fmt.Errorf("rmap: load embedded scripts: %w", loadErr)
+	}
 	sm := &Map{
-		Name:                 name,
-		chankey:              fmt.Sprintf("map:%s:updates", name),
-		hashkey:              fmt.Sprintf("map:%s:content", name),
-		done:                 make(chan struct{}),
-		rdb:                  rdb,
-		content:              make(map[string]string),
-		setScript:            luaSet,
-		testAndSetScript:     luaTestAndSet,
-		setIfNotExistsScript: luaSetIfNotExists,
-		incrScript:           luaIncr,
-		appendScript:         luaAppend,
-		appendUniqueScript:   luaAppendUnique,
-		removeScript:         luaRemove,
-		delScript:            luaDelete,
-		testAndDelScript:     luaTestAndDel,
-		testAndResetScript:   luaTestAndReset,
-		resetScript:          luaReset,
+		Name:    name,
+		chankey: fmt.Sprintf("map:%s:updates", name),
+		hashkey: fmt.Sprintf("map:%s:content", name),
+		done:    make(chan struct{}),
+		rdb:     rdb,
+		writes:  script.NoRetry(rdb),
+		content: make(map[string]string),
+		scripts: mapScripts,
 	}
 	if err := sm.init(ctx); err != nil {
 		return nil, err
@@ -265,7 +254,7 @@ func (sm *Map) GetValues(key string) ([]string, bool) {
 // Redis 操作出错。
 // 示例：Set(ctx, "color", "blue") 会把 "color" 设为 "blue" 并返回旧值（若有）.
 func (sm *Map) Set(ctx context.Context, key, value string) (string, error) {
-	prev, err := sm.runLuaScript(ctx, "set", sm.setScript, key, value)
+	prev, err := sm.runLuaScript(ctx, "set", key, value)
 	if err != nil {
 		return "", err
 	}
@@ -333,7 +322,7 @@ func (sm *Map) SetAndWait(ctx context.Context, key, value string) (string, error
 // Returns true if the value was set, false if the key already existed.
 // SetIfNotExists 仅在 key 不存在时设置值。设置成功返回 true，key 已存在返回 false.
 func (sm *Map) SetIfNotExists(ctx context.Context, key, value string) (bool, error) {
-	v, err := sm.runLuaScript(ctx, "setIfNotExists", sm.setIfNotExistsScript, key, value)
+	v, err := sm.runLuaScript(ctx, "setIfNotExists", key, value)
 	if err != nil {
 		return false, err
 	}
@@ -355,7 +344,7 @@ func (sm *Map) SetIfNotExists(ctx context.Context, key, value string) (bool, err
 // 示例：TestAndSet(ctx, "color", "red", "blue") 仅在 "color" 当前值为 "red" 时设为
 // "blue"，并返回旧值.
 func (sm *Map) TestAndSet(ctx context.Context, key, test, value string) (string, error) {
-	prev, err := sm.runLuaScript(ctx, "testAndSet", sm.testAndSetScript, key, test, value)
+	prev, err := sm.runLuaScript(ctx, "testAndSet", key, test, value)
 	if err != nil {
 		return "", err
 	}
@@ -380,7 +369,7 @@ func (sm *Map) TestAndSet(ctx context.Context, key, test, value string) (string,
 // key 为空；key 含等号；值不是整数；Redis 操作出错。
 // 示例：Inc(ctx, "counter", 1) 把 "counter" 加 1 并返回新值.
 func (sm *Map) Inc(ctx context.Context, key string, delta int) (int, error) {
-	res, err := sm.runLuaScript(ctx, "incr", sm.incrScript, key, delta)
+	res, err := sm.runLuaScript(ctx, "incr", key, delta)
 	if err != nil {
 		return 0, err
 	}
@@ -407,7 +396,7 @@ func (sm *Map) Inc(ctx context.Context, key string, delta int) (int, error) {
 // 既有水果列表并返回更新后的列表.
 func (sm *Map) AppendValues(ctx context.Context, key string, items ...string) ([]string, error) {
 	sitems := strings.Join(items, ",")
-	res, err := sm.runLuaScript(ctx, "append", sm.appendScript, key, sitems)
+	res, err := sm.runLuaScript(ctx, "append", key, sitems)
 	if err != nil {
 		return nil, err
 	}
@@ -434,7 +423,7 @@ func (sm *Map) AppendValues(ctx context.Context, key string, items ...string) ([
 // 更新后的列表.
 func (sm *Map) AppendUniqueValues(ctx context.Context, key string, items ...string) ([]string, error) {
 	sitems := strings.Join(items, ",")
-	res, err := sm.runLuaScript(ctx, "appendUnique", sm.appendUniqueScript, key, sitems)
+	res, err := sm.runLuaScript(ctx, "appendUnique", key, sitems)
 	if err != nil {
 		return nil, err
 	}
@@ -471,7 +460,7 @@ func (sm *Map) AppendUniqueValues(ctx context.Context, key string, items ...stri
 // "apple", "cherry") 返回 (["banana"], true, nil)，Redis 中的值更新为 "banana".
 func (sm *Map) RemoveValues(ctx context.Context, key string, items ...string) ([]string, bool, error) {
 	sitems := strings.Join(items, ",")
-	res, err := sm.runLuaScript(ctx, "remove", sm.removeScript, key, sitems)
+	res, err := sm.runLuaScript(ctx, "remove", key, sitems)
 	if err != nil {
 		return nil, false, err
 	}
@@ -499,7 +488,7 @@ func (sm *Map) RemoveValues(ctx context.Context, key string, items ...string) ([
 // Redis 操作出错.
 // 示例：Delete(ctx, "color") 删除 "color" key 并返回其旧值（若有）.
 func (sm *Map) Delete(ctx context.Context, key string) (string, error) {
-	prev, err := sm.runLuaScript(ctx, "delete", sm.delScript, key)
+	prev, err := sm.runLuaScript(ctx, "delete", key)
 	if err != nil {
 		return "", err
 	}
@@ -523,7 +512,7 @@ func (sm *Map) Delete(ctx context.Context, key string) (string, error) {
 // key 为空；key 含等号；Redis 操作出错.
 // 示例：TestAndDelete(ctx, "color", "blue") 仅在 "color" 当前值为 "blue" 时删除并返回旧值.
 func (sm *Map) TestAndDelete(ctx context.Context, key, test string) (string, error) {
-	prev, err := sm.runLuaScript(ctx, "testAndDelete", sm.testAndDelScript, key, test)
+	prev, err := sm.runLuaScript(ctx, "testAndDelete", key, test)
 	if err != nil {
 		return "", err
 	}
@@ -537,7 +526,7 @@ func (sm *Map) TestAndDelete(ctx context.Context, key, test string) (string, err
 // after the map is closed.
 // Reset 清空 map 内容。Reset 是 map 关闭后唯一可调用的方法.
 func (sm *Map) Reset(ctx context.Context) error {
-	_, err := sm.runLuaScript(ctx, "reset", sm.resetScript, "*")
+	_, err := sm.runLuaScript(ctx, "reset", "*")
 	return err
 }
 
@@ -572,7 +561,7 @@ func (sm *Map) TestAndReset(ctx context.Context, keys, tests []string) (bool, er
 	for i, t := range tests {
 		args[len(keys)+i+1] = t
 	}
-	res, err := sm.runLuaScript(ctx, "testAndReset", sm.testAndResetScript, args...)
+	res, err := sm.runLuaScript(ctx, "testAndReset", args...)
 	if err != nil {
 		return false, err
 	}
@@ -603,24 +592,8 @@ func (sm *Map) Close() {
 
 // init initializes the map | init 初始化 map.
 func (sm *Map) init(ctx context.Context) error {
-	// Make sure scripts are cached.
-	// 确保 Lua 脚本已缓存.
-	for _, script := range []*redis.Script{
-		sm.appendScript,
-		sm.appendUniqueScript,
-		sm.delScript,
-		sm.incrScript,
-		sm.removeScript,
-		sm.resetScript,
-		sm.setScript,
-		sm.testAndDelScript,
-		sm.testAndResetScript,
-		sm.testAndSetScript,
-		sm.setIfNotExistsScript,
-	} {
-		if err := script.Load(ctx, sm.rdb).Err(); err != nil {
-			return fmt.Errorf("rmap: %s failed to load Lua scripts: %w", sm.Name, err)
-		}
+	if err := sources.Preload(ctx, sm.rdb, sources.Names()); err != nil {
+		return fmt.Errorf("rmap: %s failed to load Lua scripts: %w", sm.Name, err)
 	}
 
 	// Subscribe before reading the hash so updates during the snapshot are queued.
@@ -774,7 +747,7 @@ func (sm *Map) validateKey(name, key string) error {
 
 // runLuaScript runs the given Lua script, the first argument must be the key.
 // runLuaScript 运行给定 Lua 脚本，第一个参数必须是 key。关闭后仅允许 reset.
-func (sm *Map) runLuaScript(ctx context.Context, name string, script *redis.Script, args ...any) (any, error) {
+func (sm *Map) runLuaScript(ctx context.Context, name string, args ...any) (any, error) {
 	sm.lock.RLock()
 	if sm.closing && name != "reset" {
 		sm.lock.RUnlock()
@@ -785,12 +758,23 @@ func (sm *Map) runLuaScript(ctx context.Context, name string, script *redis.Scri
 	if err := sm.validateKey(name, key); err != nil {
 		return nil, err
 	}
-	res, err := script.EvalSha(ctx, sm.rdb, []string{sm.hashkey, sm.chankey}, args...).Result()
-	if err != nil && err != redis.Nil {
-		return nil, fmt.Errorf("rmap: %s failed to run %q for key %s: %w", sm.Name, name, key, err)
+	sc, ok := sm.scripts[name]
+	if !ok {
+		return nil, fmt.Errorf("rmap: no Lua script for %q", name)
 	}
-
-	return res, nil
+	keys := []string{sm.hashkey, sm.chankey}
+	res, err := sc.EvalSha(ctx, sm.writes, keys, args...).Result()
+	if err == nil || err == redis.Nil {
+		return res, nil
+	}
+	// A wrapper can carry business policy. Do not infer a cache miss from
+	// one of its causes, or replay a write whose outcome is unknown.
+	if res == nil && ctx.Err() == nil && err == script.ErrNoScript {
+		if loadErr := sources.Preload(ctx, sm.rdb, []string{"lua/" + name + ".lua"}); loadErr != nil {
+			err = errors.Join(err, fmt.Errorf("reload %q: %w", name, loadErr))
+		}
+	}
+	return nil, fmt.Errorf("rmap: %s failed to run %q for key %s: %w", sm.Name, name, key, err)
 }
 
 // reconnect refreshes the snapshot after a lost subscription. Backoff must

@@ -7,18 +7,42 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"reflect"
 	"strings"
 	"syscall"
 	"testing"
 
-	gomail "github.com/wneessen/go-mail"
-
 	"github.com/apus-run/gala/components/mail"
-	"github.com/apus-run/gala/components/mail/mailtest"
+	gomail "github.com/wneessen/go-mail"
 )
 
+type clientSpec struct {
+	MessageID string
+	Err       error
+	Called    *bool
+}
+
+func validMessage() mail.Message {
+	return mail.Message{
+		From:    mail.Address{Name: "Gala", Email: "hello@example.com"},
+		To:      []mail.Address{{Name: "收件人", Email: "to@example.com"}},
+		Cc:      []mail.Address{{Email: "cc@example.com"}},
+		Bcc:     []mail.Address{{Email: "bcc@example.com"}},
+		ReplyTo: &mail.Address{Email: "reply@example.com"},
+		Subject: "契约测试",
+		Text:    "text body",
+		HTML:    `<strong>html body</strong> <img src="cid:logo">`,
+		Headers: map[string]string{"X-Entity-Ref-ID": "abc"},
+		Tags:    map[string]string{"kind": "contract"},
+		Attachments: []mail.Attachment{
+			{Filename: "a.txt", ContentType: "text/plain", Content: []byte("hello")},
+			{Filename: "logo.png", ContentType: "image/png", ContentID: "logo", Content: []byte{0x89, 'P', 'N', 'G'}},
+		},
+	}
+}
+
 type fakeDialer struct {
-	spec     mailtest.ClientSpec
+	spec     clientSpec
 	dialErr  error
 	closeErr error
 
@@ -57,7 +81,7 @@ func (s *fakeSession) Close() error {
 
 // newTestSender 遵循 SPEC §9.1 的工厂规则：spec.MessageID 非空时注入
 // 确定性生成器，为空时用默认生成器（避免空 ID 在建连前被拒）。
-func newTestSender(t *testing.T, spec mailtest.ClientSpec, options ...Option) (*Sender, *fakeDialer) {
+func newTestSender(t *testing.T, spec clientSpec, options ...Option) (*Sender, *fakeDialer) {
 	t.Helper()
 	client := &fakeDialer{spec: spec}
 	if spec.MessageID != "" {
@@ -83,16 +107,6 @@ func renderLastMessage(t *testing.T, client *fakeDialer) string {
 	return buf.String()
 }
 
-func TestSenderContract(t *testing.T) {
-	mailtest.RunSenderContract(t, mailtest.SenderFactory{
-		Provider: Provider,
-		New: func(t *testing.T, spec mailtest.ClientSpec) mail.Sender {
-			sender, _ := newTestSender(t, spec)
-			return sender
-		},
-	})
-}
-
 func TestNewValidation(t *testing.T) {
 	if _, err := New(nil); err == nil {
 		t.Fatal("New(nil) must fail")
@@ -105,13 +119,43 @@ func TestNewValidation(t *testing.T) {
 	}
 }
 
-func TestRenderedMessage(t *testing.T) {
-	sender, client := newTestSender(t, mailtest.ClientSpec{MessageID: "msg-render@example.org"})
+func TestRejectedBeforeDial(t *testing.T) {
+	sender, client := newTestSender(t, clientSpec{})
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := sender.Send(ctx, validMessage()); !errors.Is(err, context.Canceled) || mail.MayHaveBeenAccepted(err) {
+		t.Fatalf("canceled dial: %v", err)
+	}
+	expired, stop := context.WithTimeout(t.Context(), 0)
+	defer stop()
+	if _, err := sender.Send(expired, validMessage()); !errors.Is(err, context.DeadlineExceeded) || mail.MayHaveBeenAccepted(err) {
+		t.Fatalf("expired dial: %v", err)
+	}
+	msg := validMessage()
+	msg.Subject = "subject\r\nBcc: injected@example.com"
+	if _, err := sender.Send(t.Context(), msg); !errors.Is(err, mail.ErrInvalidMessage) {
+		t.Fatalf("unsafe header: %v", err)
+	}
+	msg = validMessage()
+	msg.Attachments[0].Filename = "invoice.pdf\r\nX-Extra: 1"
+	if _, err := sender.Send(t.Context(), msg); !errors.Is(err, mail.ErrInvalidMessage) {
+		t.Fatalf("unsafe MIME filename: %v", err)
+	}
+	if client.dialed {
+		t.Fatal("dialed SMTP before validation")
+	}
+}
 
-	msg := mailtest.ValidMessage()
+func TestRenderedMessage(t *testing.T) {
+	sender, client := newTestSender(t, clientSpec{MessageID: "msg-render@example.org"})
+
+	msg := validMessage()
 	receipt, err := sender.Send(context.Background(), msg)
 	if err != nil {
 		t.Fatalf("Send: %v", err)
+	}
+	if receipt.Provider != Provider || !reflect.DeepEqual(msg, validMessage()) {
+		t.Fatalf("receipt=%+v or message changed", receipt)
 	}
 	rendered := renderLastMessage(t, client)
 
@@ -172,8 +216,8 @@ func TestBodyMapping(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			sender, client := newTestSender(t, mailtest.ClientSpec{MessageID: "id-1"})
-			msg := mailtest.ValidMessage()
+			sender, client := newTestSender(t, clientSpec{MessageID: "id-1"})
+			msg := validMessage()
 			tc.mutate(&msg)
 			if _, err := sender.Send(context.Background(), msg); err != nil {
 				t.Fatalf("Send: %v", err)
@@ -195,8 +239,8 @@ func TestBodyMapping(t *testing.T) {
 
 func TestMessageIDGeneration(t *testing.T) {
 	t.Run("default generator produces a usable id", func(t *testing.T) {
-		sender, client := newTestSender(t, mailtest.ClientSpec{})
-		receipt, err := sender.Send(context.Background(), mailtest.ValidMessage())
+		sender, client := newTestSender(t, clientSpec{})
+		receipt, err := sender.Send(context.Background(), validMessage())
 		if err != nil {
 			t.Fatalf("Send: %v", err)
 		}
@@ -221,7 +265,7 @@ func TestMessageIDGeneration(t *testing.T) {
 			if err != nil {
 				t.Fatalf("New: %v", err)
 			}
-			_, err = sender.Send(context.Background(), mailtest.ValidMessage())
+			_, err = sender.Send(context.Background(), validMessage())
 			if !errors.Is(err, mail.ErrInvalidMessage) {
 				t.Fatalf("want ErrInvalidMessage, got %v", err)
 			}
@@ -277,8 +321,8 @@ func TestProviderValidation(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			called := false
-			sender, client := newTestSender(t, mailtest.ClientSpec{Called: &called})
-			msg := mailtest.ValidMessage()
+			sender, client := newTestSender(t, clientSpec{Called: &called})
+			msg := validMessage()
 			tt.mutate(&msg)
 
 			_, err := sender.Send(context.Background(), msg)
@@ -296,7 +340,7 @@ func TestProviderValidation(t *testing.T) {
 		for i := range to {
 			to[i] = mail.Address{Email: "to@example.com"}
 		}
-		msg := mailtest.ValidMessage()
+		msg := validMessage()
 		msg.To = to
 		msg.Cc = nil
 		msg.Bcc = nil
@@ -305,7 +349,7 @@ func TestProviderValidation(t *testing.T) {
 			strings.Repeat("n", maxTagPartLength): strings.Repeat("v", maxTagPartLength),
 		}
 
-		sender, _ := newTestSender(t, mailtest.ClientSpec{MessageID: "id-1"})
+		sender, _ := newTestSender(t, clientSpec{MessageID: "id-1"})
 		if _, err := sender.Send(context.Background(), msg); err != nil {
 			t.Fatalf("boundary-valid message: %v", err)
 		}
@@ -314,7 +358,7 @@ func TestProviderValidation(t *testing.T) {
 
 func TestMessageBudget(t *testing.T) {
 	called := false
-	sender, client := newTestSender(t, mailtest.ClientSpec{Called: &called}, WithMaxMessageBytes(64))
+	sender, client := newTestSender(t, clientSpec{Called: &called}, WithMaxMessageBytes(64))
 
 	msg := mail.Message{
 		From: mail.Address{Email: "a@example.com"},
@@ -358,9 +402,9 @@ func assertClassification(t *testing.T, err error, code string, transient bool, 
 func TestDialErrorClassification(t *testing.T) {
 	dial := func(t *testing.T, dialErr error) error {
 		t.Helper()
-		sender, client := newTestSender(t, mailtest.ClientSpec{MessageID: "id-1"})
+		sender, client := newTestSender(t, clientSpec{MessageID: "id-1"})
 		client.dialErr = dialErr
-		_, err := sender.Send(context.Background(), mailtest.ValidMessage())
+		_, err := sender.Send(context.Background(), validMessage())
 		if err == nil {
 			t.Fatal("want error")
 		}
@@ -406,8 +450,8 @@ func TestDialErrorClassification(t *testing.T) {
 func TestSendErrorClassification(t *testing.T) {
 	send := func(t *testing.T, sendErr error) error {
 		t.Helper()
-		sender, client := newTestSender(t, mailtest.ClientSpec{MessageID: "id-1", Err: sendErr})
-		_, err := sender.Send(context.Background(), mailtest.ValidMessage())
+		sender, client := newTestSender(t, clientSpec{MessageID: "id-1", Err: sendErr})
+		_, err := sender.Send(context.Background(), validMessage())
 		if err == nil {
 			t.Fatal("want error")
 		}
@@ -415,6 +459,14 @@ func TestSendErrorClassification(t *testing.T) {
 			t.Fatal("connection must be closed after a send failure")
 		}
 		return err
+	}
+
+	for cause, code := range map[error]string{context.Canceled: "canceled", context.DeadlineExceeded: "deadline_exceeded"} {
+		err := send(t, fmt.Errorf("SMTP DATA: %w", cause))
+		assertClassification(t, err, code, cause == context.DeadlineExceeded, mail.SendOutcomeUnknown)
+		if !errors.Is(err, cause) {
+			t.Fatalf("send lost %v: %v", cause, err)
+		}
 	}
 
 	// SendError 字面量的 isTemp 不可导出（恒 false）；瞬态真值分支由
@@ -476,10 +528,10 @@ func TestSendErrorClassification(t *testing.T) {
 
 func TestCloseHandling(t *testing.T) {
 	t.Run("close failure after successful send is swallowed", func(t *testing.T) {
-		sender, client := newTestSender(t, mailtest.ClientSpec{MessageID: "id-1"})
+		sender, client := newTestSender(t, clientSpec{MessageID: "id-1"})
 		client.closeErr = errors.New("quit failed")
 
-		receipt, err := sender.Send(context.Background(), mailtest.ValidMessage())
+		receipt, err := sender.Send(context.Background(), validMessage())
 		if err != nil {
 			t.Fatalf("close failure must not fail an accepted send: %v", err)
 		}
@@ -490,10 +542,10 @@ func TestCloseHandling(t *testing.T) {
 
 	t.Run("send failure wins over close failure", func(t *testing.T) {
 		sentinel := errors.New("rcpt rejected")
-		sender, client := newTestSender(t, mailtest.ClientSpec{MessageID: "id-1", Err: sentinel})
+		sender, client := newTestSender(t, clientSpec{MessageID: "id-1", Err: sentinel})
 		client.closeErr = errors.New("quit failed")
 
-		_, err := sender.Send(context.Background(), mailtest.ValidMessage())
+		_, err := sender.Send(context.Background(), validMessage())
 		if !errors.Is(err, sentinel) {
 			t.Fatalf("want the send error, got %v", err)
 		}

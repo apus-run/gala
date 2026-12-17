@@ -9,10 +9,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	mcpclient "github.com/mark3labs/mcp-go/client"
@@ -758,5 +760,82 @@ func TestRequestLimitsAndOriginPolicy(t *testing.T) {
 				t.Fatalf("status = %d, want %d", rec.Code, tc.want)
 			}
 		})
+	}
+}
+
+func TestRequestReadTimeoutAndBodyErrors(t *testing.T) {
+	const timeout = 3 * time.Second
+	srv := NewServer("read", "1", WithType(ServerTypeHTTP),
+		WithRequestReadTimeout(timeout), WithRequestReadTimeout(0), WithRequestReadTimeout(-1))
+	t.Cleanup(func() { _ = srv.Close() })
+	if srv.srv.ReadTimeout != timeout || srv.requestReadTimeout != timeout {
+		t.Fatalf("listener timeout %v, mounted timeout %v, want %v", srv.srv.ReadTimeout, srv.requestReadTimeout, timeout)
+	}
+	for _, tc := range []struct {
+		name string
+		err  error
+		want int
+	}{
+		{"deadline", os.ErrDeadlineExceeded, http.StatusRequestTimeout},
+		{"truncated body", io.ErrUnexpectedEOF, http.StatusBadRequest},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := io.MultiReader(strings.NewReader(`{"jsonrpc":`), iotest.ErrReader(tc.err))
+			req := httptest.NewRequest(http.MethodPost, "/mcp", body)
+			rec := httptest.NewRecorder()
+			srv.ServeHTTP(rec, req)
+			if rec.Code != tc.want || strings.TrimSpace(rec.Body.String()) != http.StatusText(tc.want) {
+				t.Fatalf("response = %d %q, want %d and its status text", rec.Code, rec.Body.String(), tc.want)
+			}
+		})
+	}
+}
+
+func TestSSETracksResourceAndPromptAfterPost(t *testing.T) {
+	srv := NewServer("legacy", "1", WithType(ServerTypeSSE))
+	t.Cleanup(func() { _ = srv.Close() })
+	inFlight := func() int {
+		srv.mu.Lock()
+		defer srv.mu.Unlock()
+		return srv.inFlight
+	}
+	var calls []string
+	srv.AddResource(mcp.NewResource("test://status", "Status"), func(ctx context.Context, r mcp.ReadResourceRequest) ([]mcp.ResourceContents, error) {
+		if inFlight() != 1 || ctx.Err() != nil {
+			t.Error("resource handler is not tracked as an active request")
+		}
+		calls = append(calls, "resource")
+		return []mcp.ResourceContents{mcp.TextResourceContents{URI: r.Params.URI, Text: "ready"}}, nil
+	})
+	srv.AddPrompt(mcp.NewPrompt("status"), func(ctx context.Context, _ mcp.GetPromptRequest) (*mcp.GetPromptResult, error) {
+		if inFlight() != 1 || ctx.Err() != nil {
+			t.Error("prompt handler is not tracked as an active request")
+		}
+		calls = append(calls, "prompt")
+		return mcp.NewGetPromptResult("status", nil), nil
+	})
+	// The legacy transport acknowledges POST before handing the message to
+	// the SDK. Deliver it directly to exercise that second admission check.
+	messages := []json.RawMessage{
+		json.RawMessage(`{"jsonrpc":"2.0","id":1,"method":"resources/read","params":{"uri":"test://status"}}`),
+		json.RawMessage(`{"jsonrpc":"2.0","id":2,"method":"prompts/get","params":{"name":"status"}}`),
+	}
+	for _, msg := range messages {
+		resp := srv.HandleMessage(t.Context(), msg)
+		if _, ok := resp.(mcp.JSONRPCResponse); !ok || inFlight() != 0 {
+			t.Fatalf("unexpected response or undrained request: %+v", resp)
+		}
+	}
+	if err := srv.Stop(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	for _, msg := range messages {
+		resp := srv.HandleMessage(t.Context(), msg)
+		if _, ok := resp.(mcp.JSONRPCError); !ok || inFlight() != 0 {
+			t.Fatalf("late request not rejected: %+v", resp)
+		}
+	}
+	if !slices.Equal(calls, []string{"resource", "prompt"}) {
+		t.Fatalf("handler calls = %v", calls)
 	}
 }

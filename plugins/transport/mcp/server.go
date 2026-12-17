@@ -279,6 +279,8 @@ type Server struct {
 	ready             chan struct{}
 	readyOnce         sync.Once
 	middlewares       []MiddlewareFunc
+	authorizers       []ToolAuthorizer
+	taskInputs        sync.Map // tool name -> *inputFields (SDK GetTool omits native tasks)
 	address           string
 	endpoint          *url.URL
 	explicitEndpoint  bool
@@ -319,6 +321,12 @@ func NewServer(name, version string, opts ...ServerOption) *Server {
 		}
 	}
 	srvOpts := srv.srvOpts
+	if len(srv.authorizers) != 0 {
+		srvOpts = append([]mcpserver.ServerOption{
+			mcpserver.WithToolHandlerMiddleware(srv.authorizeTool),
+		}, srvOpts...)
+		srvOpts = append(srvOpts, srv.installTaskAdmission, mcpserver.WithToolHandlerMiddleware(checkAuthorizedCall))
+	}
 	if srv.serverType == ServerTypeSSE {
 		// The legacy SDK acknowledges POST before running the MCP handler.
 		srvOpts = append([]mcpserver.ServerOption{
@@ -336,8 +344,8 @@ func NewServer(name, version string, opts ...ServerOption) *Server {
 	srv.MCPServer = mcpserver.NewMCPServer(name, version, srvOpts...)
 
 	var handler http.Handler = http.HandlerFunc(srv.serveTransport)
-	for i := len(srv.middlewares) - 1; i >= 0; i-- {
-		if wrapped := srv.middlewares[i](handler); wrapped != nil {
+	for _, wrap := range slices.Backward(srv.middlewares) {
+		if wrapped := wrap(handler); wrapped != nil {
 			handler = wrapped
 		}
 	}

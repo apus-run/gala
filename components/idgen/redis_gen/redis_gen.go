@@ -6,12 +6,14 @@ package redis_gen
 
 import (
 	"context"
+	"embed"
 	"errors"
 	"fmt"
 	"math/rand/v2"
 	"strings"
 
 	"github.com/apus-run/gala/components/idgen"
+	"github.com/apus-run/gala/components/rdb/script"
 	"github.com/redis/go-redis/v9"
 )
 
@@ -28,43 +30,17 @@ const maxMillis int64 = (1<<31)*1000 - 1
 // ErrStateMissing 防止静默重建丢失的分配历史。
 var ErrStateMissing = errors.New("idgen/redis: allocation state missing; explicit initialization required")
 
-// Allocate an interval in a persistent (millisecond, sequence) space. Redis
-// TIME supplies wall time; retained progress handles rollback and restarts.
-// Never encode a full 64-bit ID in Lua, whose numbers cannot represent it.
-// allocate 在持久的（毫秒，序列）空间里分配区间。墙钟来自 Redis TIME；
-// 保留的进度可应对回拨与重启。绝不能在 Lua 里编码完整 64 位 ID——
-// 其数值类型无法精确表示。
-const allocate = `
-local count = tonumber(ARGV[1])
-local limit = tonumber(ARGV[2])
-local clock = redis.call('TIME')
-local ms = tonumber(clock[1]) * 1000 + math.floor(tonumber(clock[2]) / 1000)
-local seq = 0
-local state = redis.call('HMGET', KEYS[1], 'ms', 'seq')
-if not state[1] and not state[2] and redis.call('EXISTS', KEYS[1]) == 0 then
- return redis.error_reply('IDGEN_STATE_MISSING')
-end
-if state[1] or state[2] then
- local lastms, lastseq = tonumber(state[1]), tonumber(state[2])
- if not lastms or not lastseq or lastms < 0 or lastms > limit or lastms ~= math.floor(lastms)
-    or lastseq < 0 or lastseq > 255 or lastseq ~= math.floor(lastseq) then
-  return redis.error_reply('invalid allocation state')
- end
- if ms <= lastms then ms = lastms; seq = lastseq + 1 end
-elseif redis.call('EXISTS', KEYS[1]) == 1 then
- return redis.error_reply('invalid allocation state')
-end
-if redis.call('PTTL', KEYS[1]) >= 0 then
- return redis.error_reply('allocation state must not expire')
-end
-ms = ms + math.floor(seq / 256)
-seq = seq % 256
-local last = seq + count - 1
-local endms = ms + math.floor(last / 256)
-if ms < 0 or endms > limit then return redis.error_reply('timestamp exhausted') end
-redis.call('HSET', KEYS[1], 'ms', endms, 'seq', last % 256)
-return {ms, seq}
-`
+//go:embed lua/*.lua
+var luaFiles embed.FS
+
+const (
+	// Allocate in (millisecond, sequence) space. Redis TIME handles clock skew.
+	// Lua numbers cannot represent every 64-bit ID. Assemble the IDs in Go.
+	allocateFile   = "lua/allocate.lua"
+	initializeFile = "lua/initialize.lua"
+)
+
+var scripts, scriptsErr = script.ReadFS(luaFiles, allocateFile, initializeFile)
 
 // NewIDGenerator constructs a concurrent-safe generator. srvIDs are 14-bit
 // partitions, not exclusive machine leases: different processes may share them.
@@ -84,6 +60,9 @@ func NewIDGenerator(client *redis.Client, srvIDs []int64) (idgen.IDGenerator, er
 		if n < 0 || n > 0x3fff {
 			return nil, fmt.Errorf("idgen/redis: invalid server ID %d", n)
 		}
+	}
+	if scriptsErr != nil {
+		return nil, fmt.Errorf("idgen/redis: load scripts: %w", scriptsErr)
 	}
 	return &generator{cli: client, srvIDs: append([]int64(nil), srvIDs...)}, nil
 }
@@ -114,7 +93,7 @@ func (g *generator) GenMultiIDs(ctx context.Context, count int) ([]int64, error)
 		return []int64{}, nil
 	}
 	server := g.srvIDs[rand.IntN(len(g.srvIDs))]
-	start, err := g.cli.Eval(ctx, allocate, []string{stateKey(server)}, count, maxMillis).Int64Slice()
+	start, err := g.cli.Eval(ctx, scripts[allocateFile], []string{stateKey(server)}, count, maxMillis).Int64Slice()
 	if err != nil {
 		if strings.TrimPrefix(err.Error(), "ERR ") == "IDGEN_STATE_MISSING" {
 			return nil, ErrStateMissing
@@ -143,12 +122,6 @@ func stateKey(server int64) string {
 	return fmt.Sprintf("id_generator:v2:%d", server)
 }
 
-const initialize = `
-if redis.call('EXISTS', KEYS[1]) == 1 then return redis.error_reply('idgen/redis: state already exists') end
-redis.call('HSET', KEYS[1], 'ms', ARGV[1], 'seq', ARGV[2])
-return 1
-`
-
 // InitializeState explicitly creates a missing Redis partition without replacing
 // existing state. Use (0,0) only for a never-used numeric partition. Recovery
 // requires a verified last allocated position; a lower seed can repeat IDs.
@@ -158,6 +131,9 @@ func InitializeState(ctx context.Context, client *redis.Client, serverID, lastMi
 	if client == nil || serverID < 0 || serverID > 16383 || lastMillis < 0 || lastMillis > maxMillis || lastSequence < 0 || lastSequence > 255 {
 		return errors.New("idgen/redis: invalid Redis state initialization")
 	}
-	_, err := client.Eval(ctx, initialize, []string{stateKey(serverID)}, lastMillis, lastSequence).Result()
+	if scriptsErr != nil {
+		return fmt.Errorf("idgen/redis: load scripts: %w", scriptsErr)
+	}
+	_, err := client.Eval(ctx, scripts[initializeFile], []string{stateKey(serverID)}, lastMillis, lastSequence).Result()
 	return err
 }

@@ -20,6 +20,7 @@ require (
 )
 
 require (
+	github.com/apus-run/gala/components/retry v0.21.0 // indirect
 	github.com/apus-run/gala/components/sse v0.18.1 // indirect
 	github.com/apus-run/gala/pkg/lang v0.18.1 // indirect
 	github.com/aws/aws-sdk-go-v2/aws/protocol/eventstream v1.7.22 // indirect
@@ -102,3 +103,5 @@ replace github.com/apus-run/gala/components/fileserver/objectstore/s3 => ../../o
 
 // TODO(release): db 发布后移除对应的本地 replace。
 replace github.com/apus-run/gala/components/db => ../../../db
+
+replace github.com/apus-run/gala/components/retry => ../../../retry

@@ -4,9 +4,9 @@
 //
 // Interfaces, types and semantics only — no backend or third-party SDK is
 // imported here. Local disk implementation: filestore; S3-compatible cloud:
-// objectstore/s3; conformance suite and Fake: fileservertest.
+// objectstore/s3. See storage_test.go for conformance tests.
 // 本包只有接口、类型与语义，不导入任何具体后端或第三方 SDK。本地磁盘实现见
-// filestore，S3 兼容云端实现见 objectstore/s3，测试套件与 Fake 见 fileservertest。
+// filestore，S3 兼容云端实现见 objectstore/s3，契约用例见 storage_test.go。
 //
 // A Key is a logical id inside a root/bucket — not a filesystem path, not
 // the user's original filename. ValidateKey runs at every public entry:

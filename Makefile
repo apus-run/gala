@@ -46,6 +46,11 @@ test-authz:
 test-workflows:
 	@GOWORK=off bash ./scripts/test-modules.sh components/workflows -count=1
 
+# Webhook 核心、各后端及示例。仅集成测试二进制启用本机 TLS 接收端。
+.PHONY: test-webhooks
+test-webhooks:
+	@GOWORK=off bash ./scripts/test-modules.sh components/webhooks -count=1 -tags=webhookintegration
+
 # 测试 fileserver 核心模块和 S3 对象存储模块
 .PHONY: test-fileserver
 test-fileserver:

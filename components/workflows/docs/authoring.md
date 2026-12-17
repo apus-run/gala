@@ -119,7 +119,7 @@ func awaitAll(run *workflows.Run, token workflows.Token[string], sources []strin
 | 业务场景 | 怎样复用这些操作 |
 | --- | --- |
 | OA 审批 | 单人决定用 `WaitFor`。多人会签把本轮审批人 ID 传给 `awaitAll`。若需区分同意和拒绝，消息中同时携带审批人和决定，由 Handler 选择分支。 |
-| 科技项目 | 申报材料校验可以用 `checkItems`。立项评审与验收使用各自的 `Scope`、专家名单和 Token，复用收件逻辑。 |
+| [项目申报到验收](../DESIGN.md#项目申报到验收) | 申报材料校验可用 `checkItems`。审核和立项分别等候决定，评审用一个 `Inbox` 汇总专家意见。复评和整改复验分别使用新的 `Scope` 与 Token。 |
 | 调解、仲裁案件办理 | 每轮材料交换分配一个 Token。用 `Inbox` 收集各方回执，以业务系统提供的参与方名单和截止时间判断何时进入下一阶段。 |
 
 ## 定时与截止时间

@@ -3,6 +3,7 @@ package redisnotifier
 
 import (
 	"context"
+	"embed"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -11,30 +12,26 @@ import (
 	"sync"
 	"time"
 
+	"github.com/apus-run/gala/components/rdb/script"
 	"github.com/apus-run/gala/components/workflows"
 	"github.com/redis/go-redis/v9"
 )
 
 var _ workflows.Notifier = (*Notifier)(nil)
 
-var addEarliest = redis.NewScript(`
-local previous = redis.call('ZSCORE', KEYS[1], ARGV[1])
-if (not previous) or tonumber(ARGV[2]) < tonumber(previous) then
-	redis.call('ZADD', KEYS[1], ARGV[2], ARGV[1])
-end
-redis.call('EXPIRE', KEYS[1], ARGV[3])
-return 1
-`)
+//go:embed lua/*.lua
+var luaFiles embed.FS
 
-var promoteDue = redis.NewScript(`
-local ids = redis.call('ZRANGEBYSCORE', KEYS[1], '-inf', ARGV[1], 'LIMIT', 0, ARGV[2])
-if #ids > 0 then
-	redis.call('ZREM', KEYS[1], unpack(ids))
-	redis.call('RPUSH', KEYS[2], unpack(ids))
-	redis.call('EXPIRE', KEYS[2], ARGV[3])
-end
-return #ids
-`)
+const (
+	addEarliestFile = "lua/add_earliest.lua"
+	promoteDueFile  = "lua/promote_due.lua"
+)
+
+var (
+	scripts, scriptsErr = script.LoadFS(luaFiles, addEarliestFile, promoteDueFile)
+	addEarliest, _      = scripts.Lookup(addEarliestFile)
+	promoteDue, _       = scripts.Lookup(promoteDueFile)
+)
 
 type Notifier struct {
 	redis        redis.UniversalClient
@@ -169,6 +166,9 @@ func (n *Notifier) Notify(ctx context.Context, wakeup workflows.Wakeup) error {
 	if wakeup.At.Nanosecond()%int(time.Millisecond) != 0 {
 		atMillis++
 	}
+	if scriptsErr != nil {
+		return fmt.Errorf("redis notifier: load scripts: %w", scriptsErr)
+	}
 	// Every write to the queue must preserve other pending delayed hints.
 	delayTTL := max(n.keyTTL, n.maxDelay)
 	return addEarliest.Run(ctx, n.redis, []string{n.key(wakeup.Queue, "delay")},
@@ -185,6 +185,9 @@ type hint struct {
 func (n *Notifier) Run(ctx context.Context, worker *workflows.Worker) error {
 	if worker == nil || n.redis == nil {
 		return fmt.Errorf("redis notifier: client and worker are required")
+	}
+	if n.maxDelay > 0 && scriptsErr != nil {
+		return fmt.Errorf("redis notifier: load scripts: %w", scriptsErr)
 	}
 	var goroutines sync.WaitGroup
 	hints := make(chan hint, n.concurrency)

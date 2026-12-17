@@ -4,29 +4,41 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/apus-run/gala/components/observe/adapters/otelmetric"
+	"github.com/apus-run/gala/components/observe/metrics"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
-
-	"github.com/apus-run/gala/components/observe/adapters/otelmetric"
-	"github.com/apus-run/gala/components/observe/metrics"
-	"github.com/apus-run/gala/components/observe/metrics/metricstest"
 )
 
-func TestConformance(t *testing.T) {
+func TestConcurrentCountersShareOneSDKStream(t *testing.T) {
 	reader := sdkmetric.NewManualReader()
-	mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
-	metricstest.Run(t, otelmetric.New(mp), func() {
-		var rm metricdata.ResourceMetrics
-		if err := reader.Collect(context.Background(), &rm); err != nil {
-			t.Log(err)
-		}
-	})
+	provider := otelmetric.New(sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader)))
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() {
+			counter := provider.Meter("worker").Counter("jobs", metrics.WithLabels("queue"))
+			counter.Add(t.Context(), 1, slog.String("queue", "email"))
+		})
+	}
+	wg.Wait()
+	var rm metricdata.ResourceMetrics
+	if err := reader.Collect(t.Context(), &rm); err != nil {
+		t.Fatal(err)
+	}
+	if len(rm.ScopeMetrics) != 1 || len(rm.ScopeMetrics[0].Metrics) != 1 {
+		t.Fatalf("duplicate streams: %+v", rm)
+	}
+	sum, ok := rm.ScopeMetrics[0].Metrics[0].Data.(metricdata.Sum[float64])
+	if !ok || len(sum.DataPoints) != 1 || sum.DataPoints[0].Value != 8 {
+		t.Fatalf("counter: %+v", sum)
+	}
 }
 
 func TestBindAndObservable(t *testing.T) {
@@ -109,7 +121,8 @@ func TestObservableFirstUseOfGlobalInstrument(t *testing.T) {
 	gauge := m.Gauge("size")
 	metrics.SetMeterProvider(p)
 	t.Cleanup(func() { metrics.SetMeterProvider(nil) })
-	next := metricstest.New()
+	nextReader := sdkmetric.NewManualReader()
+	next := otelmetric.New(sdkmetric.NewMeterProvider(sdkmetric.WithReader(nextReader)))
 	first := true
 	r := p.Meter("pool").ObservableGauge("depth", func(ctx context.Context, o metrics.Observer) error {
 		o.Observe(1)
@@ -172,8 +185,16 @@ func TestObservableFirstUseOfGlobalInstrument(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal("cold callback measurements did not reach the original reader")
 	}
-	if len(next.Points("lookups")) != 0 || len(next.Points("size")) != 0 {
-		t.Fatal("callback measurements went to the replacement provider")
+	var replacement metricdata.ResourceMetrics
+	if err := nextReader.Collect(ctx, &replacement); err != nil {
+		t.Fatal(err)
+	}
+	for _, scope := range replacement.ScopeMetrics {
+		for _, metric := range scope.Metrics {
+			if metric.Name == "lookups" || metric.Name == "size" {
+				t.Fatalf("callback measurement %q went to the replacement provider", metric.Name)
+			}
+		}
 	}
 }
 

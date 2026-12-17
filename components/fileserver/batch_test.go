@@ -11,11 +11,10 @@ import (
 	"time"
 
 	"github.com/apus-run/gala/components/fileserver"
-	"github.com/apus-run/gala/components/fileserver/fileservertest"
 )
 
 func TestUploadAllKeepsIndependentResults(t *testing.T) {
-	store := fileservertest.NewMemStore()
+	store := NewMemStore()
 	boom := errors.New("open failed")
 	closed := &trackedCloser{Reader: bytes.NewReader([]byte("ok"))}
 	tasks := []fileserver.UploadTask{
@@ -43,7 +42,7 @@ func TestUploadAllKeepsIndependentResults(t *testing.T) {
 }
 
 func TestUploadAllFailFastCancelsTheRest(t *testing.T) {
-	store := fileservertest.NewMemStore()
+	store := NewMemStore()
 	release := make(chan struct{})
 	// 无论测试如何结束，都放行被阻塞的 Open，避免在 fail-fast 失效时泄漏协程。
 	defer close(release)
@@ -79,7 +78,7 @@ func TestUploadAllFailFastCancelsTheRest(t *testing.T) {
 }
 
 func TestUploadAllLimitsConcurrency(t *testing.T) {
-	store := fileservertest.NewMemStore()
+	store := NewMemStore()
 	const n = 6
 	var current, maxSeen atomic.Int32
 	release := make(chan struct{})
@@ -134,16 +133,16 @@ func TestUploadAllLimitsConcurrency(t *testing.T) {
 }
 
 func TestDownloadAllWritesEachObject(t *testing.T) {
-	store := fileservertest.NewMemStore()
+	store := NewMemStore()
 	if err := store.Upload(t.Context(), "a", bytes.NewReader([]byte("alpha"))); err != nil {
 		t.Fatal(err)
 	}
 	if err := store.Upload(t.Context(), "b", bytes.NewReader([]byte("beta"))); err != nil {
 		t.Fatal(err)
 	}
-	var a, b fileservertest.BufferAt
+	var a, b BufferAt
 	got := fileserver.DownloadAll(t.Context(), store, []fileserver.DownloadTask{
-		{Key: "missing", W: &fileservertest.BufferAt{}},
+		{Key: "missing", W: &BufferAt{}},
 		{Key: "a", W: &a, Opts: []fileserver.DownloadOpt{fileserver.WithRange(1, 3)}},
 		{Key: "b", W: &b},
 		{Key: "nil"},
@@ -170,11 +169,11 @@ func TestBatchRejectsBadConcurrencyWithoutStarting(t *testing.T) {
 			return io.NopCloser(bytes.NewReader(nil)), nil
 		},
 	}}
-	got := fileserver.UploadAll(t.Context(), fileservertest.NewMemStore(), tasks, fileserver.WithConcurrency(0), nil)
+	got := fileserver.UploadAll(t.Context(), NewMemStore(), tasks, fileserver.WithConcurrency(0), nil)
 	if !errors.Is(got[0].Err, fileserver.ErrInvalidArgument) || opened.Load() != 0 {
 		t.Fatalf("result = %+v, opened %d", got[0], opened.Load())
 	}
-	if len(fileserver.UploadAll(t.Context(), fileservertest.NewMemStore(), nil)) != 0 {
+	if len(fileserver.UploadAll(t.Context(), NewMemStore(), nil)) != 0 {
 		t.Fatal("empty task list should return an empty result")
 	}
 	if got := fileserver.UploadAll(t.Context(), nil, tasks); !errors.Is(got[0].Err, fileserver.ErrInvalidArgument) || opened.Load() != 0 {

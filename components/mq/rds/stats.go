@@ -63,5 +63,5 @@ func (c *Consumer) Stats(ctx context.Context) (Stats, error) {
 // Trim 原子地删除已被所有现存组确认的前缀历史。之后新建的组无法重放被裁剪的
 // 历史。没有组则不裁剪。Redis 错误原样返回；裁剪成功后也可能出现不确定应答。
 func (c *Consumer) Trim(ctx context.Context) (int64, error) {
-	return c.client.Eval(ctx, trim, []string{StreamKey(c.topic)}).Int64()
+	return c.client.Eval(ctx, scripts[trimFile], []string{StreamKey(c.topic)}).Int64()
 }

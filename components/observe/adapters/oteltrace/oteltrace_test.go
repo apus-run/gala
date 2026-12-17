@@ -3,10 +3,15 @@ package oteltrace_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"math"
+	"sync"
+	"sync/atomic"
 	"testing"
 
+	"github.com/apus-run/gala/components/observe/adapters/oteltrace"
+	"github.com/apus-run/gala/components/observe/tracing"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/baggage"
@@ -15,10 +20,6 @@ import (
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	"go.opentelemetry.io/otel/trace"
 	"go.opentelemetry.io/otel/trace/noop"
-
-	"github.com/apus-run/gala/components/observe/adapters/oteltrace"
-	"github.com/apus-run/gala/components/observe/tracing"
-	"github.com/apus-run/gala/components/observe/tracing/tracingtest"
 )
 
 func newProvider() (*oteltrace.TracerProvider, *tracetest.SpanRecorder) {
@@ -26,9 +27,28 @@ func newProvider() (*oteltrace.TracerProvider, *tracetest.SpanRecorder) {
 	return oteltrace.New(sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(rec))), rec
 }
 
-func TestConformance(t *testing.T) {
-	tp, _ := newProvider()
-	tracingtest.Run(t, tp, oteltrace.NewPropagator(propagation.TraceContext{}))
+func TestConcurrentChildrenReachSDK(t *testing.T) {
+	tp, rec := newProvider()
+	tracer := tp.Tracer("worker")
+	ctx, parent := tracer.Start(t.Context(), "parent")
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() {
+			_, child := tracer.Start(ctx, "child")
+			child.End()
+		})
+	}
+	wg.Wait()
+	parent.End()
+	spans := rec.Ended()
+	if len(spans) != 9 {
+		t.Fatalf("exported %d spans, want 9", len(spans))
+	}
+	for _, s := range spans[:8] {
+		if s.Parent().SpanID().String() != parent.SpanContext().SpanID || s.SpanContext().TraceID().String() != parent.SpanContext().TraceID {
+			t.Fatalf("child lost SDK parent: %v", s.Parent())
+		}
+	}
 }
 
 func TestSpanKindsAndTypedAttributesReachSDK(t *testing.T) {
@@ -132,7 +152,7 @@ func TestExtractWithActiveRecorderSpan(t *testing.T) {
 		{"propagator returns a fresh context", t.Context(), oteltrace.NewPropagator(baggageOnFreshContext{}), tracing.MapCarrier{"baggage": "tenant=gala"}, "gala"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			rec := tracingtest.New()
+			rec := newTraceRecorder()
 			ctx, local := rec.Tracer("test").Start(tc.base, "local")
 			want := local.SpanContext()
 			extracted := tc.propagator.Extract(ctx, tc.headers)
@@ -154,7 +174,7 @@ func TestExtractWithActiveRecorderSpan(t *testing.T) {
 		})
 	}
 
-	rec := tracingtest.New()
+	rec := newTraceRecorder()
 	tracer := rec.Tracer("test")
 	ctx, local := tracer.Start(bridged, "local")
 	defer local.End()
@@ -185,7 +205,7 @@ func TestLateBridgeDistinguishesRemoteTraceState(t *testing.T) {
 		"tracestate":  "vendor=first",
 	}
 	remote := raw.Extract(t.Context(), headers)
-	ctx, local := tracingtest.New().Tracer("app").Start(remote, "local")
+	ctx, local := newTraceRecorder().Tracer("app").Start(remote, "local")
 	defer local.End()
 	bridge := oteltrace.New(nil)
 	if got := tracing.SpanFromContextWithBridge(ctx, bridge); got != local {
@@ -202,7 +222,7 @@ func TestLateBridgeDistinguishesRemoteTraceState(t *testing.T) {
 }
 
 func TestRecorderOTelMapCarrierPropagation(t *testing.T) {
-	rec := tracingtest.New()
+	rec := newTraceRecorder()
 	client := rec.Tracer("client")
 	tp, exported := newProvider()
 	prop := oteltrace.NewPropagator(propagation.TraceContext{})
@@ -252,7 +272,7 @@ func TestRecorderOTelUnsampledMapCarrierPropagation(t *testing.T) {
 	prop := oteltrace.NewPropagator(propagation.TraceContext{})
 	incoming := tracing.MapCarrier{}
 	prop.Inject(ctx, incoming)
-	rec := tracingtest.New()
+	rec := newTraceRecorder()
 	remote := rec.Extract(t.Context(), incoming)
 	if got := tracing.SpanFromContext(remote).SpanContext(); got != want {
 		t.Errorf("Recorder extracted %+v, want %+v", got, want)
@@ -285,10 +305,10 @@ func TestRecorderOTelSamplingAcrossRecorders(t *testing.T) {
 	const traceID = "4bf92f3577b34da6a3ce929d0e0e4736"
 	parent := tracing.SpanContext{TraceID: traceID, SpanID: "00f067aa0ba902b7"}
 	headers := tracing.MapCarrier{"traceparent": "00-" + traceID + "-" + parent.SpanID + "-00"}
-	first, second := tracingtest.New(), tracingtest.New()
-	recorders := []*tracingtest.Recorder{first, second}
+	first, second := newTraceRecorder(), newTraceRecorder()
+	recorders := []*traceRecorder{first, second}
 
-	wantSnapshots := map[*tracingtest.Recorder]map[recorderSnapshot]bool{first: {}, second: {}}
+	wantSnapshots := map[*traceRecorder]map[recorderSnapshot]bool{first: {}, second: {}}
 	// 先登记最终校验。清理按逆序执行，两个 Recorder 的 span 都会先 End。
 	t.Cleanup(func() {
 		for i, rec := range recorders {
@@ -299,7 +319,7 @@ func TestRecorderOTelSamplingAcrossRecorders(t *testing.T) {
 	type spanKey struct{ traceID, spanID string }
 	seen := map[spanKey]string{{parent.TraceID, parent.SpanID}: "upstream"}
 	startSpan := func(
-		rec *tracingtest.Recorder, ctx context.Context, name, wantParentID string, opts ...tracing.SpanOption,
+		rec *traceRecorder, ctx context.Context, name, wantParentID string, opts ...tracing.SpanOption,
 	) (context.Context, tracing.SpanContext) {
 		t.Helper()
 		ctx, s := rec.Tracer("relay").Start(ctx, name, opts...)
@@ -370,7 +390,7 @@ func TestRecorderOTelSamplingAcrossRecorders(t *testing.T) {
 
 type recorderSnapshot struct{ name, traceID, spanID, parentID string }
 
-func assertRecorderSnapshots(t *testing.T, number int, spans []tracingtest.SpanData, remaining map[recorderSnapshot]bool) {
+func assertRecorderSnapshots(t *testing.T, number int, spans []SpanData, remaining map[recorderSnapshot]bool) {
 	t.Helper()
 	if len(spans) != len(remaining) {
 		t.Errorf("Recorder %d: got %d snapshots, want %d", number, len(spans), len(remaining))
@@ -490,7 +510,7 @@ func TestExplicitSpanOverridesNativeParent(t *testing.T) {
 			prop := oteltrace.NewPropagator(propagation.TraceContext{})
 			ctxA, a := sdk.Tracer("native").Start(t.Context(), "A")
 			defer a.End()
-			for _, provider := range []tracing.TracerProvider{tp, tracingtest.New()} {
+			for _, provider := range []tracing.TracerProvider{tp, newTraceRecorder()} {
 				_, b := provider.Tracer("replacement").Start(t.Context(), "B")
 				defer b.End()
 				ctxB := tracing.ContextWithSpan(ctxA, b)
@@ -522,7 +542,7 @@ func TestExplicitSpanOverridesNativeParent(t *testing.T) {
 			// 从显式注入的适配器取得上下文后，后续替换也对原生埋点可见。
 			local, head := tp.Tracer("adapter").Start(ctxA, "head")
 			defer head.End()
-			foreign := tracingtest.New().Tracer("app")
+			foreign := newTraceRecorder().Tracer("app")
 			for range 2 {
 				_, next := foreign.Start(t.Context(), "replacement")
 				defer next.End()
@@ -560,4 +580,91 @@ func TestGroupSkipsEmptyAttrAndInlinesUnnamedGroup(t *testing.T) {
 	if !got.Equals(&want) {
 		t.Fatalf("attrs = %v, want %v", got.ToSlice(), want.ToSlice())
 	}
+}
+
+// A non-OTel span lets the bridge tests distinguish the original span from
+// a native span with the same IDs. Only identity and attributes matter here.
+type SpanData struct {
+	Name, TraceID, SpanID, ParentID string
+	Attrs                           map[string]string
+}
+
+type traceRecorder struct{ spans []SpanData }
+
+func newTraceRecorder() *traceRecorder     { return &traceRecorder{} }
+func (r *traceRecorder) Spans() []SpanData { return r.spans }
+func (r *traceRecorder) SpanByName(name string) (SpanData, bool) {
+	for _, s := range r.spans {
+		if s.Name == name {
+			return s, true
+		}
+	}
+	return SpanData{}, false
+}
+
+var sequence atomic.Uint64
+
+func (r *traceRecorder) Tracer(string) tracing.Tracer { return r }
+func (r *traceRecorder) Start(ctx context.Context, name string, opts ...tracing.SpanOption) (context.Context, tracing.Span) {
+	cfg := tracing.NewSpanConfig(opts...)
+	parent := tracing.SpanFromContext(ctx).SpanContext()
+	id := sequence.Add(1)
+	sc := tracing.SpanContext{TraceID: fmt.Sprintf("%032x", id), SpanID: fmt.Sprintf("%016x", id), Sampled: true}
+	var parentID string
+	if parent.IsValid() && !cfg.NewRoot {
+		sc.TraceID, sc.Sampled, sc.RandomTraceID = parent.TraceID, parent.Sampled, parent.RandomTraceID
+		parentID = parent.SpanID
+	}
+	s := &foreignSpan{Span: tracing.SpanFromContext(context.Background()), rec: r, sc: sc,
+		data: SpanData{Name: name, TraceID: sc.TraceID, SpanID: sc.SpanID, ParentID: parentID, Attrs: map[string]string{}}}
+	s.SetAttributes(cfg.Attrs...)
+	return tracing.ContextWithSpan(ctx, s), s
+}
+
+type foreignSpan struct {
+	tracing.Span
+	rec  *traceRecorder
+	sc   tracing.SpanContext
+	data SpanData
+}
+
+func (s *foreignSpan) SpanContext() tracing.SpanContext { return s.sc }
+func (s *foreignSpan) IsRecording() bool                { return s.rec != nil }
+func (s *foreignSpan) SetAttributes(attrs ...slog.Attr) {
+	if s.rec != nil {
+		for _, a := range attrs {
+			s.data.Attrs[a.Key] = a.Value.Resolve().String()
+		}
+	}
+}
+func (s *foreignSpan) End() {
+	if s.rec != nil {
+		s.rec.spans = append(s.rec.spans, s.data)
+		s.rec = nil
+	}
+}
+
+func (*traceRecorder) Inject(ctx context.Context, c tracing.Carrier) {
+	sc := tracing.SpanFromContext(ctx).SpanContext()
+	if !sc.IsValid() {
+		return
+	}
+	flags := 0
+	if sc.Sampled {
+		flags |= 1
+	}
+	if sc.RandomTraceID {
+		flags |= 2
+	}
+	c.Set("traceparent", fmt.Sprintf("00-%s-%s-%02x", sc.TraceID, sc.SpanID, flags))
+}
+
+func (*traceRecorder) Extract(ctx context.Context, c tracing.Carrier) context.Context {
+	// Decode the header without attaching an SDK bridge to the test context.
+	native := trace.SpanContextFromContext(propagation.TraceContext{}.Extract(context.Background(), c))
+	if !native.IsValid() {
+		return ctx
+	}
+	sc := tracing.SpanContext{TraceID: native.TraceID().String(), SpanID: native.SpanID().String(), Sampled: native.IsSampled(), RandomTraceID: native.TraceFlags().IsRandom()}
+	return tracing.ContextWithSpan(ctx, &foreignSpan{Span: tracing.SpanFromContext(context.Background()), sc: sc})
 }

@@ -47,7 +47,7 @@ for event := range events {
 | `types.go` | 配置及默认值 |
 
 没有额外的 client 接口、通用后端基类或可插拔策略。
-契约测试复用 `registry/registrytest`，HTTP 行为通过本地测试服务器验证。
+[registry_test.go](registry_test.go) 验证注册与发现契约，并通过本地测试服务器检查 HTTP 行为。
 
 ## 行为约定
 

@@ -6,16 +6,15 @@ import (
 	"testing"
 
 	"github.com/apus-run/gala/components/observe/metrics"
-	"github.com/apus-run/gala/components/observe/metrics/metricstest"
 )
 
 type observableProvider struct {
-	*metricstest.Recorder
+	*metricRecorder
 	onRegister, onUnregister func()
 }
 
 func (p observableProvider) Meter(scope string) metrics.Meter {
-	return observableMeter{p.Recorder.Meter(scope), p}
+	return observableMeter{p.metricRecorder.Meter(scope), p}
 }
 
 type observableMeter struct {
@@ -43,10 +42,10 @@ func observeOne(_ context.Context, o metrics.Observer) error {
 }
 
 func TestGlobalObservableReentrantBackend(t *testing.T) {
-	a, b, c := metricstest.New(), metricstest.New(), metricstest.New()
+	a, b, c := newMetricRecorder(), newMetricRecorder(), newMetricRecorder()
 	var reg metrics.Registration
-	metrics.SetMeterProvider(observableProvider{Recorder: a, onRegister: func() {
-		metrics.SetMeterProvider(observableProvider{Recorder: b, onUnregister: func() { reg.Unregister() }})
+	metrics.SetMeterProvider(observableProvider{metricRecorder: a, onRegister: func() {
+		metrics.SetMeterProvider(observableProvider{metricRecorder: b, onUnregister: func() { reg.Unregister() }})
 	}})
 	t.Cleanup(func() { metrics.SetMeterProvider(nil) })
 
@@ -55,7 +54,7 @@ func TestGlobalObservableReentrantBackend(t *testing.T) {
 	if a.Sum("depth") != 0 || b.Sum("depth") != 1 {
 		t.Fatal("a provider switch during registration must leave one callback on B")
 	}
-	metrics.SetMeterProvider(observableProvider{Recorder: c, onRegister: func() {
+	metrics.SetMeterProvider(observableProvider{metricRecorder: c, onRegister: func() {
 		t.Error("registered on C after B's unregister removed the callback")
 	}})
 	if b.Sum("depth") != 0 || c.Sum("depth") != 0 {
@@ -64,8 +63,8 @@ func TestGlobalObservableReentrantBackend(t *testing.T) {
 }
 
 func TestGlobalObservableRegistrationPanic(t *testing.T) {
-	a, b := metricstest.New(), metricstest.New()
-	metrics.SetMeterProvider(observableProvider{Recorder: a, onRegister: func() {
+	a, b := newMetricRecorder(), newMetricRecorder()
+	metrics.SetMeterProvider(observableProvider{metricRecorder: a, onRegister: func() {
 		metrics.SetMeterProvider(b)
 		panic("registration failed")
 	}})
@@ -90,7 +89,7 @@ func TestGlobalObservableRegistrationPanic(t *testing.T) {
 func TestGlobalObservableInFlightRegistration(t *testing.T) {
 	for _, action := range []string{"switch", "set same provider", "unregister"} {
 		t.Run(action, func(t *testing.T) {
-			a, b, c := metricstest.New(), metricstest.New(), metricstest.New()
+			a, b, c := newMetricRecorder(), newMetricRecorder(), newMetricRecorder()
 			metrics.SetMeterProvider(a)
 			t.Cleanup(func() { metrics.SetMeterProvider(nil) })
 			reg := metrics.GetMeter("test").ObservableGauge("depth", observeOne)
@@ -98,7 +97,7 @@ func TestGlobalObservableInFlightRegistration(t *testing.T) {
 
 			entered, resume, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
 			var calls atomic.Int32
-			slow := observableProvider{Recorder: b, onRegister: func() {
+			slow := observableProvider{metricRecorder: b, onRegister: func() {
 				if calls.Add(1) == 1 {
 					close(entered)
 					<-resume

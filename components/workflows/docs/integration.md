@@ -68,11 +68,12 @@ func withCodecUpgrade(current, previous workflows.Codec) workflows.Option {
 
 `WithDefaultQueue` 设置 Client 提交实例的默认队列，初始值为 `default`。`WithQueues` 设置 Worker 可以领取的队列，默认接受所有队列上已注册的定义版本。Worker 的并发上限为 16，租约为 30 秒，每 2 秒扫描到期实例，单批最多 100 条，对应 `WithConcurrency`、`WithLeaseTTL`、`WithSweepInterval` 和 `WithSweepBatchSize`。MySQL 和 PostgreSQL 用数据库时间判断租约，延迟、等待和步骤退避使用 `WithClock` 配置的逻辑时钟。
 
-### 五张通用表
+### 六张通用表
 
 | 默认表名 | 保存的内容 |
 | --- | --- |
-| `workflow_runs` | 实例、定义版本、输入输出、队列、状态、唯一键和租约 |
+| `workflow_runs` | 实例、定义版本、队列、状态、唯一键、租约和唤醒时间 |
+| `workflow_run_payloads` | 输入、输出、错误详情、传播元数据和预声明的 Token 列表 |
 | `workflow_entries` | 按作用域和操作 ID 记录的步骤、等待、尝试次数、结果和唤醒时间 |
 | `workflow_attributes` | 用于检索实例的属性，例如租户 ID 或关联单号 |
 | `workflow_tokens` | Token 所有者、当前待读序号、截止时间和就绪标记 |
@@ -133,9 +134,9 @@ func runWithRedis(ctx context.Context, s *gormstore.Store, registry *workflows.R
 | OpenTelemetry | 用 `otelmw.New()` 构造观测组件并检查错误。两端用 `WithPropagator(inst.Propagator())` 传播上下文，Worker 再安装 `WithRunMiddleware(inst.RunMiddleware())` 和 `WithStepMiddleware(inst.StepMiddleware())`。用 `inst.Notifier(n)` 包装发送端通知器可记录唤醒错误。 |
 | 压缩或把大载荷放入对象存储 | 创建 `c := codec.New(workflows.JSONCodec{}, codec.WithBlobStore(blobs))`。`blobs` 实现该包的 `BlobStore`。两端用 `WithCodec(c)` 读写载荷，并访问同一对象存储。 |
 | 替换编解码器 | Client 用 `WithCodec(newCodec)` 为新实例选择 Codec，独立 Worker 传入同一选项即可识别该 ID。两端用 `WithDecoder(oldCodec)` 注册历史 Codec，以便按已有实例的 Codec ID 读取结果、投递信号和重放。自定义 Codec 可用 `ErrCodecIO` 标记可恢复的 I/O 失败。 |
-| 扩展存储 | 按使用方实现 `store.ClientStore` 或 `store.WorkerStore`，批量清理使用 `store.Pruner`。要运行完整契约测试，将这三个接口都实现，并向 `storetest.Run` 提供工厂，每次创建空存储且使用测试传入的租约时钟。 |
+| 扩展存储 | 按使用方实现 `store.ClientStore` 或 `store.WorkerStore`，批量清理使用 `store.Pruner`。可参考[内存存储测试](../memory/store_test.go)与 [GORM 存储测试](../contrib/gormstore/store_test.go)，为每个用例创建空存储并注入可控的租约时钟。 |
 
-[Redis 通知器](../contrib/redisnotifier/notifier.go) · [观测组件](../contrib/otelmw/instrumentation.go) · [大载荷编解码器](../codec/codec.go) · [存储契约测试](../storetest/contract.go)
+[Redis 通知器](../contrib/redisnotifier/notifier.go) · [观测组件](../contrib/otelmw/instrumentation.go) · [大载荷编解码器](../codec/codec.go)
 
 ## 查询与人工操作
 

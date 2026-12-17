@@ -19,7 +19,7 @@ import (
 	"github.com/apus-run/gala/components/fileserver/examples/filehttp/internal/model"
 	"github.com/apus-run/gala/components/fileserver/examples/filehttp/internal/repo"
 	"github.com/apus-run/gala/components/fileserver/examples/filehttp/internal/service"
-	"github.com/apus-run/gala/components/fileserver/fileservertest"
+	"github.com/apus-run/gala/components/fileserver/filestore"
 )
 
 func newUIServer(t *testing.T) (*httptest.Server, service.FileService) {
@@ -34,7 +34,12 @@ func newUIServer(t *testing.T) (*httptest.Server, service.FileService) {
 	); err != nil {
 		t.Fatal(err)
 	}
-	svc := service.NewFileService(repo.New(provider), fileservertest.NewMemStore(), 1<<20)
+	storage, err := filestore.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = storage.Close() })
+	svc := service.NewFileService(repo.New(provider), storage, 1<<20)
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
 	NewHandler(svc, 1<<20).Register(r)

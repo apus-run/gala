@@ -2,24 +2,58 @@ package redis_test
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"os"
+	"sync"
 	"testing"
 	"time"
 
-	goredis "github.com/redis/go-redis/v9"
-
+	"github.com/alicebob/miniredis/v2"
 	"github.com/apus-run/gala/components/rdb"
-	"github.com/apus-run/gala/components/rdb/rdbtest"
 	"github.com/apus-run/gala/plugins/registry/redis"
 	"github.com/apus-run/gala/registry"
-	"github.com/apus-run/gala/registry/registrytest"
+	goredis "github.com/redis/go-redis/v9"
 )
 
-// newPair builds a Registry and Discovery over one in-memory redis, both
-// closed by the test | newPair 在同一个内存 redis 上建一对 Registry 与
-// Discovery，测试结束关闭.
+func newTestDB(t *testing.T) rdb.Cmdable {
+	t.Helper()
+	opts := &rdb.Options{Addr: os.Getenv("GALA_REGISTRY_REDIS_ADDR")}
+	if opts.Addr == "" {
+		opts.Addr = miniredis.RunT(t).Addr()
+	} else {
+		// Registry keys have a fixed prefix. Require a dedicated, empty test DB.
+		opts.DB = 14
+	}
+	p, err := rdb.New(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = p.Close() })
+	client := p.DB(t.Context())
+	if opts.DB == 14 {
+		if size, err := client.DBSize(t.Context()).Result(); err != nil || size != 0 {
+			t.Fatalf("registry tests require empty Redis DB 14: size=%d err=%v", size, err)
+		}
+		t.Cleanup(func() {
+			ctx := context.Background()
+			if err := client.Del(ctx, "gala:services:{svc}:z", "gala:services:{svc}:h",
+				"gala:services:{svc:data}:z", "gala:services:{svc:data}:h").Err(); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	return client
+}
+
+// newPair shares one Redis connection pool between registration and discovery.
 func newPair(t *testing.T, regOpts []redis.Option, disOpts []redis.DiscoveryOption) (*redis.Registry, *redis.Discovery, rdb.Cmdable) {
 	t.Helper()
-	cli := rdbtest.New(t)
+	return newPairWithDB(t, newTestDB(t), regOpts, disOpts)
+}
+
+func newPairWithDB(t *testing.T, cli rdb.Cmdable, regOpts []redis.Option, disOpts []redis.DiscoveryOption) (*redis.Registry, *redis.Discovery, rdb.Cmdable) {
+	t.Helper()
 	reg, err := redis.NewRegistry(cli, regOpts...)
 	if err != nil {
 		t.Fatal(err)
@@ -33,16 +67,6 @@ func newPair(t *testing.T, regOpts []redis.Option, disOpts []redis.DiscoveryOpti
 		_ = dis.Close()
 	})
 	return reg, dis, cli
-}
-
-// TestConformance runs the shared contract suite | TestConformance 跑共享契约套件.
-func TestConformance(t *testing.T) {
-	registrytest.Run(t, func(t *testing.T) (registry.Registry, registry.Discovery) {
-		// The shared slow-consumer test waits 100ms before draining events.
-		// Poll within that window so overflow does not depend on registration speed.
-		reg, dis, _ := newPair(t, nil, []redis.DiscoveryOption{redis.WithPollInterval(50 * time.Millisecond)})
-		return reg, dis
-	})
 }
 
 // TestHeartbeatKeepsInstanceAlive: the lease is shorter than the sleep, so
@@ -92,6 +116,10 @@ func TestCrashExpiresIndependently(t *testing.T) {
 	}
 	zadd("live", now.Add(30*time.Second))
 	zadd("crashed", now.Add(-time.Second))
+	zadd("foreign", now.Add(30*time.Second))
+	if err := cli.HSet(ctx, "gala:services:{svc}:h", "foreign", `{"foo":1}`).Err(); err != nil {
+		t.Fatal(err)
+	}
 	if err := cli.HSet(ctx, "gala:services:{svc}:h", "crashed", "{}").Err(); err != nil {
 		t.Fatal(err)
 	}
@@ -114,7 +142,7 @@ func TestCrashExpiresIndependently(t *testing.T) {
 	if exists, err := cli.HExists(ctx, "gala:services:{svc}:h", "crashed").Result(); err != nil || exists {
 		t.Fatalf("expired payload remains: exists=%v err=%v", exists, err)
 	}
-	if n != 1 {
+	if n != 2 {
 		t.Fatalf("stale member not purged, zcard = %d", n)
 	}
 }
@@ -229,7 +257,11 @@ func TestSubscriberOwnsEventInstance(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	(<-ch).Instance.ID = "consumer-edit"
+	ev, ok := <-ch
+	if !ok || ev.Type != registry.EventTypeAdd || ev.Instance == nil || ev.Instance.ID != ins.ID {
+		t.Fatalf("initial snapshot = %+v, open = %v", ev, ok)
+	}
+	ev.Instance.ID = "consumer-edit"
 	if err := reg.Deregister(ctx, ins); err != nil {
 		t.Fatal(err)
 	}
@@ -263,5 +295,193 @@ func TestSharedKeysOutliveShortLease(t *testing.T) {
 		if ttl, err := cli.PTTL(ctx, key).Result(); err != nil || ttl < 25*time.Second {
 			t.Fatalf("%s TTL = %v, err = %v", key, ttl, err)
 		}
+	}
+}
+
+func TestRegistrationLifecycleInRedis(t *testing.T) {
+	reg, dis, cli := newPair(t, []redis.Option{redis.WithLeaseTTL(300 * time.Millisecond)}, nil)
+	ctx := t.Context()
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	ins := &registry.ServiceInstance{Name: "svc", ID: "phantom", Endpoints: []string{"grpc://localhost:8080"}}
+	if err := reg.Register(canceled, ins); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled registration: %v", err)
+	}
+	ins.ID = ""
+	if err := reg.Register(ctx, ins); err != nil {
+		t.Fatal(err)
+	}
+	if ins.ID == "" {
+		t.Fatal("missing generated ID")
+	}
+	ins.Version = "v2"
+	if err := reg.Register(ctx, ins); err != nil {
+		t.Fatal(err)
+	}
+	// Force a heartbeat to restore the live registration. The canceled one must stay absent.
+	if err := cli.Del(ctx, "gala:services:{svc}:z", "gala:services:{svc}:h").Err(); err != nil {
+		t.Fatal(err)
+	}
+	for deadline := time.Now().Add(2 * time.Second); ; {
+		n, err := cli.HLen(ctx, "gala:services:{svc}:h").Result()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n > 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("heartbeat did not restore registration")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	got, err := dis.GetService(ctx, "svc")
+	if err != nil || len(got) != 1 || !ins.Equal(got[0]) {
+		t.Fatalf("after update and heartbeat: %+v, %v", got, err)
+	}
+	if err := reg.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := cli.Exists(ctx, "gala:services:{svc}:z", "gala:services:{svc}:h").Result(); err != nil || n != 0 {
+		t.Fatalf("lease keys after close: %d, %v", n, err)
+	}
+	if err := reg.Register(ctx, ins); !errors.Is(err, registry.ErrClosed) {
+		t.Fatalf("register after close: %v", err)
+	}
+}
+
+// Both tests subscribe to an empty service. The first HMGET is the first poll
+// that sees registered instances, not the initial snapshot.
+type pollClient struct {
+	rdb.Cmdable
+	once      sync.Once
+	first     chan context.Context
+	failFirst bool
+}
+
+func (c *pollClient) HMGet(ctx context.Context, key string, fields ...string) *goredis.SliceCmd {
+	var failed bool
+	c.once.Do(func() {
+		c.first <- ctx
+		failed = c.failFirst
+	})
+	if failed {
+		return goredis.NewSliceResult(nil, errors.New("injected poll failure"))
+	}
+	return c.Cmdable.HMGet(ctx, key, fields...)
+}
+
+func TestPollRecoversAfterRedisError(t *testing.T) {
+	cli := &pollClient{Cmdable: newTestDB(t), first: make(chan context.Context, 1), failFirst: true}
+	reg, dis, _ := newPairWithDB(t, cli, nil, []redis.DiscoveryOption{redis.WithPollInterval(50 * time.Millisecond)})
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	ch, err := dis.Subscribe(ctx, "svc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ins := &registry.ServiceInstance{Name: "svc", ID: "a", Endpoints: []string{"grpc://localhost:8080"}}
+	if err := reg.Register(ctx, ins); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-cli.first:
+	case <-time.After(2 * time.Second):
+		t.Fatal("poll never reached the injected failure")
+	}
+	select {
+	case ev, ok := <-ch:
+		if !ok || ev.Type != registry.EventTypeAdd || ev.Instance == nil || !ins.Equal(ev.Instance) {
+			t.Fatalf("after recovery: %+v, open=%v", ev, ok)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("polling did not resume")
+	}
+	cancel()
+	select {
+	case _, ok := <-ch:
+		if ok {
+			t.Fatal("unexpected event after cancel")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("subscription leaked after cancel")
+	}
+}
+
+func TestSlowSubscriberCanResubscribe(t *testing.T) {
+	cli := &pollClient{Cmdable: newTestDB(t), first: make(chan context.Context, 1)}
+	reg, dis, _ := newPairWithDB(t, cli, nil, []redis.DiscoveryOption{redis.WithPollInterval(50 * time.Millisecond)})
+	ctx := t.Context()
+	ch, err := dis.Subscribe(ctx, "svc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := cap(ch) + 2
+	want := make(map[string]bool, n)
+	for i := range n {
+		ins := &registry.ServiceInstance{Name: "svc", ID: fmt.Sprint(i), Endpoints: []string{"grpc://localhost:8080"}}
+		if err := reg.Register(ctx, ins); err != nil {
+			t.Fatal(err)
+		}
+		want[ins.ID] = true
+	}
+	// Leave the channel unread until overflow actually stops the poller.
+	deadline := time.After(3 * time.Second)
+	select {
+	case poll := <-cli.first:
+		select {
+		case <-poll.Done():
+		case <-deadline:
+			t.Fatal("overflow did not stop the poller")
+		}
+	case <-deadline:
+		t.Fatal("subscriber never polled")
+	}
+	if len(ch) != cap(ch) {
+		t.Fatalf("subscription ended before buffer filled: %d/%d", len(ch), cap(ch))
+	}
+	for range cap(ch) {
+		<-ch
+	}
+	select {
+	case _, ok := <-ch:
+		if ok {
+			t.Fatal("unexpected event after overflow")
+		}
+	default:
+		t.Fatal("overflow did not close subscription")
+	}
+	replay, err := dis.Subscribe(ctx, "svc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(replay) != n {
+		t.Fatalf("replayed %d events, want %d", len(replay), n)
+	}
+	for range n {
+		ev := <-replay
+		if ev.Type != registry.EventTypeAdd || ev.Instance == nil || ev.Instance.Name != "svc" || !want[ev.Instance.ID] {
+			t.Fatalf("unexpected or duplicate replay event: %+v", ev)
+		}
+		delete(want, ev.Instance.ID)
+	}
+	for range 2 {
+		if err := dis.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	select {
+	case _, ok := <-replay:
+		if ok {
+			t.Fatal("unexpected event after Close")
+		}
+	default:
+		t.Fatal("Close left replay subscription open")
+	}
+	if _, err := dis.Subscribe(ctx, "svc"); !errors.Is(err, registry.ErrClosed) {
+		t.Fatalf("Subscribe after close: %v", err)
+	}
+	if _, err := dis.GetService(ctx, "svc"); !errors.Is(err, registry.ErrClosed) {
+		t.Fatalf("GetService after close: %v", err)
 	}
 }

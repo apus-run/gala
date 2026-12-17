@@ -91,6 +91,13 @@ use (
 	./components/task/cron/examples/scopedjob
 	./components/tinycache
 	./components/token
+	./components/wasm
+	./components/wasm/integration
+	./components/webhooks
+	./components/webhooks/examples
+	./components/webhooks/provider/db
+	./components/webhooks/provider/mq
+	./components/webhooks/provider/rdb
 	./components/workflows
 	./components/workflows/contrib/gormstore
 	./components/workflows/contrib/otelmw
@@ -128,6 +135,7 @@ use (
 	./pkg/scope
 	./pkg/signal
 	./pkg/sqljson
+	./pkg/ssrf
 	./pkg/taskgroup
 	./pkg/templatex
 	./pkg/tlscfg

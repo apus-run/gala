@@ -27,7 +27,7 @@ func disconnectedMap(t *testing.T) *Map {
 	sub := client.Subscribe(t.Context())
 	require.NoError(t, sub.Close())
 	require.NoError(t, client.Close())
-	return &Map{content: make(map[string]string), sub: sub}
+	return &Map{scripts: mapScripts, content: make(map[string]string), sub: sub}
 }
 
 func TestSubscriptionLifecycle(t *testing.T) {
@@ -73,8 +73,7 @@ func TestSubscriptionLifecycle(t *testing.T) {
 
 func TestWaitersMatchKeyAndValue(t *testing.T) {
 	m := disconnectedMap(t)
-	m.setScript = luaSet
-	m.rdb = redisWithHook(t, func(context.Context, redis.Cmder) error { return redis.Nil })
+	m.useHook(t, func(context.Context, redis.Cmder) error { return redis.Nil })
 	synctest.Test(t, func(t *testing.T) {
 		m.done = make(chan struct{})
 		messages := make(chan any)

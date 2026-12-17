@@ -4,6 +4,8 @@ github.com/apus-run/gala/components/db/page v0.18.1 h1:DwvOztesusDABGLQ5Awio714K
 github.com/apus-run/gala/components/db/page v0.18.1/go.mod h1:HsGDhxrM58p04/tYeZ1sl/SVwN5GzOvInkTYZCFix2o=
 github.com/apus-run/gala/components/db/where v0.18.1 h1:uDLZ4Cg96R5cOwyxTq5yZwSY9FVFQzKjWhYGnsc8uMQ=
 github.com/apus-run/gala/components/db/where v0.18.1/go.mod h1:ttMaFfNmRXh4VkcCcQ8jX+bvkslfttpAxszYcjX6XRk=
+github.com/apus-run/gala/components/fileserver v0.18.1 h1:oe6YbOCIepOtp7PzldYIpoUQRjZY54MhHQ+Avq/bDJk=
+github.com/apus-run/gala/components/fileserver v0.18.1/go.mod h1:0PuQAjw7L42rTE6JB0Q3OlZXmkzTLcVPEYm8k/dhlkk=
 github.com/go-sql-driver/mysql v1.10.0 h1:Q+1LV8DkHJvSYAdR83XzuhDaTykuDx0l6fkXxoWCWfw=
 github.com/go-sql-driver/mysql v1.10.0/go.mod h1:M+cqaI7+xxXGG9swrdeUIoPG3Y3KCkF0pZej+SK+nWk=
 github.com/jinzhu/inflection v1.0.0 h1:K317FqzuhWc8YvSVlFMCCUb36O/S9MCKRDI7QkRKD/E=

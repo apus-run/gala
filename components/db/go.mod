@@ -5,6 +5,7 @@ go 1.27
 require (
 	github.com/apus-run/gala/components/db/page v0.18.1
 	github.com/apus-run/gala/components/db/where v0.18.1
+	github.com/apus-run/gala/components/retry v0.21.0
 	github.com/apus-run/gala/pkg/sqljson v0.20.0
 	github.com/stretchr/testify v1.12.1
 	go.uber.org/mock v0.6.0
@@ -24,4 +25,7 @@ require (
 	golang.org/x/text v0.42.0 // indirect
 )
 
-replace github.com/apus-run/gala/pkg/sqljson => ../../pkg/sqljson
+replace (
+	github.com/apus-run/gala/components/retry => ../retry
+	github.com/apus-run/gala/pkg/sqljson => ../../pkg/sqljson
+)

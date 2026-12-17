@@ -1,0 +1,97 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="532" viewBox="0 0 1120 532" role="img" aria-labelledby="title desc" lang="zh-CN">
+  <title id="title">项目全周期 · 申报、审核、立项、评审与验收</title>
+  <desc id="desc">负责人申报，项目管理部门审核。审核退回时补正材料，立项未获批准时办结。立项后专家评审阶段成果，验收小组对照任务书核验。复评和复验都保留项目号并开启新轮次。</desc>
+  <defs>
+    <style>
+      text { font-family: Inter, "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif; fill: #252B2A }
+      .title { font-size: 28px; font-weight: 650 }
+      .label { font-size: 17px; font-weight: 600; fill: #5B5E59 }
+      .name { font-size: 22px; font-weight: 650 }
+      .body { font-size: 18px; fill: #494D4B }
+      .orange { fill: #9B4729 }
+      .green { fill: #28654D }
+      .plum { fill: #725271 }
+      .direct { fill: none; stroke: #59675F; stroke-width: 2 }
+      .revision { fill: none; stroke: #876687; stroke-width: 2; stroke-dasharray: 6 5 }
+    </style>
+    <marker id="arrow" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0L10 5L0 10Z" fill="#59675F"/></marker>
+    <marker id="return" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0L10 5L0 10Z" fill="#876687"/></marker>
+  </defs>
+  <rect width="1120" height="532" rx="16" fill="#FAF9F6"/>
+  <text x="32" y="49" class="title">科研项目从申报到验收</text>
+  <path d="M488 40H536" class="direct"/>
+  <text x="548" y="46" class="label">正常推进</text>
+  <path d="M670 40H718" class="revision"/>
+  <text x="730" y="46" class="label plum">补正或复核</text>
+  <text x="1088" y="46" class="label orange" text-anchor="end">02　项目案例</text>
+  <path d="M32 72H1088" stroke="#DAD7D0"/>
+
+  <g class="direct">
+    <path d="M208 186H252" marker-end="url(#arrow)"/>
+    <path d="M428 186H472" marker-end="url(#arrow)"/>
+    <path d="M648 186H692" marker-end="url(#arrow)"/>
+    <path d="M868 186H912" marker-end="url(#arrow)"/>
+    <path d="M560 272V356" marker-end="url(#arrow)"/>
+  </g>
+  <g class="revision">
+    <path d="M340 272V356" marker-end="url(#return)"/>
+    <path d="M120 356V272" marker-end="url(#return)"/>
+    <path d="M734 272V356" marker-end="url(#return)"/>
+    <path d="M826 356V272" marker-end="url(#return)"/>
+    <path d="M954 272V356" marker-end="url(#return)"/>
+    <path d="M1046 356V272" marker-end="url(#return)"/>
+  </g>
+  <g text-anchor="middle">
+    <rect x="32" y="100" width="176" height="172" rx="12" fill="white" stroke="#C9C7BF" stroke-width="1.6"/>
+    <text x="120" y="138" class="name">01　申报</text>
+    <text x="120" y="173" class="body">项目负责人</text>
+    <text x="120" y="202" class="body">提交申请材料</text>
+    <path d="M50 220H190" stroke="#DAD7D0"/>
+    <text x="120" y="251" class="label">申报书与附件</text>
+    <rect x="252" y="100" width="176" height="172" rx="12" fill="white" stroke="#C9C7BF" stroke-width="1.6"/>
+    <text x="340" y="138" class="name">02　审核</text>
+    <text x="340" y="173" class="body">项目管理部门</text>
+    <text x="340" y="202" class="body">审查资格与材料</text>
+    <path d="M270 220H410" stroke="#DAD7D0"/>
+    <text x="340" y="251" class="label">审核结论</text>
+    <rect x="472" y="100" width="176" height="172" rx="12" fill="#FFF1E9" stroke="#CF7759" stroke-width="1.6"/>
+    <text x="560" y="138" class="name orange">03　立项</text>
+    <text x="560" y="173" class="body">立项决策人</text>
+    <text x="560" y="202" class="body">批准任务和预算</text>
+    <path d="M490 220H630" stroke="#E8B59F"/>
+    <text x="560" y="251" class="label orange">立项批复与任务书</text>
+    <rect x="692" y="100" width="176" height="172" rx="12" fill="white" stroke="#C9C7BF" stroke-width="1.6"/>
+    <text x="780" y="138" class="name">04　评审</text>
+    <text x="780" y="173" class="body">评审专家组</text>
+    <text x="780" y="202" class="body">评议阶段成果</text>
+    <path d="M710 220H850" stroke="#DAD7D0"/>
+    <text x="780" y="251" class="label">评审报告</text>
+    <rect x="912" y="100" width="176" height="172" rx="12" fill="#EBF5EF" stroke="#649D80" stroke-width="1.6"/>
+    <text x="1000" y="138" class="name green">05　验收</text>
+    <text x="1000" y="173" class="body">验收小组</text>
+    <text x="1000" y="202" class="body">对照任务书核验</text>
+    <path d="M930 220H1070" stroke="#B1D2C0"/>
+    <text x="1000" y="251" class="label green">验收结论</text>
+
+    <rect x="32" y="356" width="396" height="98" rx="12" fill="#F5EFF6" stroke="#AB8AAA" stroke-width="1.5"/>
+    <text x="230" y="394" class="name plum">补正申报材料</text>
+    <text x="230" y="429" class="body">沿用申请号，提交新版本后重新审核</text>
+    <rect x="472" y="356" width="176" height="98" rx="12" fill="white" stroke="#C9C7BF" stroke-width="1.5"/>
+    <text x="560" y="394" class="name">不予立项</text>
+    <text x="560" y="429" class="body">记录原因并办结</text>
+    <rect x="692" y="356" width="176" height="98" rx="12" fill="#F5EFF6" stroke="#AB8AAA" stroke-width="1.5"/>
+    <text x="780" y="394" class="name plum">修改成果</text>
+    <text x="780" y="429" class="body">开启下一轮评审</text>
+    <rect x="912" y="356" width="176" height="98" rx="12" fill="#F5EFF6" stroke="#AB8AAA" stroke-width="1.5"/>
+    <text x="1000" y="394" class="name plum">提交整改报告</text>
+    <text x="1000" y="429" class="body">再次申请验收</text>
+  </g>
+  <text x="130" y="320" class="label plum">补交</text>
+  <text x="350" y="320" class="label plum">退回</text>
+  <text x="571" y="320" class="label">未批准</text>
+  <text x="745" y="320" class="label plum">复评</text>
+  <text x="965" y="320" class="label plum">复验</text>
+  <path d="M32 478H1088" stroke="#DAD7D0"/>
+  <text x="32" y="513" class="label">实例与轮次</text>
+  <text x="168" y="513" class="body">同一次申报沿用原流程实例。补正、复评、复验分别记录材料版本和办理轮次。</text>
+</svg>

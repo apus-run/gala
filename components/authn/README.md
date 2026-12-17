@@ -295,7 +295,11 @@ auth, err := authn.NewSessionAuth(store, opts...,
 - **存储实现按后端分包**：`store` 只放契约（`Storer` / `SessionStorer`），内置实现位于 `store/redis`（任意 `redis.Cmdable`，单机/集群/ring）、`store/postgres` 与 `store/mysql`（都只用 `database/sql`）、`store/memory`（测试与单进程）。其他后端只需在自有包里实现四个方法并交给 `NewSessionAuth`。
 - `memory.NewStore()` 遵循同一契约，数据不跨重启、不跨进程，生产用 `redis.NewStore`。
 - 非法 TTL 由契约统一为 `store.ErrInvalidTTL`（`CreateSession` 收到非正值）与 `store.ErrTTLTooSmall`（`RotateSession` 小于 1ms），所有后端行为一致，可用 `errors.Is` 判断。
-- **自定义 `SessionStorer` 必须跑 `store/storetest`**：`storetest.SessionStorer(t, storetest.Options{New: ...})` 会验证比较并写入、轮换原子性、删除/过期不复活与并发唯一赢家。内置的 memory 与 redis 实现都跑同一套。`Clock` 让能快进时钟的后端（如 miniredis 的 `FastForward`）免去真实等待。
+- 自定义 `SessionStorer` 可参考[会话存储测试](store/store_test.go)，验证比较并写入、原子轮换、删除或过期后不会复活，以及并发轮换只能成功一次。支持快进时钟的后端可直接推进时间。
 - `SessionAuth` 管理自己的 `SessionClaims`，因此 `NewSessionAuth` 遇到 `WithClaims` 会返回 `ErrSessionClaimsUnsupported`，而不是静默忽略。`WithClaims` 仍可用于旧 `JwtAuth`。
 
-测试：在本目录执行 `go test -race ./...`。`memory`、`redis`、`postgres`、`mysql` 都跑同一套 `storetest` 契约；SQL 集成测试需要 `AUTHN_POSTGRES_DSN` / `AUTHN_MYSQL_DSN`，各自使用一次性 schema/数据库，不碰其他数据，未设置时显式跳过。`SessionAuth` 的时间源可注入（未导出），绝对上限相关测试直接拨时钟而不用 sleep。
+在本目录执行 `go test -race -count=1 ./...`。四个后端使用同一套会话存储契约。
+
+- Redis 默认使用 miniredis。设置 `AUTHN_REDIS_ADDR` 后，契约测试连接指定的测试实例，每个用例使用独立的随机键前缀。
+- 设置 `AUTHN_POSTGRES_DSN` 或 `AUTHN_MYSQL_DSN` 后，SQL 契约测试分别创建一次性 schema 或数据库。未设置时对应后端显式跳过。
+- `SessionAuth` 的时间源可注入（未导出），绝对上限相关测试直接推进时钟。

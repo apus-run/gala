@@ -40,6 +40,15 @@ func approve(run *workflows.Run, expenseID string) (bool, error) {
 
 API 和 Worker 分开创建时，将时钟、日志等共享配置放入 `[]workflows.Option`，用 `shared := workflows.WithOptions(opts...)` 组合一次。两端分别传入 `shared`，Client 可追加 `WithDefaultQueue` 指定提交队列，Worker 可追加 `WithQueues` 指定领取范围。需要在构造时执行业务检查时，用 `workflows.OptionFunc` 定义自己的选项，返回的错误会直接交给调用方。[快速上手源码](examples/quickstart/main.go) · [共享配置与审批超时示例](examples/quickstart/main_test.go) · [装配指南](docs/integration.md#共享构造选项)
 
+## 项目全周期示例
+
+[项目示例](examples/project/README.md)在同一个实例中完成申报、审核、立项、评审和验收。它展示了材料补正、专家投票去重、复评和整改复验。进入 `components/workflows` 后运行以下命令。
+
+```sh
+GOWORK=off go run ./examples/project
+GOWORK=off go test -race -count=1 -cover ./examples/project
+```
+
 ## 在自己的服务中引用
 
 模块路径为 `github.com/apus-run/gala/components/workflows`。Gala 仓库的 `go.work` 已包含此模块。要在独立服务中试用本地源码，假设服务目录与 `gala` 并列，在服务自己的 Go 模块中执行下面两行。
@@ -53,7 +62,7 @@ go get github.com/apus-run/gala/components/workflows@v0.0.0
 
 ## 核心与可选适配器
 
-核心 module 只依赖标准库，包含运行时、`store` 契约、`memory`、`codec` 和 `storetest`。GORM、Redis 和 OpenTelemetry 分别由 `contrib/` 下的三个独立子 module 提供，按需引入，现有 import 路径保持不变。
+核心 module 只依赖标准库，包含运行时、`store` 契约、`memory` 和 `codec`。GORM、Redis 和 OpenTelemetry 分别由 `contrib/` 下的三个独立子 module 提供，按需引入，现有 import 路径保持不变。
 
 | 子 module（相对于核心路径） | 依赖与用途 |
 | --- | --- |
@@ -73,6 +82,8 @@ go get github.com/apus-run/gala/components/workflows/contrib/gormstore@v0.0.0
 ### 开发验证与发布
 
 从仓库根目录运行 `make test-workflows`，会关闭 workspace，逐个执行核心与三个适配器的 `go vet` 和竞态测试。仅在核心目录执行 `go test ./...` 不包含独立子 module。
+
+真实服务测试使用 `WORKFLOWS_V2_MYSQL_DSN`、`WORKFLOWS_V2_POSTGRES_DSN` 和 `WORKFLOWS_V2_REDIS_ADDR`。请指向专用测试环境。GORM 用例使用独立表前缀，Redis 通知器用例使用随机键前缀并在结束后清理。未提供对应地址时，SQL 测试仍覆盖 SQLite，Redis 使用 miniredis。
 
 三个子 module 预定依赖拆分后的核心 `v0.18.3`，当前用 `replace ... => ../..` 测试本地核心。发布顺序为：
 

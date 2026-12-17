@@ -6,7 +6,7 @@
 //     不需要知道后端是谁；未装配时一切都是 noop。
 //   - 装配者（main）：SetMeterProvider，传入 adapters/prommetric 或 adapters/otelmetric。
 //     native histogram、View、exemplar 等高级功能在后端配置，组件代码不变。
-//   - 后端作者：实现 MeterProvider / Meter 和各指标接口，用 metricstest.Run 证明行为符合约定。
+//   - 后端作者：实现 MeterProvider / Meter 和各指标接口，参照 metrics_test.go 验证行为。
 //     内部错误交给 HandleError，不要 panic。
 //
 // 设计取舍：

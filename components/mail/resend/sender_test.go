@@ -3,18 +3,43 @@ package resend
 import (
 	"context"
 	"errors"
+	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 
-	resendgo "github.com/resend/resend-go/v3"
-
 	"github.com/apus-run/gala/components/mail"
-	"github.com/apus-run/gala/components/mail/mailtest"
+	resendgo "github.com/resend/resend-go/v3"
 )
 
+type clientSpec struct {
+	MessageID string
+	Err       error
+	Called    *bool
+}
+
+func validMessage() mail.Message {
+	return mail.Message{
+		From:    mail.Address{Name: "Gala", Email: "hello@example.com"},
+		To:      []mail.Address{{Name: "收件人", Email: "to@example.com"}},
+		Cc:      []mail.Address{{Email: "cc@example.com"}},
+		Bcc:     []mail.Address{{Email: "bcc@example.com"}},
+		ReplyTo: &mail.Address{Email: "reply@example.com"},
+		Subject: "契约测试",
+		Text:    "text body",
+		HTML:    `<strong>html body</strong> <img src="cid:logo">`,
+		Headers: map[string]string{"X-Entity-Ref-ID": "abc"},
+		Tags:    map[string]string{"kind": "contract"},
+		Attachments: []mail.Attachment{
+			{Filename: "a.txt", ContentType: "text/plain", Content: []byte("hello")},
+			{Filename: "logo.png", ContentType: "image/png", ContentID: "logo", Content: []byte{0x89, 'P', 'N', 'G'}},
+		},
+	}
+}
+
 type fakeClient struct {
-	spec      mailtest.ClientSpec
+	spec      clientSpec
 	request   *resendgo.SendEmailRequest
 	options   *resendgo.SendEmailOptions
 	output    *resendgo.SendEmailResponse
@@ -40,7 +65,7 @@ func (f *fakeClient) SendWithOptions(
 	return &resendgo.SendEmailResponse{Id: f.spec.MessageID}, nil
 }
 
-func newTestSender(t *testing.T, spec mailtest.ClientSpec) (*Sender, *fakeClient) {
+func newTestSender(t *testing.T, spec clientSpec) (*Sender, *fakeClient) {
 	t.Helper()
 	client := &fakeClient{spec: spec}
 	sender, err := New(client)
@@ -48,16 +73,6 @@ func newTestSender(t *testing.T, spec mailtest.ClientSpec) (*Sender, *fakeClient
 		t.Fatalf("New: %v", err)
 	}
 	return sender, client
-}
-
-func TestSenderContract(t *testing.T) {
-	mailtest.RunSenderContract(t, mailtest.SenderFactory{
-		Provider: Provider,
-		New: func(t *testing.T, spec mailtest.ClientSpec) mail.Sender {
-			sender, _ := newTestSender(t, spec)
-			return sender
-		},
-	})
 }
 
 func TestNewValidation(t *testing.T) {
@@ -87,12 +102,41 @@ func TestNewValidation(t *testing.T) {
 	}
 }
 
-func TestMapMessage(t *testing.T) {
-	sender, client := newTestSender(t, mailtest.ClientSpec{MessageID: "id-1"})
+func TestSendSkipsSDK(t *testing.T) {
+	sender, client := newTestSender(t, clientSpec{})
+	unsafe := validMessage()
+	unsafe.Subject = "order\r\nBcc: injected@example.com"
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+	expired, stop := context.WithTimeout(t.Context(), 0)
+	defer stop()
+	for _, tc := range []struct {
+		ctx  context.Context
+		msg  mail.Message
+		want error
+	}{
+		{canceled, validMessage(), context.Canceled},
+		{expired, validMessage(), context.DeadlineExceeded},
+		{t.Context(), mail.Message{}, mail.ErrInvalidMessage},
+		{t.Context(), unsafe, mail.ErrInvalidMessage},
+	} {
+		_, err := sender.Send(tc.ctx, tc.msg)
+		if _, wrapped := errors.AsType[*mail.DeliveryError](err); wrapped || !errors.Is(err, tc.want) || client.request != nil || mail.MayHaveBeenAccepted(err) {
+			t.Fatalf("before SDK call: got %v, want %v and no request", err, tc.want)
+		}
+	}
+}
 
-	msg := mailtest.ValidMessage()
-	if _, err := sender.Send(context.Background(), msg); err != nil {
-		t.Fatalf("Send: %v", err)
+func TestMapMessage(t *testing.T) {
+	sender, client := newTestSender(t, clientSpec{MessageID: "id-1"})
+
+	msg := validMessage()
+	receipt, err := sender.Send(t.Context(), msg)
+	if err != nil || receipt.Provider != Provider || receipt.MessageID != "id-1" {
+		t.Fatalf("Send = %+v, %v", receipt, err)
+	}
+	if !reflect.DeepEqual(msg, validMessage()) {
+		t.Fatal("SDK mapping changed the caller's message")
 	}
 	request := client.request
 
@@ -224,8 +268,8 @@ func TestProviderValidation(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			called := false
-			sender, _ := newTestSender(t, mailtest.ClientSpec{Called: &called})
-			msg := mailtest.ValidMessage()
+			sender, _ := newTestSender(t, clientSpec{Called: &called})
+			msg := validMessage()
 			tt.mutate(&msg)
 
 			_, err := sender.Send(context.Background(), msg)
@@ -243,7 +287,7 @@ func TestProviderValidation(t *testing.T) {
 		for i := range to {
 			to[i] = mail.Address{Email: "to@example.com"}
 		}
-		msg := mailtest.ValidMessage()
+		msg := validMessage()
 		msg.To = to
 		msg.Subject = ""
 		msg.Tags = map[string]string{
@@ -251,7 +295,7 @@ func TestProviderValidation(t *testing.T) {
 		}
 		msg.Attachments[1].ContentID = strings.Repeat("界", maxResendContentIDLength-1)
 
-		sender, _ := newTestSender(t, mailtest.ClientSpec{MessageID: "id-1"})
+		sender, _ := newTestSender(t, clientSpec{MessageID: "id-1"})
 		if _, err := sender.Send(context.Background(), msg); err != nil {
 			t.Fatalf("boundary-valid message: %v", err)
 		}
@@ -260,8 +304,8 @@ func TestProviderValidation(t *testing.T) {
 
 func TestIdempotencyKey(t *testing.T) {
 	t.Run("passed through", func(t *testing.T) {
-		sender, client := newTestSender(t, mailtest.ClientSpec{MessageID: "id-1"})
-		_, err := sender.SendWithOptions(context.Background(), mailtest.ValidMessage(),
+		sender, client := newTestSender(t, clientSpec{MessageID: "id-1"})
+		_, err := sender.SendWithOptions(context.Background(), validMessage(),
 			SendOptions{IdempotencyKey: "welcome/42"})
 		if err != nil {
 			t.Fatalf("SendWithOptions: %v", err)
@@ -272,8 +316,8 @@ func TestIdempotencyKey(t *testing.T) {
 	})
 
 	t.Run("empty key disables idempotency", func(t *testing.T) {
-		sender, client := newTestSender(t, mailtest.ClientSpec{MessageID: "id-1"})
-		if _, err := sender.Send(context.Background(), mailtest.ValidMessage()); err != nil {
+		sender, client := newTestSender(t, clientSpec{MessageID: "id-1"})
+		if _, err := sender.Send(context.Background(), validMessage()); err != nil {
 			t.Fatalf("Send: %v", err)
 		}
 		if client.options.IdempotencyKey != "" {
@@ -287,8 +331,8 @@ func TestIdempotencyKey(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			called := false
-			sender, _ := newTestSender(t, mailtest.ClientSpec{Called: &called})
-			_, err := sender.SendWithOptions(context.Background(), mailtest.ValidMessage(),
+			sender, _ := newTestSender(t, clientSpec{Called: &called})
+			_, err := sender.SendWithOptions(context.Background(), validMessage(),
 				SendOptions{IdempotencyKey: key})
 			if !errors.Is(err, mail.ErrInvalidMessage) {
 				t.Fatalf("want ErrInvalidMessage, got %v", err)
@@ -300,8 +344,8 @@ func TestIdempotencyKey(t *testing.T) {
 	}
 
 	t.Run("max length accepted", func(t *testing.T) {
-		sender, _ := newTestSender(t, mailtest.ClientSpec{MessageID: "id-1"})
-		_, err := sender.SendWithOptions(context.Background(), mailtest.ValidMessage(),
+		sender, _ := newTestSender(t, clientSpec{MessageID: "id-1"})
+		_, err := sender.SendWithOptions(context.Background(), validMessage(),
 			SendOptions{IdempotencyKey: strings.Repeat("k", 256)})
 		if err != nil {
 			t.Fatalf("256-char key must be accepted: %v", err)
@@ -311,7 +355,7 @@ func TestIdempotencyKey(t *testing.T) {
 
 func TestMessageBudget(t *testing.T) {
 	called := false
-	client := &fakeClient{spec: mailtest.ClientSpec{Called: &called, MessageID: "id-1"}}
+	client := &fakeClient{spec: clientSpec{Called: &called, MessageID: "id-1"}}
 	sender, err := New(client, WithMaxMessageBytes(64))
 	if err != nil {
 		t.Fatalf("New: %v", err)
@@ -338,13 +382,13 @@ func TestMessageBudget(t *testing.T) {
 
 func TestProviderMessageSizeCannotBeRaised(t *testing.T) {
 	called := false
-	client := &fakeClient{spec: mailtest.ClientSpec{Called: &called}}
+	client := &fakeClient{spec: clientSpec{Called: &called}}
 	sender, err := New(client, WithMaxMessageBytes(64<<20))
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
 
-	msg := mailtest.ValidMessage()
+	msg := validMessage()
 	msg.Attachments = []mail.Attachment{{
 		Filename: "large.bin",
 		Content:  make([]byte, 30<<20),
@@ -361,12 +405,20 @@ func TestProviderMessageSizeCannotBeRaised(t *testing.T) {
 func TestErrorMapping(t *testing.T) {
 	send := func(t *testing.T, clientErr error) error {
 		t.Helper()
-		sender, _ := newTestSender(t, mailtest.ClientSpec{Err: clientErr})
-		_, err := sender.Send(context.Background(), mailtest.ValidMessage())
+		sender, _ := newTestSender(t, clientSpec{Err: clientErr})
+		_, err := sender.Send(context.Background(), validMessage())
 		if err == nil {
 			t.Fatal("want error")
 		}
 		return err
+	}
+
+	for _, cause := range []error{context.Canceled, context.DeadlineExceeded} {
+		err := send(t, fmt.Errorf("Resend request: %w", cause))
+		delivery, ok := errors.AsType[*mail.DeliveryError](err)
+		if !ok || delivery.Provider != Provider || !errors.Is(err, cause) || delivery.IsTransient != (cause == context.DeadlineExceeded) || delivery.Outcome != mail.SendOutcomeUnknown {
+			t.Fatalf("Resend interrupted by %v: %+v", cause, err)
+		}
 	}
 
 	t.Run("rate limit with retry-after", func(t *testing.T) {
@@ -441,7 +493,7 @@ func TestInvalidSuccessResponse(t *testing.T) {
 				t.Fatalf("New: %v", err)
 			}
 
-			receipt, err := sender.Send(context.Background(), mailtest.ValidMessage())
+			receipt, err := sender.Send(context.Background(), validMessage())
 			if receipt != (mail.Receipt{}) {
 				t.Fatalf("receipt = %+v", receipt)
 			}

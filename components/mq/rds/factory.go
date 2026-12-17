@@ -121,6 +121,9 @@ func NewFactory(client *redis.Client, opts ...Option) (*Factory, error) {
 	if client == nil {
 		return nil, errors.New("mq/rds: Redis client is required")
 	}
+	if scriptsErr != nil {
+		return nil, fmt.Errorf("mq/rds: load scripts: %w", scriptsErr)
+	}
 	o := DefaultOptions()
 	for _, option := range opts {
 		if option == nil {

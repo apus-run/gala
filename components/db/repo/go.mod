@@ -3,7 +3,7 @@ module github.com/apus-run/gala/components/db/repo
 go 1.27
 
 require (
-	github.com/apus-run/gala/components/db v0.20.0
+	github.com/apus-run/gala/components/db v0.21.0
 	github.com/apus-run/gala/components/db/page v0.18.1
 	github.com/stretchr/testify v1.12.1
 	gorm.io/driver/sqlite v1.6.0
@@ -11,6 +11,7 @@ require (
 )
 
 require (
+	github.com/apus-run/gala/components/retry v0.21.0 // indirect
 	github.com/jinzhu/inflection v1.0.0 // indirect
 	github.com/jinzhu/now v1.1.5 // indirect
 	github.com/mattn/go-sqlite3 v1.14.22 // indirect
@@ -22,3 +23,5 @@ require (
 replace github.com/apus-run/gala/components/db => ..
 
 replace github.com/apus-run/gala/pkg/sqljson => ../../../pkg/sqljson
+
+replace github.com/apus-run/gala/components/retry => ../../retry

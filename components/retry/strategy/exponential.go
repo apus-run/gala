@@ -1,7 +1,6 @@
 package strategy
 
 import (
-	"math"
 	"sync/atomic"
 	"time"
 )
@@ -18,8 +17,6 @@ type ExponentialBackoffRetryStrategy struct {
 	maxRetries int32
 	// current retry count | 当前重试次数.
 	retries atomic.Int32
-	// whether the max interval has been reached | 是否已经达到最大重试间隔.
-	maxIntervalReached atomic.Bool
 }
 
 // NewExponentialBackoffRetryStrategy creates an exponential-backoff strategy | NewExponentialBackoffRetryStrategy 创建指数退避重试策略.
@@ -42,21 +39,16 @@ func (s *ExponentialBackoffRetryStrategy) NextWithRetries(retries int32) (time.D
 }
 
 func (s *ExponentialBackoffRetryStrategy) nextWithRetries(retries int32) (time.Duration, bool) {
-	if s.maxRetries <= 0 || retries <= s.maxRetries {
-		if s.maxIntervalReached.Load() {
-			return s.maxInterval, true
-		}
-		const two = 2
-		interval := s.initialInterval * time.Duration(math.Pow(two, float64(retries-1)))
-		// overflow, or the computed interval exceeds the max interval
-		// 溢出或当前重试间隔大于最大重试间隔
-		if interval <= 0 || interval > s.maxInterval {
-			s.maxIntervalReached.Store(true)
-			return s.maxInterval, true
-		}
-		return interval, true
+	if s.maxRetries > 0 && retries > s.maxRetries {
+		return 0, false
 	}
-	return 0, false
+	// Counts can come from unrelated deliveries. Check the cap before shifting
+	// so even a positive wraparound cannot shorten a retry.
+	// 按本次传入的次数独立计算，先判断上限，避免左移溢出后得到较小的正数。
+	if retries <= 0 || s.initialInterval <= 0 || s.initialInterval > s.maxInterval>>(retries-1) {
+		return s.maxInterval, true
+	}
+	return s.initialInterval << (retries - 1), true
 }
 
 // Next advances the retry counter and returns the next interval | Next 递增重试计数并返回下一次间隔.

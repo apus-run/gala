@@ -1,6 +1,6 @@
 # Gala Workflows 架构说明
 
-`components/workflows` 采用**低入侵、存储驱动、可重放**的分层架构：提交端（`Client`）与执行端（`Worker`）通过按使用方拆分的 `store` 契约解耦，状态推进以存储事务和租约纪元（`Epoch`）为唯一真相源，Redis 仅作为缩短唤醒延迟的可选提示通道。
+提交端（`Client`）与执行端（`Worker`）通过按使用方拆分的 `store` 契约共享流程状态。存储在同一事务或临界区内校验租约并提交进度。Redis 可选，用于缩短唤醒延迟。报销审批的[业务架构](../DESIGN.md#业务架构)与[处理时序](../DESIGN.md#审批时序)见设计文档。
 
 ## 1. 总体分层与数据流
 
@@ -11,59 +11,58 @@ flowchart TB
     end
 
     subgraph Runtime["核心运行时 (workflows)"]
-        Client["Client\nStart · Signal · Query"]
-        Worker["Worker\nDue 扫描 · Claim 租约 · 并发槽"]
-        Replay["Run 重放引擎\nStep · WaitFor · Inbox · Parallel"]
+        Client["Client<br/>Start · Signal · Query"]
+        Worker["Worker<br/>Due 扫描 · Claim 租约 · 并发槽"]
+        Replay["Run 重放引擎<br/>Step · WaitFor · Inbox · Parallel"]
     end
 
     subgraph Optional["可选加速通道"]
-        Redis["Redis Notifier\n提交后异步唤醒"]
+        Redis["Redis Notifier<br/>提交后异步唤醒"]
     end
 
     subgraph Storage["存储契约与持久化 (store)"]
-        Store[("GORM (6 表) / Memory\n租约纪元栅栏 · 事务提交")]
+        Store[("GORM (6 表) / Memory<br/>租约纪元栅栏 · 事务提交")]
     end
 
     API -->|"Ref[In, Out]"| Client
     Client -->|"Command / Query"| Store
     Client -. "提交后唤醒" .-> Redis
     Redis -. "RunID" .-> Worker
-    Store -->|"Due / Claim"| Worker
+    Worker -->|"Due / Claim / Finish"| Store
     Worker --> Replay
-    Replay -->|"Record / Wait / Finish"| Store
+    Replay -->|"Record / Wait"| Store
 ```
 
-**核心数据流向**：
-
-1. **写入与提交**：业务服务通过带版本的泛型引用 `Ref[In, Out]` 调用 `Client.Start` / `StartOnce` / `Signal` 写入 `CommandStore`，并可通过 `Find` / `List` / `Journal` / `WaitingFor` 按需查询 `QueryStore`。
-2. **双触发汇聚**：持久化提交后（若绑定外部数据库事务，则在事务提交后通过 `after_commit` 钩子）向 `Notifier` 发送 `Wakeup`；`Worker` 侧的异步唤醒与 `Worker.Run` 定期扫描共同汇聚到 `Worker.Advance`，共用同一套并发槽位、队列/定义版本过滤与 `Claim` 校验。
-3. **重放与落盘**：`Worker` 领取租约并启动后台心跳续期，随后从 Handler 入口重放日志；已完成步骤从 `internal/replay.Journal` 直接读取结果，新步骤和等待条件经 `ExecutionStore` 校验租约纪元后原子落盘。
+1. **提交与查询。** 业务服务用类型化引用调用 `Start` 或 `StartOnce`，用 `RunID` 和 Token 调用 `Signal`。查询进度时按需调用 `Find`、`List`、`Journal` 或 `WaitingFor`。
+2. **扫描与唤醒。** `Worker.Run` 扫描和 `Worker.Advance` 定向推进共用并发名额与领取条件。Client 和 Worker 可在提交后发送提示。绑定托管事务时等待外层提交，无法观察提交的外部事务由扫描发现工作。
+3. **重放与写回。** Worker 领取租约并启动心跳续期，从 Handler 入口重放。已完成步骤按键读取结果，存储校验租约后写入新进度。
 
 ## 2. 实例状态迁移与单轮推进生命周期
 
 ```mermaid
 flowchart TB
-    Start(["Start / StartOnce"]) --> Pending["Pending\n待领取"]
-    Pending -->|"Claim 领取租约"| Running["Running\n持租约重放执行"]
+    Start(["Start / StartOnce"]) --> Pending["Pending<br/>待领取"]
+    Pending -->|"Claim 领取租约"| Running["Running<br/>持租约重放执行"]
 
-    Running -->|"WaitFor / Sleep / 退避"| Waiting["Waiting\n挂起等待"]
-    Waiting -->|"Signal / 到期扫描 / 租约接管"| Running
+    Running -->|"WaitFor / Sleep / 退避"| Waiting["Waiting<br/>挂起等待"]
+    Waiting -->|"条件就绪后重新领取"| Running
+    Running -->|"租约过期后接管"| Running
 
-    Running -->|"ContinueAsNew\n结转新一代实例"| Pending
+    Running -->|"返回结果"| Completed(["Completed<br/>已完成"])
+    Running -->|"ContinueAsNew"| Transfer["同一事务结转"]
+    Transfer -->|"结束本代"| Completed
+    Transfer -->|"创建下一代"| Next["Pending<br/>新的 RunID"]
+    Running -->|"未处理的错误"| Failed["Failed<br/>已失败"]
+    Failed -->|"Retry 恢复原实例"| Pending
 
-    Running -->|"Finish"| Completed(["Completed\n已完成"])
-    Running -->|"不可恢复错误"| Failed["Failed\n已失败"]
-    Failed -->|"Client.Retry\n恢复唯一键"| Pending
-
-    Running -. "Cancel" .-> Cancelled(["Cancelled\n已取消"])
+    Pending -. "Cancel" .-> Cancelled(["Cancelled<br/>已取消"])
+    Running -. "Cancel" .-> Cancelled
     Waiting -. "Cancel" .-> Cancelled
 ```
 
-单轮 `Worker.Advance` 的关键约束：
-
-- **租约纪元栅栏**：`Claim` 递增 `Epoch` 并签发租约；`Worker.heartbeat` 独立于业务执行循环按 `TTL / 3` 续期，每次 `Record` / `Wait` / `SetAttribute` / `Finish` 写入均在存储层校验令牌、纪元和有效期。
-- **失租即止**：一旦续期失败或超时触发 `store.ErrLeaseLost`，Worker 立即取消步骤上下文并停止写回。
-- **失败与重试分离**：步骤业务错误按 `RetryPolicy` 退避重试；基础设施存储故障使本轮可重新推进；不可恢复失败进入 `Failed` 并可在终态提交后触发 `WithOnFailed` 回调。
+- **租约校验。** `Claim` 递增 `Epoch` 并签发租约。Worker 每隔约 `TTL / 3` 续期，存储在每次执行写入时校验令牌、纪元和有效期。
+- **失租处理。** 暂时的续租错误会记录日志并在有效期内重试。收到 `store.ErrLeaseLost` 或本地执行期限到达时，Worker 取消步骤上下文。
+- **失败与重试。** 步骤按 `RetryPolicy` 退避。基础设施故障可触发再次推进。未处理的业务错误使实例进入 `Failed`，终态提交后可触发 `WithOnFailed` 回调。
 
 ## 3. 包依赖与模块职责
 
@@ -71,20 +70,19 @@ flowchart TB
 flowchart TB
     subgraph Core["核心 module (components/workflows · 零外部依赖)"]
         direction TB
-        Root["workflows\nClient · Worker · Run · Registry"]
-        Store["store\nClientStore · WorkerStore · Model"]
-        Mem["memory\n内存存储"]
-        Codec["codec\n压缩 · Blob 卸载"]
-        Replay["internal/replay\nJournal · 路径编码"]
-        ID["internal/identifier\nUUIDv7 · Hash"]
-        Test["storetest\n契约测试套件"]
+        Root["workflows<br/>Client · Worker · Run · Registry"]
+        Store["store<br/>ClientStore · WorkerStore · Model"]
+        Mem["memory<br/>内存存储"]
+        Codec["codec<br/>压缩 · Blob 卸载"]
+        Replay["internal/replay<br/>Journal · 路径编码"]
+        ID["internal/identifier<br/>UUIDv7 · Hash"]
     end
 
     subgraph Contrib["contrib 独立子 module (按需引入)"]
         direction LR
-        Gorm["contrib/gormstore\nGORM 持久化"]
-        Redis["contrib/redisnotifier\nRedis 唤醒"]
-        Otel["contrib/otelmw\nOpenTelemetry"]
+        Gorm["contrib/gormstore<br/>GORM 持久化"]
+        Redis["contrib/redisnotifier<br/>Redis 唤醒"]
+        Otel["contrib/otelmw<br/>OpenTelemetry"]
     end
 
     Root --> Store
@@ -92,7 +90,6 @@ flowchart TB
     Root --> ID
     Mem --> Store
     Codec --> Root
-    Test --> Store
 
     Gorm --> Store
     Gorm --> ID
@@ -111,7 +108,8 @@ flowchart TB
 | `contrib/gormstore` | `gormstore.Store`、`TableNames` | 独立子 module：基于 GORM 的持久化实现、事务绑定 `WithStore` 与提交后回调（`after_commit.go`） |
 | `contrib/redisnotifier` | `Notifier` | 独立子 module：基于 Redis 的异步唤醒通道，缩短实例启动与信号投递后的调度延迟 |
 | `contrib/otelmw` | `RunMiddleware`、`StepMiddleware`、`MetadataPropagator` | 独立子 module：OpenTelemetry 链路追踪、指标采集与跨进程上下文传播 |
-| `storetest/` | `contract.go` | 统一存储契约与故障注入测试套件，用于验证各后端的租约栅栏、FIFO 与幂等性 |
+
+[内存存储测试](../memory/store_test.go)验证数据隔离和租约时钟。[跨后端契约测试](../contrib/gormstore/store_test.go)在 GORM 模块中用同一组用例验证内存、SQLite、MySQL 和 PostgreSQL 的租约栅栏、FIFO 与幂等性。
 
 ## 4. 存储契约与 GORM 表结构
 
@@ -122,11 +120,11 @@ flowchart TB
 | 默认表名 | 用途 |
 | --- | --- |
 | `workflow_runs` | 实例主记录、定义版本、队列、状态、唯一键、租约令牌/纪元/过期时间及唤醒时刻 |
-| `workflow_run_payloads` | 实例输入、输出与元数据载荷（与主表分离，避免列表和进度查询扫描大字段） |
-| `workflow_entries` | 按 `(path, kind, id)` 组织的可重放操作日志与步骤结果 |
+| `workflow_run_payloads` | 实例输入、输出、错误详情、元数据与预声明 Token（与主表分离，避免到期扫描和续租读写大字段） |
+| `workflow_entries` | 按实例、路径、操作种类和操作 ID 组织的可重放操作日志与步骤结果 |
 | `workflow_attributes` | 按 `(run_id, name)` 维护的实例级键值属性 |
 | `workflow_tokens` | Token 归属关系、等待指针、消费序号与截止时间 |
-| `workflow_signals` | 基于 `(run_id, token, message_id)` 去重并按 FIFO 编号的外部信号队列 |
+| `workflow_signals` | 按实例、Token 和消息 ID 去重并按 FIFO 编号的外部信号队列 |
 
 ## 5. 延伸阅读
 

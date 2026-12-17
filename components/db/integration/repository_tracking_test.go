@@ -8,7 +8,6 @@ import (
 	"testing"
 
 	"github.com/apus-run/gala/components/db"
-	"github.com/apus-run/gala/components/db/internal/dbtest"
 	"github.com/apus-run/gala/components/db/repo"
 	"github.com/apus-run/gala/components/db/store"
 	"github.com/apus-run/gala/components/db/where"
@@ -20,10 +19,8 @@ import (
 	"gorm.io/plugin/dbresolver"
 )
 
-type txItem = dbtest.TxItem
-
 func TestRepositoryReadsAfterWrite(t *testing.T) {
-	p := dbtest.SplitProvider(t)
+	p := splitProvider(t)
 	r := mustRepository[txItem](t, p)
 	query := r.WhereBetween("id", 1, 2).OrderByDesc("id")
 	firstPage := query.Paginate(1, 1)
@@ -66,7 +63,7 @@ func TestRepositoryReadsAfterWrite(t *testing.T) {
 }
 
 func TestRepositoryUsesOuterTransaction(t *testing.T) {
-	p := dbtest.SplitProvider(t)
+	p := splitProvider(t)
 	r := mustRepository[txItem](t, p)
 	query := r.Where("id", 1)
 	ctx := t.Context()
@@ -124,7 +121,7 @@ func TestRepositoryCreateBatchTransaction(t *testing.T) {
 		{"first batch autocommitted", true, true, 100},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			p := dbtest.SplitProvider(t, &gorm.Config{SkipDefaultTransaction: tc.skipDefault})
+			p := splitProvider(t, &gorm.Config{SkipDefaultTransaction: tc.skipDefault})
 			r := mustRepository[txItem](t, p)
 			ctx := t.Context()
 			items := make([]txItem, size)
@@ -154,7 +151,7 @@ func TestRepositoryEmptyDeleteBatch(t *testing.T) {
 		{"global updates enabled", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			p := dbtest.SplitProvider(t, &gorm.Config{AllowGlobalUpdate: tc.allowGlobal})
+			p := splitProvider(t, &gorm.Config{AllowGlobalUpdate: tc.allowGlobal})
 			r := mustRepository[txItem](t, p)
 			ctx := t.Context()
 			for _, ids := range [][]any{nil, {}} {
@@ -162,7 +159,7 @@ func TestRepositoryEmptyDeleteBatch(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			dbtest.AssertRoute(t, ctx, p, "primary", db.WithMaster())
+			assertRoute(t, ctx, p, "primary", db.WithMaster())
 		})
 	}
 }
@@ -205,7 +202,7 @@ func TestRepositoryBatchUsesModelWriter(t *testing.T) {
 }
 
 func TestRepositoryUpdateRechecksWriter(t *testing.T) {
-	p := dbtest.SplitProvider(t)
+	p := splitProvider(t)
 	r := mustRepository[txItem](t, p)
 	if err := r.Delete(t.Context(), 1); err != nil { // Replica still contains row 1.
 		t.Fatal(err)
@@ -239,7 +236,7 @@ func (p namedWriterProvider) TX(ctx context.Context, fn func(context.Context) er
 }
 
 func TestModelWritesPreserveNamedWriter(t *testing.T) {
-	p := dbtest.SplitProvider(t)
+	p := splitProvider(t)
 	root, _ := db.Unwrap(p)
 	// Reuse the two independently seeded databases as model and named writers.
 	east, err := root.Clauses(dbresolver.Read).DB()
@@ -258,20 +255,20 @@ func TestModelWritesPreserveNamedWriter(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "replica", before.Name)
 	require.NoError(t, s.Update(ctx, &txItem{ID: 1, Name: "stored"}))
-	dbtest.AssertRoute(t, ctx, named, "stored", db.WithMaster())
-	dbtest.AssertRoute(t, ctx, p, "primary", db.WithMaster())
+	assertRoute(t, ctx, named, "stored", db.WithMaster())
+	assertRoute(t, ctx, p, "primary", db.WithMaster())
 
 	require.NoError(t, r.UpdateBatch(ctx, []any{1}, []txItem{{Name: "batch"}}))
-	dbtest.AssertRoute(t, ctx, named, "batch", db.WithMaster())
-	dbtest.AssertRoute(t, ctx, p, "primary", db.WithMaster())
+	assertRoute(t, ctx, named, "batch", db.WithMaster())
+	assertRoute(t, ctx, p, "primary", db.WithMaster())
 
 	rollback := errors.New("roll back named writer")
 	require.ErrorIs(t, named.TX(ctx, func(txCtx context.Context) error {
 		require.NoError(t, r.UpdateBatch(txCtx, []any{1}, []txItem{{Name: "in transaction"}}))
-		dbtest.AssertRoute(t, txCtx, named, "in transaction")
+		assertRoute(t, txCtx, named, "in transaction")
 		return rollback
 	}), rollback)
-	dbtest.AssertRoute(t, ctx, named, "batch", db.WithMaster())
+	assertRoute(t, ctx, named, "batch", db.WithMaster())
 }
 
 type inventoryItem struct {
@@ -282,7 +279,7 @@ type inventoryItem struct {
 func TestModelWritesResolveTableAndNestedScopeBeforeBegin(t *testing.T) {
 	for _, route := range []string{"regional_items", "archive_items", "deferred"} {
 		t.Run(route, func(t *testing.T) {
-			p := dbtest.SplitProvider(t)
+			p := splitProvider(t)
 			root, _ := db.Unwrap(p)
 			eastPool, err := root.Clauses(dbresolver.Read).DB()
 			require.NoError(t, err)
@@ -368,7 +365,7 @@ func TestStoreRechecksPhysicalRowBeforeCommittingAssociations(t *testing.T) {
 		CustomerID uint
 		Customer   Customer
 	}
-	p := dbtest.SplitProvider(t)
+	p := splitProvider(t)
 	writer := p.DB(t.Context(), db.WithMaster())
 	require.NoError(t, writer.AutoMigrate(&Customer{}, &Order{}))
 	ctx := t.Context()
@@ -395,10 +392,10 @@ func TestStoreRechecksPhysicalRowBeforeCommittingAssociations(t *testing.T) {
 }
 
 func TestStoreUpdateRechecksWriter(t *testing.T) {
-	p := dbtest.SplitProvider(t)
+	p := splitProvider(t)
 	ctx := t.Context()
 	require.NoError(t, p.DB(ctx).Delete(&txItem{}, 1).Error)
-	dbtest.AssertRoute(t, ctx, p, "replica")
+	assertRoute(t, ctx, p, "replica")
 	s := store.NewStore[txItem](p)
 	require.ErrorIs(t, s.Update(ctx, &txItem{ID: 1, Name: "missing"}), gorm.ErrRecordNotFound)
 }
@@ -414,7 +411,7 @@ func TestStoreDeletePreservesInheritedWindow(t *testing.T) {
 		{"zero rows", 0, []uint{}, []uint{1, 2, 3}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			p := dbtest.SplitProvider(t)
+			p := splitProvider(t)
 			ctx := t.Context()
 			writer := p.DB(ctx, db.WithMaster())
 			require.NoError(t, writer.Create(&[]txItem{{ID: 2, Name: "prune"}, {ID: 3, Name: "prune"}}).Error)
@@ -449,7 +446,7 @@ func TestFailedModelWritesRollBack(t *testing.T) {
 		disableNested bool
 	}{{"default", false}, {"nested transactions disabled", true}} {
 		t.Run(tc.name, func(t *testing.T) {
-			p := dbtest.SplitProvider(t, &gorm.Config{DisableNestedTransaction: tc.disableNested})
+			p := splitProvider(t, &gorm.Config{DisableNestedTransaction: tc.disableNested})
 			ctx := t.Context()
 			writer := p.DB(ctx, db.WithMaster())
 			require.NoError(t, writer.AutoMigrate(&Supplier{}, &Order{}))
@@ -473,7 +470,7 @@ func TestFailedModelWritesRollBack(t *testing.T) {
 			var count int64
 			require.NoError(t, writer.Model(&Supplier{}).Count(&count).Error)
 			require.Zero(t, count)
-			dbtest.AssertRoute(t, ctx, p, "primary", db.WithMaster())
+			assertRoute(t, ctx, p, "primary", db.WithMaster())
 
 			order := &Order{Supplier: Supplier{Name: "original"}}
 			require.NoError(t, s.Create(t.Context(), order))
@@ -487,7 +484,7 @@ func TestFailedModelWritesRollBack(t *testing.T) {
 }
 
 func TestRepositoryWritesUseModelPrimaryKey(t *testing.T) {
-	p := dbtest.SplitProvider(t)
+	p := splitProvider(t)
 	ctx := t.Context()
 	if err := p.DB(ctx, db.WithMaster()).AutoMigrate(&inventoryItem{}); err != nil {
 		t.Fatal(err)
@@ -533,7 +530,7 @@ func TestModelWritesReportInvalidDefinitions(t *testing.T) {
 		ID         uint
 		Attributes map[string]string
 	}
-	p := dbtest.SplitProvider(t)
+	p := splitProvider(t)
 	ctx := t.Context()
 	s := store.NewStore[Event](p)
 	r := mustRepository[Event](t, p)
@@ -568,7 +565,7 @@ func TestRepositoryConcurrentTXWrites(t *testing.T) {
 		{name: "commit inside savepoint", nested: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			p := dbtest.SplitProvider(t)
+			p := splitProvider(t)
 			query := mustRepository[itemWithDetails](t, p).Where("id", 1)
 			ctx := t.Context()
 			const workers = 8
@@ -607,7 +604,7 @@ func TestRepositoryConcurrentTXWrites(t *testing.T) {
 				want = workers
 				wantName = "updated"
 			}
-			dbtest.AssertRoute(t, ctx, p, wantName, db.WithMaster())
+			assertRoute(t, ctx, p, wantName, db.WithMaster())
 			if err := p.DB(ctx, db.WithMaster()).Model(&txItem{}).Where("name = ?", "worker").Count(&count).Error; err != nil || count != want {
 				t.Fatalf("committed rows = %d, %v, want %d", count, err, want)
 			}
@@ -632,7 +629,7 @@ func TestRepositoryNestedBatchSavepoint(t *testing.T) {
 				name += "/prepared"
 			}
 			t.Run(name, func(t *testing.T) {
-				p := dbtest.SplitProvider(t, &gorm.Config{PrepareStmt: prepare})
+				p := splitProvider(t, &gorm.Config{PrepareStmt: prepare})
 				if err := p.DB(t.Context()).Create(&txItem{ID: 2}).Error; err != nil {
 					t.Fatal(err)
 				}
@@ -661,8 +658,47 @@ func TestRepositoryNestedBatchSavepoint(t *testing.T) {
 					return err
 				}, db.WithMaster())
 				require.NoError(t, err)
-				dbtest.AssertRoute(t, ctx, p, tc.wantName, db.WithMaster())
+				assertRoute(t, ctx, p, tc.wantName, db.WithMaster())
 			})
 		}
 	}
+}
+
+type txItem struct {
+	ID   uint
+	Name string
+}
+
+// splitProvider opens a provider with an independently seeded replica.
+// Reading ID 1 identifies the pool selected by DBResolver.
+func splitProvider(t *testing.T, opts ...gorm.Option) db.Provider {
+	t.Helper()
+	dir := t.TempDir()
+	p, err := db.NewDB(sqlite.Open(filepath.Join(dir, "primary.db")+"?_foreign_keys=on"), opts...)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, p.Close()) })
+	primary, ok := db.Unwrap(p)
+	require.True(t, ok)
+	replica, err := gorm.Open(sqlite.Open(filepath.Join(dir, "replica.db")))
+	require.NoError(t, err)
+	pool, err := replica.DB()
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, pool.Close()) })
+
+	for name, conn := range map[string]*gorm.DB{"primary": primary, "replica": replica} {
+		require.NoError(t, conn.AutoMigrate(&txItem{}))
+		require.NoError(t, conn.Create(&txItem{ID: 1, Name: name}).Error)
+	}
+	require.NoError(t, primary.Use(dbresolver.Register(dbresolver.Config{
+		Replicas: []gorm.Dialector{sqlite.Dialector{Conn: pool}},
+	})))
+	return p
+}
+
+// assertRoute reads ID 1 from the selected pool and checks its name.
+func assertRoute(t *testing.T, ctx context.Context, p db.Provider, want string, opts ...db.Option) {
+	t.Helper()
+	var row txItem
+	require.NoError(t, p.DB(ctx, opts...).First(&row, 1).Error)
+	require.Equal(t, want, row.Name)
 }

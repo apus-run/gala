@@ -1,190 +1,43 @@
 package rmap
 
-import "github.com/redis/go-redis/v9"
+import (
+	"embed"
+	"path"
+	"strings"
 
-var (
-	// luaAppend is the Lua script used to append an item to an array key and
-	// return its new value.
-	// luaAppend 追加项到数组 key 并返回新值的 Lua 脚本.
-	luaAppend = redis.NewScript(`
-	   local v = redis.call("HGET", KEYS[1], ARGV[1])
+	"github.com/redis/go-redis/v9"
 
-	   -- If the value exists, append the new value, otherwise assign ARGV[2] directly
-	   v = (v and v .. "," .. ARGV[2]) or ARGV[2]
-
-	   -- Set the updated value in the hash and publish the change
-	   redis.call("HSET", KEYS[1], ARGV[1], v)
-	   local msg = struct.pack("ic0ic0", string.len(ARGV[1]), ARGV[1], string.len(v), v)
-	   redis.call("PUBLISH", KEYS[2], "set:" .. msg)
-
-	   return v
-	`)
-
-	// luaAppendUnique is the Lua script used to append an item to a set and return
-	// the result.
-	// luaAppendUnique 追加项到集合（仅去重追加）并返回结果的 Lua 脚本.
-	luaAppendUnique = redis.NewScript(`
-	  local v = redis.call("HGET", KEYS[1], ARGV[1])
-	  local seen, additions = {}, {}
-	  for item in string.gmatch(v or "", "[^,]+") do
-	    seen[item] = true
-	  end
-	  for item in string.gmatch(ARGV[2], "[^,]+") do
-	    if not seen[item] then
-	      seen[item] = true
-	      table.insert(additions, item)
-	    end
-	  end
-
-	  if not v or #additions > 0 then
-	    local suffix = table.concat(additions, ",")
-	    v = (v and v ~= "") and v .. "," .. suffix or suffix
-	    redis.call("HSET", KEYS[1], ARGV[1], v)
-	    local msg = struct.pack("ic0ic0", string.len(ARGV[1]), ARGV[1], string.len(v), v)
-	    redis.call("PUBLISH", KEYS[2], "set:" .. msg)
-	  end
-
-	  return v
-	`)
-
-	// luaDelete is the Lua script used to delete a key and return its previous
-	// value.
-	// luaDelete 删除 key 并返回旧值的 Lua 脚本.
-	luaDelete = redis.NewScript(`
-	   local v = redis.call("HGET", KEYS[1], ARGV[1])
-	   redis.call("HDEL", KEYS[1], ARGV[1])
-	   local msg = struct.pack("ic0", string.len(ARGV[1]), ARGV[1])
-	   redis.call("PUBLISH", KEYS[2], "del:" .. msg)
-	   return v
-	`)
-
-	// luaIncr is the Lua script used to increment a key and return the new value.
-	// luaIncr 递增 key 并返回新值的 Lua 脚本.
-	luaIncr = redis.NewScript(`
-	   redis.call("HINCRBY", KEYS[1], ARGV[1], ARGV[2])
-	   local v = redis.call("HGET", KEYS[1], ARGV[1])
-	   local msg = struct.pack("ic0ic0", string.len(ARGV[1]), ARGV[1], string.len(v), v)
-	   redis.call("PUBLISH", KEYS[2], "set:" .. msg)
-	   return v
-	`)
-
-	// luaRemove is the Lua script used to remove items from an array value and
-	// return the result along with a flag indicating if any value was removed.
-	// luaRemove 从数组值中移除项并返回结果及是否有移除标志的 Lua 脚本.
-	luaRemove = redis.NewScript(`
-	   local v = redis.call("HGET", KEYS[1], ARGV[1])
-	   local removed = false
-
-	   if v then
-	      -- Create a set of current values
-	      local curr = {}
-	      for s in string.gmatch(v, "[^,]+") do
-	         curr[s] = true
-	      end
-
-	      -- Remove specified values
-	      for s in string.gmatch(ARGV[2], "[^,]+") do
-	         if curr[s] then
-	            curr[s] = nil
-	            removed = true
-	         end
-	      end
-
-	      -- Collect the remaining values
-	      local newValues = {}
-	      for key, _ in pairs(curr) do
-	         table.insert(newValues, key)
-	      end
-
-	      -- Update the hash or delete the key if empty
-	      if #newValues == 0 then
-	         redis.call("HDEL", KEYS[1], ARGV[1])
-	         local msg = struct.pack("ic0", string.len(ARGV[1]), ARGV[1])
-	         redis.call("PUBLISH", KEYS[2], "del:" .. msg)
-	         v = ""
-	      else
-	         v = table.concat(newValues, ",")
-	         redis.call("HSET", KEYS[1], ARGV[1], v)
-	         local msg = struct.pack("ic0ic0", string.len(ARGV[1]), ARGV[1], string.len(v), v)
-	         redis.call("PUBLISH", KEYS[2], "set:" .. msg)
-	      end
-	   end
-
-	   return {v, removed}
-	`)
-
-	// luaReset is the Lua script used to reset the map.
-	// luaReset 重置（清空）整个 map 的 Lua 脚本.
-	luaReset = redis.NewScript(`
-	   redis.call("DEL", KEYS[1])
-	   redis.call("PUBLISH", KEYS[2], "reset:*")
-	`)
-
-	// luaSet is the Lua script used to set a key and return its previous value.  We
-	// use Lua scripts to publish notifications "at the same time" and preserve the
-	// order of operations (scripts are run atomically within Redis).
-	// luaSet 设置 key 并返回旧值的 Lua 脚本。用 Lua 脚本可以“同时”发布通知并保持
-	// 操作顺序（脚本在 Redis 内原子执行）.
-	luaSet = redis.NewScript(`
-	   local v = redis.call("HGET", KEYS[1], ARGV[1])
-	   redis.call("HSET", KEYS[1], ARGV[1], ARGV[2])
-	   local msg = struct.pack("ic0ic0", string.len(ARGV[1]), ARGV[1], string.len(ARGV[2]), ARGV[2])
-	   redis.call("PUBLISH", KEYS[2], "set:" .. msg)
-	   return v
-	`)
-
-	// luaTestAndDel is the Lua script used to delete a key if it has a specific value.
-	// luaTestAndDelete 在 key 具有特定值时删除它的 Lua 脚本.
-	luaTestAndDel = redis.NewScript(`
-	   local v = redis.call("HGET", KEYS[1], ARGV[1])
-	   if v == ARGV[2] then
-	      redis.call("HDEL", KEYS[1], ARGV[1])
-	      local msg = struct.pack("ic0", string.len(ARGV[1]), ARGV[1])
-	      redis.call("PUBLISH", KEYS[2], "del:" .. msg)
-	   end
-	   return v
-	`)
-
-	// luaTestAndReset is the Lua script used to reset the map if all the given keys
-	// have the given values.
-	// luaTestAndReset 在所有给定 key 都具有给定值时重置 map 的 Lua 脚本.
-	luaTestAndReset = redis.NewScript(`
-	  local hash = KEYS[1]
-	  local n = (#ARGV - 1) / 2
-	  
-	  for i = 2, n + 1 do
-	      if redis.call("HGET", hash, ARGV[i]) ~= ARGV[i + n] then
-	          return 0
-	      end
-	  end
-	  
-	  redis.call("DEL", hash)
-	  redis.call("PUBLISH", KEYS[2], "reset:*")
-	  return 1
-	`)
-
-	// luaTestAndSet is the Lua script used to set a key if it has a specific value.
-	// luaTestAndSet 在 key 具有特定值时设置它的 Lua 脚本.
-	luaTestAndSet = redis.NewScript(`
-	   local v = redis.call("HGET", KEYS[1], ARGV[1])
-	   if v == ARGV[2] then
-	      redis.call("HSET", KEYS[1], ARGV[1], ARGV[3])
-	      local msg = struct.pack("ic0ic0", string.len(ARGV[1]), ARGV[1], string.len(ARGV[3]), ARGV[3])
-	      redis.call("PUBLISH", KEYS[2], "set:" .. msg)
-	   end
-	   return v
-	`)
-
-	// luaSetIfNotExists is the Lua script used to set a key if it does not exist.
-	// luaSetIfNotExists 在 key 不存在时设置它的 Lua 脚本.
-	luaSetIfNotExists = redis.NewScript(`
-        local v = redis.call("HGET", KEYS[1], ARGV[1])
-        if not v then
-            redis.call("HSET", KEYS[1], ARGV[1], ARGV[2])
-            local msg = struct.pack("ic0ic0", string.len(ARGV[1]), ARGV[1], string.len(ARGV[2]), ARGV[2])
-            redis.call("PUBLISH", KEYS[2], "set:" .. msg)
-            return 1  -- Successfully set the value
-        end
-        return 0    -- Value already existed
-    `)
+	"github.com/apus-run/gala/components/rdb/script"
 )
+
+//go:embed lua/*.lua
+var luaFiles embed.FS
+
+// Bind once. Each Join and reconnect preloads the same immutable sources.
+var sources, mapScripts, loadErr = loadScripts()
+
+func loadScripts() (*script.Set, map[string]*redis.Script, error) {
+	s, err := script.LoadFS(luaFiles,
+		"lua/append.lua",
+		"lua/appendUnique.lua",
+		"lua/delete.lua",
+		"lua/incr.lua",
+		"lua/remove.lua",
+		"lua/reset.lua",
+		"lua/set.lua",
+		"lua/setIfNotExists.lua",
+		"lua/testAndDelete.lua",
+		"lua/testAndReset.lua",
+		"lua/testAndSet.lua",
+	)
+	if err != nil {
+		return nil, nil, err
+	}
+	names := s.Names()
+	handles := make(map[string]*redis.Script, len(names))
+	for _, name := range names {
+		op := strings.TrimSuffix(path.Base(name), ".lua")
+		handles[op], _ = s.Lookup(name)
+	}
+	return s, handles, nil
+}

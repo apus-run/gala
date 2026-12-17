@@ -142,7 +142,7 @@ func TestDelayPromotionIsAtomicAndKeepsIdenticalPayloads(t *testing.T) {
 	if a.MessageID == b.MessageID || client.ZCard(ctx, DelayKey(topic)).Val() != 2 {
 		t.Fatal("identical tasks collapsed")
 	}
-	if err := client.Eval(ctx, promote, []string{StreamKey(topic), DelayKey(topic)}).Err(); err != nil {
+	if err := client.Eval(ctx, scripts[promoteFile], []string{StreamKey(topic), DelayKey(topic)}).Err(); err != nil {
 		t.Fatal(err)
 	}
 	if client.XLen(ctx, StreamKey(topic)).Val() != 0 {
@@ -160,7 +160,7 @@ func TestDelayPromotionIsAtomicAndKeepsIdenticalPayloads(t *testing.T) {
 	if err := client.Set(ctx, StreamKey(topic), "wrong type", 0).Err(); err != nil {
 		t.Fatal(err)
 	}
-	if err := client.Eval(ctx, promote, []string{StreamKey(topic), DelayKey(topic)}).Err(); err == nil {
+	if err := client.Eval(ctx, scripts[promoteFile], []string{StreamKey(topic), DelayKey(topic)}).Err(); err == nil {
 		t.Fatal("wrong destination accepted")
 	}
 	if client.ZCard(ctx, DelayKey(topic)).Val() != 2 {
@@ -174,7 +174,7 @@ func TestDelayPromotionIsAtomicAndKeepsIdenticalPayloads(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if err := client.Eval(ctx, promote, []string{StreamKey(topic), DelayKey(topic)}).Err(); err != nil {
+			if err := client.Eval(ctx, scripts[promoteFile], []string{StreamKey(topic), DelayKey(topic)}).Err(); err != nil {
 				t.Error(err)
 			}
 		}()

@@ -10,7 +10,6 @@ import (
 	"testing"
 
 	"github.com/apus-run/gala/components/fileserver"
-	"github.com/apus-run/gala/components/fileserver/fileservertest"
 )
 
 func TestClassifyMapsServiceErrors(t *testing.T) {
@@ -238,7 +237,7 @@ func TestSegmentedDownloadRejectsShortResponseBody(t *testing.T) {
 	api.shortBody = 1
 	api.mu.Unlock()
 
-	var buf fileservertest.BufferAt
+	var buf BufferAt
 	err := s.Download(t.Context(), "obj", &buf)
 	if !errors.Is(err, io.ErrUnexpectedEOF) || !fileserver.Retryable(err) {
 		t.Fatalf("Download error = %v, want retryable io.ErrUnexpectedEOF", err)

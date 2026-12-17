@@ -1,20 +1,23 @@
 package metricshttp_test
 
 import (
+	"context"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/apus-run/gala/components/observe/examples/http/metricshttp"
 	"github.com/apus-run/gala/components/observe/metrics"
-	"github.com/apus-run/gala/components/observe/metrics/metricstest"
 )
 
 func TestServerMetrics(t *testing.T) {
-	rec := metricstest.New()
+	rec := newMetricRecorder()
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /items/{id}", func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "hello") })
 	mux.HandleFunc("/healthz", func(http.ResponseWriter, *http.Request) {})
@@ -52,7 +55,7 @@ func TestServerMetrics(t *testing.T) {
 
 func TestActiveRequestsAcrossProviderSwitch(t *testing.T) {
 	const active = "http.server.active_requests"
-	a, b := metricstest.New(), metricstest.New()
+	a, b := newMetricRecorder(), newMetricRecorder()
 	var requests int
 	h := metricshttp.Handler(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
 		requests++
@@ -70,7 +73,7 @@ func TestActiveRequestsAcrossProviderSwitch(t *testing.T) {
 	for range 2 {
 		h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/", nil))
 	}
-	for _, rec := range []*metricstest.Recorder{a, b} {
+	for _, rec := range []*metricRecorder{a, b} {
 		if p := rec.Points(active); len(p) != 2 || p[0].Value != 1 || p[1].Value != -1 {
 			t.Errorf("active requests = %+v", p)
 		}
@@ -78,7 +81,7 @@ func TestActiveRequestsAcrossProviderSwitch(t *testing.T) {
 }
 
 func TestServerPanicRecords500(t *testing.T) {
-	rec := metricstest.New()
+	rec := newMetricRecorder()
 	h := metricshttp.Handler(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { panic("boom") }),
 		metricshttp.WithMeterProvider(rec))
 	func() {
@@ -102,7 +105,7 @@ func TestServerPanicRecords500(t *testing.T) {
 type failRT struct{}
 
 func TestFilteredClientUsesDefaultTransport(t *testing.T) {
-	rec := metricstest.New()
+	rec := newMetricRecorder()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusAccepted) }))
 	defer server.Close()
 	client := &http.Client{Transport: metricshttp.Transport(nil, metricshttp.WithMeterProvider(rec), metricshttp.WithFilter(func(*http.Request) bool { return false }))}
@@ -119,7 +122,7 @@ func TestFilteredClientUsesDefaultTransport(t *testing.T) {
 func (failRT) RoundTrip(*http.Request) (*http.Response, error) { return nil, errors.New("dial failed") }
 
 func TestClientMetrics(t *testing.T) {
-	rec := metricstest.New()
+	rec := newMetricRecorder()
 	client := &http.Client{Transport: metricshttp.Transport(failRT{}, metricshttp.WithMeterProvider(rec),
 		metricshttp.WithHostFunc(func(*http.Request) string { return "tenant-api" }))}
 	if _, err := client.Get("http://customer-123.example.com/"); err == nil {
@@ -130,4 +133,76 @@ func TestClientMetrics(t *testing.T) {
 		p.Attrs["error.type"] != "*errors.errorString" {
 		t.Fatalf("%+v", p.Attrs)
 	}
+}
+
+type point struct {
+	Value float64
+	Attrs map[string]string
+}
+
+type metricRecorder struct {
+	mu     sync.Mutex
+	points map[string][]point
+}
+
+func newMetricRecorder() *metricRecorder {
+	return &metricRecorder{points: make(map[string][]point)}
+}
+
+func (r *metricRecorder) Points(name string) []point {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.points[name])
+}
+
+func (r *metricRecorder) Sum(name string, filters ...string) float64 {
+	var sum float64
+next:
+	for _, p := range r.Points(name) {
+		for _, f := range filters {
+			k, v, _ := strings.Cut(f, "=")
+			if p.Attrs[k] != v {
+				continue next
+			}
+		}
+		sum += p.Value
+	}
+	return sum
+}
+
+func (r *metricRecorder) Meter(scope string) metrics.Meter {
+	return httpMeter{metrics.NoopMeterProvider().Meter(scope), r}
+}
+
+type httpMeter struct {
+	metrics.Meter
+	rec *metricRecorder
+}
+
+func (m httpMeter) Histogram(name string, opts ...metrics.Option) metrics.Histogram {
+	return instrument{m.rec, name, metrics.NewConfig(opts...)}
+}
+
+func (m httpMeter) UpDownCounter(name string, opts ...metrics.Option) metrics.UpDownCounter {
+	return instrument{m.rec, name, metrics.NewConfig(opts...)}
+}
+
+type instrument struct {
+	rec  *metricRecorder
+	name string
+	cfg  metrics.Config
+}
+
+func (i instrument) Add(ctx context.Context, v float64, attrs ...slog.Attr) {
+	i.Record(ctx, v, attrs...)
+}
+
+func (i instrument) Record(_ context.Context, v float64, attrs ...slog.Attr) {
+	labels := make(map[string]string)
+	for _, a := range i.cfg.Allowed(attrs) {
+		labels[a.Key] = a.Value.Resolve().String()
+	}
+	i.rec.mu.Lock()
+	defer i.rec.mu.Unlock()
+	i.rec.points[i.name] = append(i.rec.points[i.name], point{v, labels})
 }

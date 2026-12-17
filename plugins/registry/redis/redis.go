@@ -34,6 +34,7 @@ package redis
 
 import (
 	"context"
+	_ "embed"
 	json "encoding/json/v2"
 	"errors"
 	"fmt"
@@ -44,6 +45,7 @@ import (
 	"time"
 
 	"github.com/apus-run/gala/components/rdb"
+	"github.com/apus-run/gala/components/rdb/script"
 	"github.com/apus-run/gala/registry"
 )
 
@@ -58,29 +60,25 @@ const (
 	minLeaseTTL = 300 * time.Millisecond
 )
 
-// All lease decisions use the clock of the Redis node that owns the keys.
-const purgeExpired = `
-local clock = redis.call('TIME')
-local now = clock[1] * 1000 + math.floor(clock[2] / 1000)
-local expired = redis.call('ZRANGEBYSCORE', KEYS[1], '-inf', now)
-for _, id in ipairs(expired) do redis.call('HDEL', KEYS[2], id) end
-redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', now)
-`
+// Both scripts use the clock of the Redis node that owns the keys.
+//
+//go:embed lua/purge.lua
+var purgeExpired string
 
-var leaseScript = rdb.NewScript(purgeExpired + `
-redis.call('ZADD', KEYS[1], now + tonumber(ARGV[1]), ARGV[2])
-redis.call('HSET', KEYS[2], ARGV[2], ARGV[3])
-local latest = redis.call('ZREVRANGE', KEYS[1], 0, 0, 'WITHSCORES')[2]
-redis.call('PEXPIREAT', KEYS[1], latest)
-redis.call('PEXPIREAT', KEYS[2], latest)
-return 1
-`)
+//go:embed lua/lease.lua
+var leaseBody string
 
-// liveScript purges expired members and returns the live instance IDs.
-// liveScript 清理过期成员并返回存活的实例 ID。
-var liveScript = rdb.NewScript(purgeExpired + `
-return redis.call('ZRANGEBYSCORE', KEYS[1], now, '+inf')
-`)
+//go:embed lua/live.lua
+var liveBody string
+
+var (
+	scripts, scriptsErr = script.LoadMap(map[string]string{
+		"lease.lua": purgeExpired + leaseBody,
+		"live.lua":  purgeExpired + liveBody,
+	})
+	leaseScript, _ = scripts.Lookup("lease.lua")
+	liveScript, _  = scripts.Lookup("live.lua")
+)
 
 var _ registry.Registry = (*Registry)(nil)
 
@@ -138,6 +136,9 @@ func WithLeaseTTL(ttl time.Duration) Option {
 func NewRegistry(client rdb.Cmdable, opts ...Option) (*Registry, error) {
 	if client == nil {
 		return nil, errors.New("registry/redis: nil client")
+	}
+	if scriptsErr != nil {
+		return nil, scriptsErr
 	}
 	r := &Registry{
 		client:    client,

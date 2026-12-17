@@ -1,0 +1,62 @@
+name: Webhooks
+on:
+  push:
+    paths:
+      - 'components/webhooks/**'
+      - 'components/db/**'
+      - 'components/mq/**'
+      - 'components/rdb/**'
+      - 'components/retry/**'
+      - 'pkg/crypt/**'
+      - 'pkg/ssrf/**'
+      - '.github/workflows/webhooks.yml'
+      - 'scripts/test-modules.sh'
+      - 'Makefile'
+  pull_request:
+    paths:
+      - 'components/webhooks/**'
+      - 'components/db/**'
+      - 'components/mq/**'
+      - 'components/rdb/**'
+      - 'components/retry/**'
+      - 'pkg/crypt/**'
+      - 'pkg/ssrf/**'
+      - '.github/workflows/webhooks.yml'
+      - 'scripts/test-modules.sh'
+      - 'Makefile'
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_PASSWORD: webhook-test
+        ports:
+          - '5432'
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+      redis:
+        image: redis:7.4-alpine
+        ports:
+          - '6379'
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.x'
+          cache-dependency-path: components/webhooks/**/go.sum
+      - name: Vet and test all webhook modules with the race detector
+        env:
+          GALA_WEBHOOKS_POSTGRES_DSN: postgres://postgres:webhook-test@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/postgres?sslmode=disable
+          WEBHOOK_REDIS_ADDR: 127.0.0.1:${{ job.services.redis.ports['6379'] }}
+        run: make test-webhooks

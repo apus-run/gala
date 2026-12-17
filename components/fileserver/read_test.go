@@ -13,7 +13,6 @@ import (
 	"testing/iotest"
 
 	"github.com/apus-run/gala/components/fileserver"
-	"github.com/apus-run/gala/components/fileserver/fileservertest"
 )
 
 func TestReadAllWithLimit(t *testing.T) {
@@ -74,7 +73,7 @@ func TestReadJSON(t *testing.T) {
 	read := func(t *testing.T, data string, maxBytes int64) ([]BackupEntry, error) {
 		t.Helper()
 		const key = "backups/manifest.json"
-		store := fileservertest.NewMemStore()
+		store := NewMemStore()
 		if err := store.Upload(t.Context(), key, strings.NewReader(data)); err != nil {
 			t.Fatal(err)
 		}

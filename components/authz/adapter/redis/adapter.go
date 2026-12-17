@@ -124,6 +124,9 @@ func NewAdapter(config *Config) (*Adapter, error) {
 		return nil, errors.New("authz/redis: config cannot be nil")
 	}
 
+	if scriptsErr != nil {
+		return nil, fmt.Errorf("authz/redis: load policy scripts: %w", scriptsErr)
+	}
 	a := &Adapter{}
 
 	// fall back to the default key when none is provided
@@ -557,40 +560,6 @@ func fieldFilter(ptype string, fieldIndex int, fieldValues []string) ([]byte, er
 	return json.Marshal(filter)
 }
 
-// Both delete and update share literal field matching. Decode/validate every
-// stored row before making any change, so malformed data cannot cause partial
-// deletion. Permission/runtime failures still follow Redis script semantics.
-// 删除与更新共用字面字段匹配。做任何改动前先解码并校验每一行存量数据，
-// 坏数据不会造成部分删除。权限/运行时错误仍遵循 Redis 脚本语义。
-var filteredPolicyScript = redis.NewScript(`
- local filter = cjson.decode(ARGV[1])
- local rows = redis.call('lrange', KEYS[1], 0, -1)
- local indices, removed = {}, {}
- for i,text in ipairs(rows) do
-  local row = cjson.decode(text)
-  if type(row) ~= 'table' or type(row.PType) ~= 'string' or row.PType == '' then
-   return redis.error_reply('ERR invalid policy type')
-  end
-  for field=0,5 do
-   local value = row['V'..field]
-   if value ~= nil and value ~= cjson.null and type(value) ~= 'string' then
-    return redis.error_reply('ERR invalid policy field')
-   end
-  end
-  local matches = true
-  for field,value in pairs(filter) do
-   local actual = row[field]
-   if actual == nil or actual == cjson.null then actual = '' end
-   if actual ~= value then matches = false; break end
-  end
-  if matches then table.insert(indices,i-1); table.insert(removed,text) end
- end
- for _,index in ipairs(indices) do redis.call('lset',KEYS[1],index,'__CASBIN_DELETED__') end
- redis.call('lrem',KEYS[1],0,'__CASBIN_DELETED__')
- for i=2,#ARGV do redis.call('rpush',KEYS[1],ARGV[i]) end
- return removed
-`)
-
 // RemoveFilteredPolicy removes the policy rules matching the filter from
 // storage | RemoveFilteredPolicy 从存储删除匹配过滤条件的策略规则.
 func (a *Adapter) RemoveFilteredPolicy(sec, ptype string, fieldIndex int, fieldValues ...string) error {
@@ -600,20 +569,6 @@ func (a *Adapter) RemoveFilteredPolicy(sec, ptype string, fieldIndex int, fieldV
 	}
 	return filteredPolicyScript.Run(context.Background(), a.client, []string{a.key}, filter).Err()
 }
-
-var updatePolicyScript = redis.NewScript(`
-	local key = KEYS[1]
-	local old = ARGV[1]
-	local newRule = ARGV[2]
-	local r = redis.call('lrange', key, 0, -1)
-	for i=1,#r do
-		if r[i] == old then
-			redis.call('lset', key, i-1, newRule)
-			return true
-		end
-	end
-	return false
-`)
 
 // UpdatePolicy updates one policy rule in Redis | UpdatePolicy 更新 Redis 中的一条策略规则.
 func (a *Adapter) UpdatePolicy(sec string, ptype string, oldRule, newPolicy []string) error {
@@ -631,22 +586,6 @@ func (a *Adapter) UpdatePolicy(sec string, ptype string, oldRule, newPolicy []st
 	}
 	return nil
 }
-
-var updatePoliciesScript = redis.NewScript(`
-	local key = KEYS[1]
-	local len = #ARGV/2
-	local map = {}
-	for i = 1, len, 1 do
-		map[ARGV[i]] = ARGV[i + len]
-	end
-	local r = redis.call('lrange', key, 0, -1)
-	for i=1,#r do
-		if map[r[i]] ~= nil then
-			redis.call('lset', key, i-1, map[r[i]])
-		end
-	end
-	return false
-`)
 
 // UpdatePolicies updates multiple policy rules in Redis | UpdatePolicies 更新 Redis 中的多条策略规则.
 func (a *Adapter) UpdatePolicies(sec string, ptype string, oldRules, newRules [][]string) error {
@@ -750,29 +689,3 @@ func snapshotKey(key string) (string, error) {
 	}
 	return fmt.Sprintf("{%s}:gala:authz:snapshot:%s", tag, rand.Text()), nil
 }
-
-// Publish only a complete staged List. All fallible construction steps touch
-// KEYS[2]; RENAME is the final operation on the live key. Script errors
-// therefore cannot leave a prefix of the new policy visible. The temporary
-// namespace is private to this adapter. A lost reply can still mean a complete
-// commit occurred.
-// 只发布完整装配好的 List。所有可能失败的建设步骤都作用于 KEYS[2]；
-// RENAME 是对正式 key 的最后一步操作。因此脚本出错不可能让新策略只可见一半。
-// 临时命名空间为本适配器私有。回复丢失时也可能提交已经完成。
-var replacePolicyScript = redis.NewScript(`
- if redis.call('exists', KEYS[2]) ~= 0 then
-  return redis.error_reply('ERR policy staging key already exists')
- end
- local ok, result = pcall(function()
-  redis.call('rpush', KEYS[2], ARGV[1])
-  redis.call('pexpire', KEYS[2], 300000)
-  for i=2,#ARGV do redis.call('rpush', KEYS[2], ARGV[i]) end
-  redis.call('persist', KEYS[2])
-  return redis.call('rename', KEYS[2], KEYS[1])
- end)
- if not ok then
-  redis.pcall('del', KEYS[2])
-  return redis.error_reply(tostring(result))
- end
- return result
-`)

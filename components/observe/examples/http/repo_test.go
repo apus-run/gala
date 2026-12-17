@@ -6,13 +6,11 @@ import (
 	"testing"
 
 	"github.com/apus-run/gala/components/observe/examples/http/order"
-	"github.com/apus-run/gala/components/observe/metrics/metricstest"
-	"github.com/apus-run/gala/components/observe/tracing"
-	"github.com/apus-run/gala/components/observe/tracing/tracingtest"
+	"go.opentelemetry.io/otel/codes"
 )
 
 func TestDecoratedRepo(t *testing.T) {
-	tr, mr := tracingtest.New(), metricstest.New()
+	tr, mr := newTraceRecorder(), newMetricRecorder()
 	repo := observeRepo(order.NewMemRepo(), tr, mr)
 	ctx := context.Background()
 
@@ -23,24 +21,30 @@ func TestDecoratedRepo(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 	const m = "order.repo.operation.duration"
-	if len(mr.Points(m)) != 2 {
-		t.Fatalf("points: %+v", mr.Points(m))
-	}
+	remaining := map[string]string{"OrderRepo.Save": "", "OrderRepo.Get": "not_found"}
 	for _, p := range mr.Points(m) {
-		want := map[string]string{"OrderRepo.Save": "", "OrderRepo.Get": "not_found"}[p.Attrs["operation"]]
+		op := p.Attrs["operation"]
+		want, ok := remaining[op]
+		if !ok {
+			t.Fatalf("unexpected or duplicate operation %q", op)
+		}
+		delete(remaining, op)
 		if p.Attrs["error.type"] != want {
-			t.Fatalf("error.type for %s = %q, want %q", p.Attrs["operation"], p.Attrs["error.type"], want)
+			t.Fatalf("error.type for %s = %q, want %q", op, p.Attrs["error.type"], want)
 		}
 		if _, leaked := p.Attrs["order.id"]; leaked {
 			t.Fatal("high-cardinality order.id leaked into metric labels")
 		}
 	}
-	get, _ := tr.SpanByName("OrderRepo.Get")
-	if get.Status != tracing.StatusError || get.Attrs["order.id"] != "missing" {
+	if len(remaining) != 0 {
+		t.Fatalf("missing operation metrics: %v", remaining)
+	}
+	get, ok := tr.SpanByName("OrderRepo.Get")
+	if !ok || get.Status().Code != codes.Error || spanAttr(get, "order.id") != "missing" {
 		t.Fatalf("span: %+v", get)
 	}
-	save, _ := tr.SpanByName("OrderRepo.Save")
-	if save.Attrs["order.amount"] != "9.9" {
+	save, ok := tr.SpanByName("OrderRepo.Save")
+	if !ok || spanAttr(save, "order.amount") != "9.9" {
 		t.Fatalf("save span: %+v", save)
 	}
 }

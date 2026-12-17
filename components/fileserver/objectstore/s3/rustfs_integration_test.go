@@ -21,7 +21,6 @@ import (
 	"time"
 
 	"github.com/apus-run/gala/components/fileserver"
-	"github.com/apus-run/gala/components/fileserver/fileservertest"
 	"github.com/apus-run/gala/components/fileserver/objectstore"
 	driver "github.com/apus-run/gala/components/fileserver/objectstore/s3"
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -132,7 +131,7 @@ func requireBytes(t *testing.T, s *driver.Store, key string, want []byte) {
 }
 func TestRustFSContract(t *testing.T) {
 	realClient(t)
-	fileservertest.RunStorageSuite(t, func(t *testing.T) fileserver.Storage { return newRealStore(t, nil, freshPrefix(t), 4) }, fileservertest.Capabilities{ContentType: true, Metadata: true, IfNotExists: true, ModTime: true, ETag: true})
+	driver.CheckObjectLifecycle(t, newRealStore(t, nil, freshPrefix(t), 4))
 }
 func TestRustFSMultipartBoundaries(t *testing.T) {
 	realClient(t)
@@ -149,7 +148,7 @@ func TestRustFSMultipartBoundaries(t *testing.T) {
 					t.Fatal(err)
 				}
 				requireBytes(t, s, "obj", data)
-				var dst fileservertest.BufferAt
+				var dst driver.BufferAt
 				if err := s.Download(t.Context(), "obj", &dst); err != nil {
 					t.Fatal(err)
 				}
@@ -163,47 +162,7 @@ func TestRustFSMultipartBoundaries(t *testing.T) {
 func TestRustFSMultipartConditionalRace(t *testing.T) {
 	realClient(t)
 	s := newRealStore(t, nil, freshPrefix(t), 2)
-	const writers = 6
-	start := make(chan struct{})
-	errs := make(chan error, writers)
-	var wg sync.WaitGroup
-	for i := range writers {
-		wg.Add(1)
-		go func(i int) {
-			defer wg.Done()
-			<-start
-			err := s.Upload(t.Context(), "one", bytes.NewReader(bytes.Repeat([]byte{byte(i)}, int(driver.MinPartSize)+17)), fileserver.WithIfNotExists())
-			errs <- err
-		}(i)
-	}
-	close(start)
-	wg.Wait()
-	close(errs)
-	wins := 0
-	for err := range errs {
-		if err == nil {
-			wins++
-		} else if !errors.Is(err, fileserver.ErrConflict) {
-			t.Errorf("conditional write: %v", err)
-		}
-	}
-	if wins != 1 {
-		t.Fatalf("winners=%d, want 1", wins)
-	}
-	r, err := s.Read(t.Context(), "one")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer r.Close()
-	b, err := io.ReadAll(r)
-	if err != nil || len(b) != int(driver.MinPartSize)+17 {
-		t.Fatalf("winner content: %d, %v", len(b), err)
-	}
-	for _, v := range b {
-		if v != b[0] {
-			t.Fatal("mixed winner bytes")
-		}
-	}
+	driver.CheckConditionalRace(t, s, int(driver.MinPartSize)+17, 6)
 }
 
 // Embed the real SDK client: only the HEAD/GET scheduling seam is controlled.
@@ -244,7 +203,7 @@ func TestRustFSVersionGuard(t *testing.T) {
 					r.Close()
 				}
 			} else {
-				var dst fileservertest.BufferAt
+				var dst driver.BufferAt
 				err = guarded.Download(t.Context(), "obj", &dst)
 			}
 			if !errors.Is(err, fileserver.ErrConflict) {
@@ -277,7 +236,7 @@ func TestRustFSAbortAndPreserveOld(t *testing.T) {
 		t.Fatal(err)
 	}
 	boom := errors.New("input fault")
-	r := fileservertest.FailAfter(bytes.NewReader(payload(3*int(driver.MinPartSize))), int64(driver.MinPartSize)+100, boom)
+	r := driver.FailAfter(bytes.NewReader(payload(3*int(driver.MinPartSize))), int64(driver.MinPartSize)+100, boom)
 	if err := s.Upload(t.Context(), "obj", r); !errors.Is(err, boom) {
 		t.Fatalf("failure=%v", err)
 	}
@@ -441,11 +400,14 @@ func TestRustFSLostCommitResponse(t *testing.T) {
 				}
 				data := payload(size)
 				err = s.Upload(t.Context(), "obj", bytes.NewReader(data), fileserver.WithIfNotExists())
-				if !errors.Is(err, fileserver.ErrIndeterminate) {
-					t.Fatalf("lost response = %v, want ErrIndeterminate", err)
+				if commits.Load() == 0 {
+					t.Fatalf("did not intercept a successful %s response: %v", mode, err)
 				}
 				if commits.Load() != 1 || attempts.Load() != 1 {
 					t.Fatalf("commits=%d attempts=%d, want one attempt", commits.Load(), attempts.Load())
+				}
+				if !errors.Is(err, fileserver.ErrIndeterminate) {
+					t.Fatalf("lost response = %v, want ErrIndeterminate", err)
 				}
 				if mode != "create" {
 					requireBytes(t, newRealStore(t, nil, prefix, 1), "obj", data)

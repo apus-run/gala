@@ -2,8 +2,10 @@ package redisnotifier_test
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
+	"os"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -16,9 +18,9 @@ import (
 )
 
 func TestDelayedHintsKeepEarliestWakeTime(t *testing.T) {
-	rdb := openRedis(t)
+	rdb, prefix := openRedis(t)
 	base := time.Date(2026, 12, 4, 10, 0, 0, 0, time.UTC)
-	n := redisnotifier.New(rdb, redisnotifier.WithClock(func() time.Time { return base }), redisnotifier.WithMaxDelay(time.Minute))
+	n := redisnotifier.New(rdb, redisnotifier.WithKeyPrefix(prefix), redisnotifier.WithClock(func() time.Time { return base }), redisnotifier.WithMaxDelay(time.Minute))
 	hint := workflows.Wakeup{RunID: "test", Queue: "expenses}", At: base.Add(3 * time.Second)}
 	check(t, n.Notify(t.Context(), hint))
 	hint.At = base.Add(time.Second + time.Nanosecond)
@@ -27,7 +29,7 @@ func TestDelayedHintsKeepEarliestWakeTime(t *testing.T) {
 	check(t, n.Notify(t.Context(), hint))
 	hint.RunID, hint.At = "long-delay", base.Add(time.Hour)
 	check(t, n.Notify(t.Context(), hint))
-	items, err := rdb.ZRangeWithScores(t.Context(), "wf:v2:{expenses%7D}:delay", 0, -1).Result()
+	items, err := rdb.ZRangeWithScores(t.Context(), prefix+"{expenses%7D}:delay", 0, -1).Result()
 	check(t, err)
 	expiry := float64(base.Add(time.Second + time.Millisecond).UnixMilli())
 	if len(items) != 1 || items[0].Member != "test" || items[0].Score != expiry {
@@ -36,19 +38,19 @@ func TestDelayedHintsKeepEarliestWakeTime(t *testing.T) {
 }
 
 func TestRedisDrainsAllDueHintBatchesBeforeNextPoll(t *testing.T) {
-	rdb := openRedis(t)
+	rdb, prefix := openRedis(t)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	base := time.Date(2026, 12, 4, 10, 0, 0, 0, time.UTC)
-	const key = "test:{bulk}:delay"
+	key := prefix + "{bulk}:delay"
 	due := make([]redis.Z, 250)
 	for i := range due {
 		due[i] = redis.Z{Score: float64(base.UnixMilli()), Member: fmt.Sprintf("due-%d", i)}
 	}
 	future := redis.Z{Score: float64(base.Add(time.Millisecond).UnixMilli()), Member: "future"}
 	check(t, rdb.ZAdd(ctx, key, append(due, future)...).Err())
-	check(t, rdb.ZAdd(ctx, "test:{small}:delay", redis.Z{Score: float64(base.UnixMilli()), Member: "small"}).Err())
-	n := redisnotifier.New(rdb, redisnotifier.WithKeyPrefix("test:"), redisnotifier.WithQueues("bulk", "small"),
+	check(t, rdb.ZAdd(ctx, prefix+"{small}:delay", redis.Z{Score: float64(base.UnixMilli()), Member: "small"}).Err())
+	n := redisnotifier.New(rdb, redisnotifier.WithKeyPrefix(prefix), redisnotifier.WithQueues("bulk", "small"),
 		redisnotifier.WithClock(func() time.Time { return base }), redisnotifier.WithPollInterval(time.Hour))
 	worker, err := workflows.NewWorker(memory.New(), workflows.NewRegistry())
 	check(t, err)
@@ -57,7 +59,7 @@ func TestRedisDrainsAllDueHintBatchesBeforeNextPoll(t *testing.T) {
 	await(t, func() bool {
 		bulk, err := rdb.ZCard(ctx, key).Result()
 		check(t, err)
-		small, err := rdb.ZCard(ctx, "test:{small}:delay").Result()
+		small, err := rdb.ZCard(ctx, prefix+"{small}:delay").Result()
 		check(t, err)
 		return bulk == 1 && small == 0
 	})
@@ -71,11 +73,11 @@ func TestRedisDrainsAllDueHintBatchesBeforeNextPoll(t *testing.T) {
 }
 
 func TestRedisHintsShareWorkerSlotsAndScanRecoversLostHints(t *testing.T) {
-	rdb := openRedis(t)
+	rdb, prefix := openRedis(t)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	persistence := memory.New()
-	n := redisnotifier.New(rdb, redisnotifier.WithQueues("idle", "expenses"), redisnotifier.WithConcurrency(2))
+	n := redisnotifier.New(rdb, redisnotifier.WithKeyPrefix(prefix), redisnotifier.WithQueues("idle", "expenses"), redisnotifier.WithConcurrency(2))
 	ref := workflows.NewRef[string, string](workflows.DefinitionKey{Name: "expense.redis", Version: 1})
 	var calls atomic.Int32
 	entered, released := make(chan struct{}), make(chan struct{})
@@ -118,7 +120,7 @@ func TestRedisHintsShareWorkerSlotsAndScanRecoversLostHints(t *testing.T) {
 	check(t, err)
 	check(t, n.Notify(ctx, workflows.Wakeup{RunID: triggered.ID(), Queue: "expenses"}))
 	await(t, func() bool {
-		queued, err := rdb.LLen(ctx, "wf:v2:{expenses}:ready").Result()
+		queued, err := rdb.LLen(ctx, prefix+"{expenses}:ready").Result()
 		check(t, err)
 		return queued == 0
 	})
@@ -149,13 +151,13 @@ func TestRedisHintsShareWorkerSlotsAndScanRecoversLostHints(t *testing.T) {
 }
 
 func TestDelayedHintWakesWorker(t *testing.T) {
-	rdb := openRedis(t)
+	rdb, prefix := openRedis(t)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	base := time.Date(2026, 12, 4, 10, 0, 0, 0, time.UTC)
 	var elapsed atomic.Int64
 	clock := func() time.Time { return base.Add(time.Duration(elapsed.Load())) }
-	n := redisnotifier.New(rdb, redisnotifier.WithClock(clock), redisnotifier.WithPollInterval(5*time.Millisecond))
+	n := redisnotifier.New(rdb, redisnotifier.WithKeyPrefix(prefix), redisnotifier.WithClock(clock), redisnotifier.WithPollInterval(5*time.Millisecond))
 	persistence := memory.New()
 	client, err := workflows.NewClient(persistence, workflows.WithNotifier(n), workflows.WithClock(clock))
 	check(t, err)
@@ -171,7 +173,7 @@ func TestDelayedHintWakesWorker(t *testing.T) {
 	// An early prompt must pass through the same claim gate as an eventual prompt.
 	check(t, n.Notify(ctx, workflows.Wakeup{RunID: delayed.ID(), Queue: "default"}))
 	await(t, func() bool {
-		size, err := rdb.LLen(ctx, "wf:v2:{default}:ready").Result()
+		size, err := rdb.LLen(ctx, prefix+"{default}:ready").Result()
 		check(t, err)
 		return size == 0
 	})
@@ -185,12 +187,25 @@ func TestDelayedHintWakesWorker(t *testing.T) {
 	waitError(t, done, context.Canceled)
 }
 
-func openRedis(t *testing.T) *redis.Client {
+func openRedis(t *testing.T) (*redis.Client, string) {
 	t.Helper()
-	server := miniredis.RunT(t)
-	rdb := redis.NewClient(&redis.Options{Addr: server.Addr()})
-	t.Cleanup(func() { check(t, rdb.Close()) })
-	return rdb
+	addr := os.Getenv("WORKFLOWS_V2_REDIS_ADDR")
+	if addr == "" {
+		addr = miniredis.RunT(t).Addr()
+	}
+	rdb := redis.NewClient(&redis.Options{Addr: addr})
+	prefix := "wf:test:" + rand.Text() + ":"
+	t.Cleanup(func() {
+		defer rdb.Close()
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		keys := rdb.Scan(ctx, 0, prefix+"*", 100).Iterator()
+		for keys.Next(ctx) {
+			check(t, rdb.Del(ctx, keys.Val()).Err())
+		}
+		check(t, keys.Err())
+	})
+	return rdb, prefix
 }
 
 func check(t *testing.T, err error) {

@@ -7,25 +7,40 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/apus-run/gala/components/observe/adapters/prommetric"
+	"github.com/apus-run/gala/components/observe/metrics"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"github.com/prometheus/client_golang/prometheus/testutil"
-
-	"github.com/apus-run/gala/components/observe/adapters/prommetric"
-	"github.com/apus-run/gala/components/observe/metrics"
-	"github.com/apus-run/gala/components/observe/metrics/metricstest"
 )
 
-func TestConformance(t *testing.T) {
+func TestConcurrentRegistrationAndScrape(t *testing.T) {
 	reg := prometheus.NewRegistry()
-	metricstest.Run(t, prommetric.New(reg), func() {
-		if _, err := reg.Gather(); err != nil {
-			t.Errorf("gather: %v", err) // 冲突应该在注册时被拦下，不能让抓取失败
-		}
-	})
+	provider := prommetric.New(reg)
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() {
+			m := provider.Meter("workers")
+			m.Counter("jobs").Add(t.Context(), 1)
+			r := m.ObservableGauge("depth", func(_ context.Context, o metrics.Observer) error { o.Observe(1); return nil })
+			defer r.Unregister()
+			if _, err := reg.Gather(); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	wg.Wait()
+	const want = `# HELP jobs_total jobs
+# TYPE jobs_total counter
+jobs_total 8
+`
+	if err := testutil.GatherAndCompare(reg, strings.NewReader(want), "jobs_total"); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestNamesBindAndObservable(t *testing.T) {

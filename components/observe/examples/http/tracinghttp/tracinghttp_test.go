@@ -1,21 +1,23 @@
 package tracinghttp_test
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
-
-	"go.opentelemetry.io/otel/propagation"
 
 	"github.com/apus-run/gala/components/observe/adapters/oteltrace"
 	"github.com/apus-run/gala/components/observe/examples/http/tracinghttp"
 	"github.com/apus-run/gala/components/observe/tracing"
-	"github.com/apus-run/gala/components/observe/tracing/tracingtest"
+	"go.opentelemetry.io/otel/propagation"
 )
 
 const (
@@ -31,7 +33,7 @@ func serve(t *testing.T, h http.Handler, req *http.Request) *httptest.ResponseRe
 }
 
 func TestFilterSkipsSpanButKeepsUpstream(t *testing.T) {
-	rec := tracingtest.New()
+	rec := newTraceRecorder()
 	var seen string
 	h := tracinghttp.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		seen = tracing.TraceID(r.Context())
@@ -56,7 +58,7 @@ func TestPublicEndpointWithNoServerSpan(t *testing.T) {
 			opts := []tracinghttp.Option{tracinghttp.WithPublicEndpoint(),
 				tracinghttp.WithPropagator(oteltrace.NewPropagator(propagation.TraceContext{}))}
 			if mode == "filtered" {
-				tp = tracingtest.New()
+				tp = newTraceRecorder()
 				opts = append(opts, tracinghttp.WithFilter(func(*http.Request) bool { return false }))
 			}
 			opts = append(opts, tracinghttp.WithTracerProvider(tp))
@@ -74,7 +76,7 @@ func TestPublicEndpointWithNoServerSpan(t *testing.T) {
 }
 
 func TestPublicEndpointStartsNewTraceWithLink(t *testing.T) {
-	rec := tracingtest.New()
+	rec := newTraceRecorder()
 	h := tracinghttp.Handler(http.NotFoundHandler(),
 		tracinghttp.WithTracerProvider(rec), tracinghttp.WithPropagator(rec), tracinghttp.WithPublicEndpoint())
 	req := httptest.NewRequest("GET", "/", nil)
@@ -91,7 +93,7 @@ func TestPublicEndpointStartsNewTraceWithLink(t *testing.T) {
 }
 
 func TestNameFormatterMethodNormalizationAndAttrs(t *testing.T) {
-	rec := tracingtest.New()
+	rec := newTraceRecorder()
 	mux := http.NewServeMux()
 	mux.HandleFunc("/items/{id}", func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "12345") })
 	h := tracinghttp.Handler(mux, tracinghttp.WithTracerProvider(rec),
@@ -120,7 +122,7 @@ func TestNameFormatterMethodNormalizationAndAttrs(t *testing.T) {
 }
 
 func TestUnmatchedRouteUsesMethodOnly(t *testing.T) {
-	rec := tracingtest.New()
+	rec := newTraceRecorder()
 	serve(t, tracinghttp.Handler(http.NotFoundHandler(), tracinghttp.WithTracerProvider(rec)),
 		httptest.NewRequest("GET", "/random/123", nil))
 	if _, ok := rec.SpanByName("GET"); !ok {
@@ -129,7 +131,7 @@ func TestUnmatchedRouteUsesMethodOnly(t *testing.T) {
 }
 
 func TestPanicIsRecordedAndRepanicked(t *testing.T) {
-	rec := tracingtest.New()
+	rec := newTraceRecorder()
 	h := tracinghttp.Handler(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { panic("boom") }),
 		tracinghttp.WithTracerProvider(rec))
 	func() {
@@ -170,7 +172,7 @@ func TestResponseWriterCapabilities(t *testing.T) {
 		if _, _, err := http.NewResponseController(w).Hijack(); !errors.Is(err, http.ErrNotSupported) {
 			t.Errorf("Hijack = %v, want ErrNotSupported", err)
 		}
-	}), tracinghttp.WithTracerProvider(tracingtest.New()))
+	}), tracinghttp.WithTracerProvider(newTraceRecorder()))
 	h.ServeHTTP(dst, httptest.NewRequest("GET", "/", nil))
 	if !dst.Flushed {
 		t.Error("Flush did not reach the underlying ResponseWriter")
@@ -189,7 +191,7 @@ func TestClientSpanEndsWhenBodyClosed(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	rec := tracingtest.New()
+	rec := newTraceRecorder()
 	client := &http.Client{Transport: tracinghttp.Transport(nil,
 		tracinghttp.WithTracerProvider(rec), tracinghttp.WithPropagator(rec))}
 	resp, err := client.Get(srv.URL + "/orders/a%2Fb?token=1#private")
@@ -213,7 +215,7 @@ func TestClientSpanEndsWhenBodyClosed(t *testing.T) {
 func TestClientMarks4xxAsError(t *testing.T) {
 	srv := httptest.NewServer(http.NotFoundHandler())
 	defer srv.Close()
-	rec := tracingtest.New()
+	rec := newTraceRecorder()
 	client := &http.Client{Transport: tracinghttp.Transport(nil, tracinghttp.WithTracerProvider(rec))}
 	resp, err := client.Get(srv.URL)
 	if err != nil {
@@ -231,7 +233,7 @@ func TestTruncatedResponseBodyRecordsError(t *testing.T) {
 		io.WriteString(w, "short")
 	}))
 	defer srv.Close()
-	rec := tracingtest.New()
+	rec := newTraceRecorder()
 	client := &http.Client{Transport: tracinghttp.Transport(nil, tracinghttp.WithTracerProvider(rec))}
 	resp, err := client.Get(srv.URL)
 	if err != nil {
@@ -251,7 +253,7 @@ type roundTripFunc func(*http.Request) (*http.Response, error)
 func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func TestClientFilterAndTransportError(t *testing.T) {
-	rec := tracingtest.New()
+	rec := newTraceRecorder()
 	ctx, parent := rec.Tracer("app").Start(t.Context(), "caller")
 	defer parent.End()
 	want := errors.New("connection refused")
@@ -292,7 +294,7 @@ func (b failingCloseBody) Close() error { return b.err }
 
 func TestResponseBodyCloseErrorEndsSpanOnce(t *testing.T) {
 	want := errors.New("close failed")
-	rec := tracingtest.New()
+	rec := newTraceRecorder()
 	base := roundTripFunc(func(*http.Request) (*http.Response, error) {
 		return &http.Response{StatusCode: http.StatusOK, Body: failingCloseBody{strings.NewReader("ok"), want}}, nil
 	})
@@ -308,5 +310,118 @@ func TestResponseBodyCloseErrorEndsSpanOnce(t *testing.T) {
 	spans := rec.Spans()
 	if len(spans) != 1 || spans[0].Status != tracing.StatusError || len(spans[0].Errors) != 1 || spans[0].Errors[0] != want {
 		t.Fatalf("spans=%+v", spans)
+	}
+}
+
+// Keep the original error values so transport tests can check error identity.
+type traceRecorder struct {
+	oteltrace.Propagator
+	mu    sync.Mutex
+	spans []spanData
+}
+
+func newTraceRecorder() *traceRecorder {
+	return &traceRecorder{Propagator: oteltrace.NewPropagator(propagation.TraceContext{})}
+}
+
+type spanData struct {
+	Name                      string
+	Kind                      tracing.SpanKind
+	TraceID, SpanID, ParentID string
+	Attrs                     map[string]string
+	Status                    tracing.StatusCode
+	Errors                    []error
+	Links                     []tracing.Link
+}
+
+func (r *traceRecorder) Spans() []spanData {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.spans)
+}
+
+func (r *traceRecorder) Reset() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.spans = nil
+}
+
+func (r *traceRecorder) SpanByName(name string) (spanData, bool) {
+	for _, s := range r.Spans() {
+		if s.Name == name {
+			return s, true
+		}
+	}
+	return spanData{}, false
+}
+
+var nextSpanID atomic.Uint64
+
+func (r *traceRecorder) Tracer(string) tracing.Tracer { return r }
+
+func (r *traceRecorder) Start(ctx context.Context, name string, opts ...tracing.SpanOption) (context.Context, tracing.Span) {
+	cfg := tracing.NewSpanConfig(opts...)
+	parent := tracing.SpanFromContext(ctx).SpanContext()
+	id := nextSpanID.Add(1)
+	data := spanData{Name: name, Kind: cfg.Kind, TraceID: fmt.Sprintf("%032x", id), SpanID: fmt.Sprintf("%016x", id), Attrs: make(map[string]string), Links: cfg.Links}
+	if parent.IsValid() && !cfg.NewRoot {
+		data.TraceID, data.ParentID = parent.TraceID, parent.SpanID
+	}
+	s := &recordedSpan{rec: r, data: data}
+	s.SetAttributes(cfg.Attrs...)
+	return tracing.ContextWithSpan(ctx, s), s
+}
+
+type recordedSpan struct {
+	rec   *traceRecorder
+	data  spanData
+	ended bool
+}
+
+func (s *recordedSpan) SpanContext() tracing.SpanContext {
+	return tracing.SpanContext{TraceID: s.data.TraceID, SpanID: s.data.SpanID, Sampled: true}
+}
+
+func (s *recordedSpan) End() {
+	s.rec.mu.Lock()
+	defer s.rec.mu.Unlock()
+	if !s.ended {
+		s.rec.spans = append(s.rec.spans, s.data)
+		s.ended = true
+	}
+}
+
+func (s *recordedSpan) IsRecording() bool             { s.rec.mu.Lock(); defer s.rec.mu.Unlock(); return !s.ended }
+func (s *recordedSpan) AddEvent(string, ...slog.Attr) {}
+func (s *recordedSpan) SetName(name string) {
+	s.rec.mu.Lock()
+	defer s.rec.mu.Unlock()
+	if !s.ended {
+		s.data.Name = name
+	}
+}
+func (s *recordedSpan) SetAttributes(attrs ...slog.Attr) {
+	s.rec.mu.Lock()
+	defer s.rec.mu.Unlock()
+	if s.ended {
+		return
+	}
+	for _, a := range attrs {
+		s.data.Attrs[a.Key] = a.Value.Resolve().String()
+	}
+}
+func (s *recordedSpan) RecordError(err error) {
+	s.rec.mu.Lock()
+	defer s.rec.mu.Unlock()
+	if !s.ended && err != nil {
+		s.data.Errors = append(s.data.Errors, err)
+		s.data.Status = tracing.StatusError
+	}
+}
+func (s *recordedSpan) SetStatus(code tracing.StatusCode, _ string) {
+	s.rec.mu.Lock()
+	defer s.rec.mu.Unlock()
+	if !s.ended {
+		s.data.Status = code
 	}
 }

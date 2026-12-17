@@ -172,6 +172,7 @@ srv.AddPrompt(
 | `WithEndpoint(ep)` | 自动推导 | 显式覆盖 `Endpoint()` 对外注册地址（通配地址默认映射为 `127.0.0.1`） |
 | `WithType(t)` | `ServerTypeSSE` | 传输模式：`ServerTypeSSE` 或 `ServerTypeHTTP` |
 | `WithMiddleware(m)` | 无 | 追加外层 HTTP 中间件（`func(http.Handler) http.Handler`） |
+| `WithToolAuthorizer(fn)` | 无 | 按注册顺序校验工具和参数，忽略 nil，首次拒绝即停止 |
 | `WithAllowedOrigins(origins...)` | 空（拒绝所有带 `Origin` 的浏览器请求） | 允许的浏览器 `Origin` 白名单（含协议与端口） |
 | `WithSrvOptions(opts...)` | 无 | 透传底层 `mcp-go` 的 `mcpserver.ServerOption` |
 | `WithSSEOptions(opts...)` | 无 | 透传 SSE 传输选项（仅 `ServerTypeSSE` 生效） |
@@ -202,6 +203,20 @@ srv.AddPrompt(
 | `(*Server).Ready() <-chan struct{}` | 返回监听器就绪信号通道 |
 | `(*Server).Endpoint() (*url.URL, error)` | 返回对外地址（`WithEndpoint` 优先；通配地址自动映射为 `127.0.0.1`；启用 TLS 时协议为 `https`） |
 | `(*Server).ServeHTTP(res http.ResponseWriter, req *http.Request)` | 完整 HTTP 处理入口（含停机保护、Origin 白名单校验、POST 请求体大小/超时限制与中间件链） |
+
+## 工具调用鉴权
+
+用 `WithMiddleware` 注入已验证身份，再通过 `WithToolAuthorizer` 校验调用者、工具名和资源。每个鉴权函数收到独立参数副本。参数缺省时收到空对象，数字为 `json.Number`。整数 ID 要用 `Int64()` 检查，并在处理器中用 `BindArguments` 绑定同名的 `int64` 字段。身份或必需字段缺失时应明确拒绝。
+
+**启用鉴权的工具必须显式声明允许的字段名。** 建议用 `mcplib.WithInputSchema[Input]()` 从处理器绑定的同一个结构体生成输入声明，策略按其 JSON 标签精确取值。声明 `label` 后，单独提交 `Label` 也会被拒绝。没有声明字段的工具只接受缺省参数或空对象。未配置鉴权时保持 SDK 原有行为。
+
+字段检查覆盖 `properties`、数组 `items` 和指向根级 `#/$defs/名称` 的本地引用。未知字段、大小写等价的冲突声明，以及无法确定字段名的动态对象都会被拒绝。字段检查不代替类型、必填项、取值范围和业务权限校验。
+
+原生任务工具通过 Gala 的 `srv.AddTaskTool` 或 `srv.AddTaskTools` 注册，确保创建任务前能按同一声明校验参数。直接调用内嵌 SDK 的 `srv.MCPServer.AddTaskTool` 不会登记鉴权所需的字段，带参数的请求会被拒绝。会话内同名工具优先采用会话自己的声明。
+
+同步调用被拒绝会返回 `IsError=true` 的工具结果。带 `task` 对象的请求在创建任务前鉴权，拒绝时返回 JSON-RPC `INVALID_REQUEST`。两条路径都仅向调用者返回 `permission denied`。旧协议补参重入会再次鉴权。若补参改变资源目标，业务层须对最终目标另行校验。
+
+开启鉴权时，在构造服务时注册可信 SDK 钩子和中间件。前置钩子只观察工具调用，用户中间件不得替换身份、工具、参数或任务模式。不要运行时替换 Hooks 或再安装能绕开检查的处理器。应用自行装配追踪传播器。HTTP 停机等待在途鉴权和同步处理器，已创建的异步任务由 SDK 管理。
 
 ## 生产注意事项
 

@@ -20,7 +20,7 @@
 //   - 装配者（main）：SetTracerProvider、SetPropagator，传入 adapters/oteltrace 等后端。
 //     采样、导出等高级功能在后端自己的 SDK 里配置。
 //   - 后端作者：实现 TracerProvider / Tracer / Span / Propagator 四个接口，
-//     用 tracingtest.Run 证明行为符合约定。
+//     参照 tracing_test.go 验证行为。
 //
 // 设计取舍：
 //   - 影响语义的能力放在必需接口里（例如 Span.IsRecording），包装器不会弄丢它。
@@ -90,7 +90,7 @@ type Span interface {
 // Tracer 创建 span。
 //
 // 实现约定：Start 返回的 ctx 必须携带新 span（调用 ContextWithSpan），
-// 这样 SpanFromContext / TraceID 才能在下游取到它。用 tracingtest.Run 可以验证。
+// 这样 SpanFromContext / TraceID 才能在下游取到它。相关用例见 tracing_test.go。
 type Tracer interface {
 	Start(ctx context.Context, name string, opts ...SpanOption) (context.Context, Span)
 }

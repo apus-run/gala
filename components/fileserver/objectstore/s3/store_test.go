@@ -6,15 +6,14 @@ import (
 	"errors"
 	"io"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
-	awss3 "github.com/aws/aws-sdk-go-v2/service/s3"
-
 	"github.com/apus-run/gala/components/fileserver"
-	"github.com/apus-run/gala/components/fileserver/fileservertest"
 	"github.com/apus-run/gala/components/fileserver/objectstore"
+	awss3 "github.com/aws/aws-sdk-go-v2/service/s3"
 )
 
 func newTestStore(t *testing.T, api *memAPI, cfg Config) *Store {
@@ -30,24 +29,6 @@ func newTestStore(t *testing.T, api *memAPI, cfg Config) *Store {
 		t.Fatalf("New: %v", err)
 	}
 	return s
-}
-
-func TestStorageSuite(t *testing.T) {
-	fileservertest.RunStorageSuite(t, func(t *testing.T) fileserver.Storage {
-		return newTestStore(t, newMemAPI(), Config{Presigner: newMemAPI()})
-	}, fileservertest.Capabilities{
-		ContentType: true,
-		Metadata:    true,
-		IfNotExists: true,
-		ModTime:     true,
-		ETag:        true,
-	})
-}
-
-func TestOpenSuite(t *testing.T) {
-	fileservertest.RunOpenSuite(t, func(t *testing.T) fileserver.Storage {
-		return newTestStore(t, newMemAPI(), Config{})
-	})
 }
 
 func TestNewRejectsBadConfig(t *testing.T) {
@@ -170,7 +151,7 @@ func TestDownloadDetectsReplacement(t *testing.T) {
 	api.gets = 0
 	api.mu.Unlock()
 
-	var buf fileservertest.BufferAt
+	var buf BufferAt
 	err := s.Download(t.Context(), "obj", &buf)
 	if !errors.Is(err, fileserver.ErrConflict) {
 		t.Fatalf("Download = %v, want ErrConflict", err)
@@ -354,7 +335,7 @@ func TestDownloadRejectsShortResponseBody(t *testing.T) {
 	api.shortBody = 1
 	api.mu.Unlock()
 
-	var buf fileservertest.BufferAt
+	var buf BufferAt
 	err := s.Download(t.Context(), "obj", &buf)
 	if !errors.Is(err, io.ErrUnexpectedEOF) || !fileserver.Retryable(err) {
 		t.Fatalf("Download = %v, want retryable io.ErrUnexpectedEOF", err)
@@ -405,7 +386,7 @@ func TestDownloadWholeObjectSkipsHead(t *testing.T) {
 	api.gets, api.heads = 0, 0
 	api.mu.Unlock()
 
-	var buf fileservertest.BufferAt
+	var buf BufferAt
 	if err := s.Download(t.Context(), "obj", &buf); err != nil {
 		t.Fatalf("Download: %v", err)
 	}
@@ -433,7 +414,7 @@ func TestDownloadSegmentedUsesHead(t *testing.T) {
 	api.gets, api.heads = 0, 0
 	api.mu.Unlock()
 
-	var buf fileservertest.BufferAt
+	var buf BufferAt
 	if err := s.Download(t.Context(), "obj", &buf); err != nil {
 		t.Fatalf("Download: %v", err)
 	}
@@ -479,7 +460,7 @@ func TestMaxObjectSizeAppliesToMultipart(t *testing.T) {
 
 // serialCheckWriter records whether WriteAt is ever entered concurrently.
 type serialCheckWriter struct {
-	buf        fileservertest.BufferAt
+	buf        BufferAt
 	active     atomic.Int32
 	overlapped atomic.Bool
 }
@@ -523,14 +504,14 @@ func TestProgressReportsEveryPartInOrder(t *testing.T) {
 	s := newTestStore(t, api, Config{PartSize: MinPartSize, Concurrency: 2})
 	data := bytes.Repeat([]byte("p"), int(MinPartSize)*2+10)
 
-	var up fileservertest.ProgressRecorder
+	var up ProgressRecorder
 	if err := s.Upload(t.Context(), "pg", bytes.NewReader(data), fileserver.WithProgress(&up)); err != nil {
 		t.Fatal(err)
 	}
 	requireMonotonicProgress(t, up.Reports(), int64(len(data)))
 
-	var down fileservertest.ProgressRecorder
-	var buf fileservertest.BufferAt
+	var down ProgressRecorder
+	var buf BufferAt
 	if err := s.Download(t.Context(), "pg", &buf, fileserver.WithProgress(&down)); err != nil {
 		t.Fatal(err)
 	}
@@ -576,7 +557,7 @@ func TestDownloadWithoutContentLengthSucceeds(t *testing.T) {
 	if err := s.Upload(t.Context(), "k", bytes.NewReader(payload)); err != nil {
 		t.Fatal(err)
 	}
-	var buf fileservertest.BufferAt
+	var buf BufferAt
 	if err := s.Download(t.Context(), "k", &buf); err != nil {
 		t.Fatalf("Download: %v", err)
 	}
@@ -606,7 +587,7 @@ func TestDownloadNilBodyReturnsError(t *testing.T) {
 	if err := s.Upload(t.Context(), "k", bytes.NewReader([]byte("x"))); err != nil {
 		t.Fatal(err)
 	}
-	var buf fileservertest.BufferAt
+	var buf BufferAt
 	if err := s.Download(t.Context(), "k", &buf); err == nil {
 		t.Fatal("Download accepted a nil response body")
 	}
@@ -656,7 +637,7 @@ func TestSegmentedDownloadRequiresETag(t *testing.T) {
 	if err := s.Upload(t.Context(), "k", bytes.NewReader(data)); err != nil {
 		t.Fatal(err)
 	}
-	var buf fileservertest.BufferAt
+	var buf BufferAt
 	err = s.Download(t.Context(), "k", &buf)
 	if !errors.Is(err, fileserver.ErrUnsupported) {
 		t.Fatalf("Download error = %v, want ErrUnsupported", err)
@@ -728,7 +709,7 @@ func TestHeadWithoutContentLengthIsAnError(t *testing.T) {
 	if info, err := s.Stat(t.Context(), "k"); err == nil || !errors.Is(err, errMissingLength) {
 		t.Fatalf("Stat = %+v, %v; want missing content length", info, err)
 	}
-	var buf fileservertest.BufferAt
+	var buf BufferAt
 	if err := s.Download(t.Context(), "k", &buf, fileserver.WithRange(0, 2)); err == nil || len(buf.Bytes()) != 0 {
 		t.Fatalf("ranged download = %v, wrote %d bytes", err, len(buf.Bytes()))
 	}
@@ -751,7 +732,7 @@ func TestUploadAcceptsPartWithoutChecksumEcho(t *testing.T) {
 	if api.aborts != 0 {
 		t.Fatalf("aborts = %d, want 0", api.aborts)
 	}
-	var buf fileservertest.BufferAt
+	var buf BufferAt
 	if err := s.Download(t.Context(), "k", &buf); err != nil {
 		t.Fatal(err)
 	}
@@ -865,5 +846,221 @@ func TestSignUploadEnforcesMaxObjectSize(t *testing.T) {
 	free := newTestStore(t, newMemAPI(), Config{Presigner: api})
 	if _, err := free.SignUploadReq(ctx, "k"); err != nil {
 		t.Fatalf("without a cap the length must stay optional: %v", err)
+	}
+}
+
+// FailAfter returns a reader that yields the first n bytes of r normally and
+// then returns err. Used to simulate an input that fails midway.
+// FailAfter 返回一个读取器：先正常产出 r 的前 n 字节，随后返回 err。
+// 用于模拟输入中途失败。
+func FailAfter(r io.Reader, n int64, err error) io.Reader {
+	return &failingReader{r: r, remaining: n, err: err}
+}
+
+type failingReader struct {
+	r         io.Reader
+	remaining int64
+	err       error
+}
+
+// Read yields bytes until the limit, then reports the failure | Read 先正常产出字节，到达上限后返回错误.
+func (f *failingReader) Read(p []byte) (int, error) {
+	if f.remaining <= 0 {
+		return 0, f.err
+	}
+	if int64(len(p)) > f.remaining {
+		p = p[:f.remaining]
+	}
+	n, err := f.r.Read(p)
+	f.remaining -= int64(n)
+	return n, err
+}
+
+// BufferAt is an in-memory io.WriterAt for collecting Download output. The
+// zero value is usable.
+// BufferAt 是内存中的 io.WriterAt，用于收集 Download 的输出。零值可用。
+type BufferAt struct {
+	mu  sync.Mutex
+	buf []byte
+}
+
+// WriteAt implements io.WriterAt; a write past the current length grows the
+// buffer and the hole is zero-filled.
+// WriteAt 实现 io.WriterAt，超出当前长度的部分会扩展缓冲区，空洞填零。
+func (b *BufferAt) WriteAt(p []byte, off int64) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	end := int(off) + len(p)
+	if end > len(b.buf) {
+		grown := make([]byte, end)
+		copy(grown, b.buf)
+		b.buf = grown
+	}
+	return copy(b.buf[off:], p), nil
+}
+
+// Bytes returns a copy of what has been written.
+// Bytes 返回已写入内容的副本。
+func (b *BufferAt) Bytes() []byte {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return bytes.Clone(b.buf)
+}
+
+// ProgressRecorder records every progress notification; safe for concurrent
+// use.
+// ProgressRecorder 记录所有进度通知，可安全并发使用。
+type ProgressRecorder struct {
+	mu      sync.Mutex
+	reports []fileserver.ProgressInfo
+}
+
+// Report implements fileserver.Progress.
+// Report 实现 fileserver.Progress。
+func (r *ProgressRecorder) Report(_ context.Context, p fileserver.ProgressInfo) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.reports = append(r.reports, p)
+}
+
+// Reports returns a copy of the recorded notifications.
+// Reports 返回已记录通知的副本。
+func (r *ProgressRecorder) Reports() []fileserver.ProgressInfo {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := make([]fileserver.ProgressInfo, len(r.reports))
+	copy(out, r.reports)
+	return out
+}
+
+func TestObjectLifecycle(t *testing.T) {
+	CheckObjectLifecycle(t, newTestStore(t, newMemAPI(), Config{}))
+}
+
+// CheckObjectLifecycle exercises the same S3 calls against the fake API and RustFS.
+func CheckObjectLifecycle(t *testing.T, s *Store) {
+	t.Helper()
+	ctx := t.Context()
+	const key = "dir/object"
+	err := s.Upload(ctx, key, strings.NewReader("0123456789"), fileserver.WithSize(10),
+		fileserver.WithIfNotExists(), fileserver.WithContentType("text/plain"), fileserver.WithMetadata(map[string]string{"Color": "red"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := s.Stat(ctx, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Key != key || info.Size != 10 || info.ETag == "" || info.ModTime.IsZero() || info.ContentType != "text/plain" || info.Metadata["color"] != "red" {
+		t.Fatalf("HEAD lost object attributes: %+v", info)
+	}
+	if _, err := s.Stat(ctx, "dir"); !errors.Is(err, fileserver.ErrNotFound) {
+		t.Fatalf("prefix treated as object: %v", err)
+	}
+	if err := s.Upload(ctx, key, strings.NewReader("overwrite"), fileserver.WithIfNotExists()); !errors.Is(err, fileserver.ErrConflict) {
+		t.Fatalf("conditional overwrite: %v", err)
+	}
+	for _, size := range []int64{2, 4} {
+		if err := s.Upload(ctx, key, strings.NewReader("abc"), fileserver.WithSize(size)); !errors.Is(err, fileserver.ErrSizeMismatch) {
+			t.Fatalf("declared size %d: %v", size, err)
+		}
+	}
+	var dst BufferAt
+	if err := s.Download(ctx, key, &dst, fileserver.WithRange(3, 4)); err != nil {
+		t.Fatal(err)
+	}
+	if got := dst.Bytes(); !bytes.Equal(got, []byte("\x00\x00\x003456")) {
+		t.Fatalf("range offset: %q", got)
+	}
+	for _, tc := range []struct {
+		offset, length int64
+		want           string
+	}{
+		{0, -1, "0123456789"}, {2, 3, "234"}, {8, 100, "89"}, {10, -1, ""}, {3, 0, ""},
+	} {
+		view, err := s.Open(ctx, key, fileserver.WithRange(tc.offset, tc.length))
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := io.ReadAll(view.Body)
+		closeErr := view.Body.Close()
+		if err != nil || closeErr != nil || string(got) != tc.want || view.Info.Size != 10 || view.Offset != tc.offset || view.Length != int64(len(tc.want)) {
+			t.Fatalf("range %+v: view=%+v data=%q read=%v close=%v", tc, view, got, err, closeErr)
+		}
+	}
+	if _, err := s.Open(ctx, key, fileserver.WithRange(11, 1)); !errors.Is(err, fileserver.ErrInvalidArgument) {
+		t.Fatalf("out of bounds: %v", err)
+	}
+	view, err := s.Open(ctx, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer view.Body.Close()
+	if err := s.Upload(ctx, key, strings.NewReader("")); err != nil {
+		t.Fatal(err)
+	}
+	if empty, err := s.Stat(ctx, key); err != nil || empty.Size != 0 {
+		t.Fatalf("empty replacement: %+v, %v", empty, err)
+	}
+	for range 2 {
+		if err := s.Remove(ctx, key); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.Open(ctx, key); !errors.Is(err, fileserver.ErrNotFound) {
+		t.Fatalf("deleted object: %v", err)
+	}
+	if got, err := io.ReadAll(view.Body); err != nil || string(got) != "0123456789" || view.Info.ETag != info.ETag {
+		t.Fatalf("open GET changed after overwrite/delete: %q %v", got, err)
+	}
+}
+
+func TestConditionalWriteRace(t *testing.T) {
+	for name, size := range map[string]int{"put": 32, "multipart": int(MinPartSize) + 17} {
+		t.Run(name, func(t *testing.T) {
+			s := newTestStore(t, newMemAPI(), Config{PartSize: MinPartSize})
+			CheckConditionalRace(t, s, size, 2)
+		})
+	}
+}
+
+// CheckConditionalRace verifies both the conflict responses and the committed object.
+func CheckConditionalRace(t *testing.T, s *Store, size, writers int) {
+	t.Helper()
+	start := make(chan struct{})
+	errs := make([]error, writers)
+	var wg sync.WaitGroup
+	for i := range writers {
+		wg.Go(func() {
+			data := bytes.Repeat([]byte{byte(i + 1)}, size)
+			<-start
+			errs[i] = s.Upload(t.Context(), "one", bytes.NewReader(data), fileserver.WithIfNotExists())
+		})
+	}
+	close(start)
+	wg.Wait()
+	winner := -1
+	for i, err := range errs {
+		switch {
+		case errors.Is(err, fileserver.ErrConflict):
+		case err != nil:
+			t.Fatalf("writer %d: %v", i, err)
+		case winner >= 0:
+			t.Fatalf("writers %d and %d both succeeded", winner, i)
+		default:
+			winner = i
+		}
+	}
+	if winner < 0 {
+		t.Fatal("all conditional writes failed")
+	}
+	r, err := s.Read(t.Context(), "one")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	got, err := io.ReadAll(r)
+	if err != nil || !bytes.Equal(got, bytes.Repeat([]byte{byte(winner + 1)}, size)) {
+		t.Fatalf("committed content does not match writer %d: size=%d, err=%v", winner, len(got), err)
 	}
 }

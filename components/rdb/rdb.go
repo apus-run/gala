@@ -8,13 +8,11 @@
 // timeout. Provider.Close is idempotent, and NewFromClient /
 // NewFromUniversalClient take over the lifecycle of the client passed in.
 // Client, Options, Script and friends are aliases of the go-redis types, so
-// code written against go-redis works unchanged. Test helpers live in the
-// rdbtest subpackage.
+// code written against go-redis works unchanged.
 // 封装本身不加重试、链路追踪或连接池策略：New 不建连，Connect 用受 ctx 与 3 秒超时
 // 约束的 PING 验证连接。Provider.Close 幂等，NewFromClient /
 // NewFromUniversalClient 会接管传入客户端的生命周期。Client、Options、Script 等
-// 类型是 go-redis 类型的别名，为 go-redis 写的代码可直接使用。测试辅助在 rdbtest
-// 子包。
+// 类型是 go-redis 类型的别名，为 go-redis 写的代码可直接使用。
 //
 // # Features | 功能
 //

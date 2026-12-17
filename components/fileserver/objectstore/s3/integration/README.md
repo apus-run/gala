@@ -9,7 +9,7 @@ python3 components/fileserver/objectstore/s3/integration/run.py
 python3 components/fileserver/objectstore/s3/integration/cluster_run.py
 ```
 
-The first runner covers the shared Storage contract, multipart boundaries, conditional races, version consistency, checksum validation, abort cleanup, presigning, authentication, lost acknowledgments, process SIGKILL and container replacement. Two single-factor mutations must fail against the live service: treating SDK status zero as a response and restoring SDK automatic commit retries.
+The first runner checks the S3 object lifecycle, multipart boundaries, conditional races, version consistency, checksum validation, abort cleanup, presigning, authentication, lost acknowledgments, process SIGKILL and container replacement. It first requires all six lost-response cases to pass. Treating SDK status zero as a response must then break the error classification checks. Restoring SDK automatic commit retries must break the single-attempt checks when three attempts are allowed.
 
 The second starts four nodes with four logical drive directories each (one Docker volume per node). It checks acknowledged objects after losing one node, writes through the surviving cluster, rejects writes after losing two nodes, then reads again after recovery. RustFS rejects colocated drive paths by default; this disposable test explicitly sets `RUSTFS_UNSAFE_BYPASS_DISK_CHECK=true`. All volumes are on one Docker VM; this validates process failure and quorum logic, not independent physical disks or sites.
 

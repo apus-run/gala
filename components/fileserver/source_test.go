@@ -13,7 +13,6 @@ import (
 	"testing"
 
 	"github.com/apus-run/gala/components/fileserver"
-	"github.com/apus-run/gala/components/fileserver/fileservertest"
 )
 
 func TestUploadSources(t *testing.T) {
@@ -46,7 +45,7 @@ func TestUploadSources(t *testing.T) {
 	defer req.MultipartForm.RemoveAll()
 	fromMultipart := fileserver.UploadTaskFromMultipart("multipart", req.MultipartForm.File["file"][0])
 	tasks := []fileserver.UploadTask{fromPath, fromBytes, fromMultipart, fileserver.UploadTaskFromBytes("empty", nil)}
-	s := fileservertest.NewMemStore()
+	s := NewMemStore()
 	// 同一任务可重新打开，不复用上次读取位置。
 	for range 2 {
 		for _, result := range fileserver.UploadAll(t.Context(), s, tasks) {
@@ -103,7 +102,7 @@ func TestUploadTaskFromStorage(t *testing.T) {
 		ctx := t.Context()
 		body := &countedReadCloser{Reader: strings.NewReader(payload)}
 		src := &recordingReadStore{Storage: readBodyStore{body: body}}
-		dst := fileservertest.NewMemStore()
+		dst := NewMemStore()
 		task := fileserver.UploadTaskFromStorage(dstKey, src, srcKey,
 			fileserver.WithContentType("text/plain"),
 			fileserver.WithMetadata(map[string]string{"kind": "report"}),
@@ -134,7 +133,7 @@ func TestUploadTaskFromStorage(t *testing.T) {
 	})
 
 	t.Run("source open error skips upload", func(t *testing.T) {
-		task := fileserver.UploadTaskFromStorage(dstKey, fileservertest.NewMemStore(), srcKey)
+		task := fileserver.UploadTaskFromStorage(dstKey, NewMemStore(), srcKey)
 		uploads := 0
 		dst := uploadFunc(func(context.Context, string, io.Reader, ...fileserver.UploadOpt) error {
 			uploads++
@@ -150,7 +149,7 @@ func TestUploadTaskFromStorage(t *testing.T) {
 		body := &countedReadCloser{Reader: strings.NewReader(payload)}
 		task := fileserver.UploadTaskFromStorage(dstKey, readBodyStore{body: body}, srcKey,
 			fileserver.WithSize(int64(len(payload)+1)))
-		result := fileserver.UploadAll(t.Context(), fileservertest.NewMemStore(), []fileserver.UploadTask{task})[0]
+		result := fileserver.UploadAll(t.Context(), NewMemStore(), []fileserver.UploadTask{task})[0]
 		if !errors.Is(result.Err, fileserver.ErrSizeMismatch) || body.closeCalls != 1 {
 			t.Fatalf("error = %v, Close calls = %d, want ErrSizeMismatch and 1", result.Err, body.closeCalls)
 		}

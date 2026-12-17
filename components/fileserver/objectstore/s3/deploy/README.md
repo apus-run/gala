@@ -57,4 +57,4 @@ python3 components/fileserver/objectstore/s3/integration/acceptance_run.py
 
 runner 使用本文件创建随机命名的隔离环境，生成短期测试证书和凭据，核对实际容器限制，执行 TLS/权限测试，再备份三个对象、删除测试源数据卷、恢复到空卷。它只删除本次生成的测试资源，不使用现有生产卷。镜像需已在本机；可先运行集成目录的 `run.py` 拉取固定版本。
 
-原始证据与范围结论见 `audit/rustfs/acceptance/README.md`。本机通过不代表业务容量、云盘故障或云主机恢复指标已达标。
+运行后可查看 `audit/rustfs/acceptance/results.json` 和同目录的分阶段日志。本机通过不代表业务容量、云盘故障或云主机恢复指标已达标。

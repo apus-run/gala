@@ -13,11 +13,7 @@ import (
 	"time"
 
 	"github.com/apus-run/gala/components/fileserver"
-	"github.com/apus-run/gala/components/fileserver/fileservertest"
 )
-
-// localCaps 声明本地实现的能力：不持久化内容类型与元数据，支持 IfNotExists（link 发布）。
-var localCaps = fileservertest.Capabilities{IfNotExists: true, ModTime: true}
 
 func newStore(t *testing.T, opts ...Option) *Store {
 	t.Helper()
@@ -27,22 +23,6 @@ func newStore(t *testing.T, opts ...Option) *Store {
 	}
 	t.Cleanup(func() { _ = s.Close() })
 	return s
-}
-
-func TestStorageSuite(t *testing.T) {
-	fileservertest.RunStorageSuite(t, func(t *testing.T) fileserver.Storage {
-		return newStore(t)
-	}, localCaps)
-}
-
-func TestOpenSuite(t *testing.T) {
-	fileservertest.RunOpenSuite(t, func(t *testing.T) fileserver.Storage { return newStore(t) })
-}
-
-func TestSuiteWithoutSyncStillSatisfiesContract(t *testing.T) {
-	fileservertest.RunStorageSuite(t, func(t *testing.T) fileserver.Storage {
-		return newStore(t, WithDurability(SyncNone))
-	}, localCaps)
 }
 
 func TestNewRejectsBadRoots(t *testing.T) {
@@ -147,7 +127,7 @@ func TestCloseSemantics(t *testing.T) {
 
 func TestCloseWaitsForInFlightUpload(t *testing.T) {
 	s := newStore(t)
-	blocking := fileservertest.NewBlockingReader(bytes.NewReader([]byte("in flight")))
+	blocking := NewBlockingReader(bytes.NewReader([]byte("in flight")))
 	uploaded := make(chan error, 1)
 	go func() {
 		uploaded <- s.Upload(context.Background(), "k", blocking)
@@ -190,7 +170,7 @@ func TestConcurrentWritersNeverMixContent(t *testing.T) {
 	}
 	wg.Wait()
 
-	var buf fileservertest.BufferAt
+	var buf BufferAt
 	if err := s.Download(context.Background(), "same", &buf); err != nil {
 		t.Fatal(err)
 	}
@@ -269,7 +249,7 @@ func TestDownloadProgressCallbackRunsOutsideStoreLock(t *testing.T) {
 	closed := make(chan error, 1)
 	finished := make(chan error, 1)
 	go func() {
-		finished <- s.Download(context.Background(), "k", &fileservertest.BufferAt{},
+		finished <- s.Download(context.Background(), "k", &BufferAt{},
 			fileserver.WithProgress(fileserver.ProgressFunc(func(context.Context, fileserver.ProgressInfo) {
 				closed <- s.Close()
 			})))
@@ -321,6 +301,37 @@ func TestIfNotExistsUnsupportedBeforeReading(t *testing.T) {
 	}
 }
 
+func TestIfNotExistsChecksAtPublish(t *testing.T) {
+	s := newStore(t)
+	ctx := t.Context()
+	slow := NewBlockingReader(strings.NewReader("slow"))
+	defer slow.Release()
+	result := make(chan error, 1)
+	go func() {
+		result <- s.Upload(ctx, "k", slow, fileserver.WithIfNotExists())
+	}()
+	select {
+	case <-slow.Started():
+	case err := <-result:
+		t.Fatalf("conditional upload ended before reading: %v", err)
+	case <-time.After(3 * time.Second):
+		t.Fatal("conditional upload did not start")
+	}
+
+	// Another writer publishes after the conditional upload has started.
+	if err := s.Upload(ctx, "k", strings.NewReader("first")); err != nil {
+		t.Fatal(err)
+	}
+	slow.Release()
+	if err := <-result; !errors.Is(err, fileserver.ErrConflict) {
+		t.Fatalf("late publish: %v, want conflict", err)
+	}
+	var dst BufferAt
+	if err := s.Download(ctx, "k", &dst); err != nil || string(dst.Bytes()) != "first" {
+		t.Fatalf("winning version = %q, err = %v", dst.Bytes(), err)
+	}
+}
+
 func TestIfNotExistsDeniedBeforeReading(t *testing.T) {
 	s := newStore(t)
 	s.links = linkDenied
@@ -332,4 +343,74 @@ func TestIfNotExistsDeniedBeforeReading(t *testing.T) {
 	if r.reads != 0 {
 		t.Fatalf("Upload read the input %d time(s) before rejecting the option", r.reads)
 	}
+}
+
+// BlockingReader signals Started on the first Read and blocks until Release
+// is called; afterwards it reads the underlying Reader transparently. Used to
+// build "call in progress" concurrency scenarios. The test must guarantee
+// Release is called, otherwise the blocked Read never returns.
+// BlockingReader 在第一次 Read 时发出 Started 信号并阻塞，直到 Release 被调用；
+// 之后透明地读取底层 Reader。用于构造"调用正在进行中"的并发场景。
+// 测试必须保证 Release 被调用，否则阻塞的 Read 永不返回。
+type BlockingReader struct {
+	r         io.Reader
+	started   chan struct{}
+	release   chan struct{}
+	startOnce sync.Once
+	relOnce   sync.Once
+}
+
+// NewBlockingReader wraps r.
+// NewBlockingReader 包装 r。
+func NewBlockingReader(r io.Reader) *BlockingReader {
+	return &BlockingReader{r: r, started: make(chan struct{}), release: make(chan struct{})}
+}
+
+// Started is closed when the first Read begins.
+// Started 在第一次 Read 开始时关闭。
+func (b *BlockingReader) Started() <-chan struct{} { return b.started }
+
+// Release unblocks; it may be called multiple times.
+// Release 解除阻塞，可以多次调用。
+func (b *BlockingReader) Release() {
+	b.relOnce.Do(func() { close(b.release) })
+}
+
+// Read implements io.Reader.
+// Read 实现 io.Reader。
+func (b *BlockingReader) Read(p []byte) (int, error) {
+	b.startOnce.Do(func() { close(b.started) })
+	<-b.release
+	return b.r.Read(p)
+}
+
+// BufferAt is an in-memory io.WriterAt for collecting Download output. The
+// zero value is usable.
+// BufferAt 是内存中的 io.WriterAt，用于收集 Download 的输出。零值可用。
+type BufferAt struct {
+	mu  sync.Mutex
+	buf []byte
+}
+
+// WriteAt implements io.WriterAt; a write past the current length grows the
+// buffer and the hole is zero-filled.
+// WriteAt 实现 io.WriterAt，超出当前长度的部分会扩展缓冲区，空洞填零。
+func (b *BufferAt) WriteAt(p []byte, off int64) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	end := int(off) + len(p)
+	if end > len(b.buf) {
+		grown := make([]byte, end)
+		copy(grown, b.buf)
+		b.buf = grown
+	}
+	return copy(b.buf[off:], p), nil
+}
+
+// Bytes returns a copy of what has been written.
+// Bytes 返回已写入内容的副本。
+func (b *BufferAt) Bytes() []byte {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return bytes.Clone(b.buf)
 }

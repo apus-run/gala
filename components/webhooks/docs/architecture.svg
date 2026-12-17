@@ -1,0 +1,107 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="716" viewBox="0 0 1120 716" role="img" aria-labelledby="title desc" lang="zh-CN">
+  <title id="title">技术架构 · 投递状态由存储维护</title>
+  <desc id="desc">应用向存储发布事件。引擎从存储认领、调用发送器并写回结果。可选的 MQ 或 Redis 只传投递 ID，丢失时由轮询恢复。</desc>
+  <defs>
+    <style>
+      text { font-family: Inter, "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif; fill: #252B2A }
+      .title { font-size: 28px; font-weight: 650 }
+      .label { font-size: 17px; font-weight: 600; fill: #5B5E59 }
+      .name { font-size: 22px; font-weight: 650 }
+      .body { font-size: 18px; fill: #494D4B }
+      .code { font: 17px "SFMono-Regular", Consolas, "Liberation Mono", monospace; fill: #414C47 }
+      .orange { fill: #9B4729 }
+      .green { fill: #28654D }
+      .plum { fill: #725271 }
+      .direct { fill: none; stroke: #59675F; stroke-width: 2 }
+      .optional { fill: none; stroke: #876687; stroke-width: 2; stroke-dasharray: 6 5 }
+    </style>
+    <marker id="arrow" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0L10 5L0 10Z" fill="#59675F"/></marker>
+    <marker id="hint" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0L10 5L0 10Z" fill="#876687"/></marker>
+  </defs>
+  <rect width="1120" height="716" rx="16" fill="#FAF9F6"/>
+  <text x="32" y="49" class="title">投递状态由存储维护</text>
+  <path d="M486 40H534" class="direct"/>
+  <text x="546" y="46" class="label">投递主路径</text>
+  <path d="M680 40H728" class="optional"/>
+  <text x="740" y="46" class="label plum">可选唤醒路径</text>
+  <text x="1088" y="46" class="label orange" text-anchor="end">02　技术架构</text>
+  <path d="M32 72H1088" stroke="#DAD7D0"/>
+
+  <!-- Storage, engine and sender. Arrowheads describe calls or returned data. -->
+  <g class="direct">
+    <path d="M156 210V288" marker-end="url(#arrow)"/>
+    <path d="M560 210V288" marker-end="url(#arrow)"/>
+    <path d="M430 325H280" marker-end="url(#arrow)"/>
+    <path d="M280 375H430" marker-end="url(#arrow)"/>
+    <path d="M430 425H280" marker-end="url(#arrow)"/>
+    <path d="M156 584V502" marker-end="url(#arrow)"/>
+    <path d="M492 502V584" marker-end="url(#arrow)"/>
+    <path d="M626 584V502" marker-end="url(#arrow)"/>
+    <path d="M690 618H840" marker-end="url(#arrow)"/>
+    <path d="M840 670H690" marker-end="url(#arrow)"/>
+  </g>
+  <g class="optional">
+    <path d="M280 475H430" marker-end="url(#hint)"/>
+    <path d="M690 358H840" marker-end="url(#hint)"/>
+    <path d="M840 448H690" marker-end="url(#hint)"/>
+    <path d="M902 288V210" marker-end="url(#hint)"/>
+    <path d="M1024 210V288" marker-end="url(#hint)"/>
+  </g>
+
+  <g text-anchor="middle">
+    <rect x="32" y="100" width="248" height="110" rx="12" fill="#FFFFFF" stroke="#C9C7BF" stroke-width="1.5"/>
+    <text x="156" y="143" class="name">业务服务</text>
+    <text x="156" y="179" class="body">配置订阅 · 发布事件</text>
+    <rect x="430" y="100" width="260" height="110" rx="12" fill="#FFFFFF" stroke="#C9C7BF" stroke-width="1.5"/>
+    <text x="560" y="143" class="name">应用调度</text>
+    <text x="560" y="179" class="body">常驻运行或接入 gala.Tick</text>
+    <rect x="840" y="100" width="248" height="110" rx="12" fill="#F6F1F7" stroke="#A28AA2" stroke-dasharray="7 5" stroke-width="1.6"/>
+    <text x="964" y="143" class="name plum">MQ 或 Redis</text>
+    <text x="964" y="179" class="body">专用主题或有序集合</text>
+
+    <rect x="32" y="288" width="248" height="214" rx="12" fill="#EDF6F0" stroke="#65957D" stroke-width="1.8"/>
+    <text x="156" y="333" class="name green">Publisher · Store</text>
+    <path d="M57 353H255" stroke="#B4D2C2"/>
+    <text x="156" y="390" class="body">保存原文与投递记录</text>
+    <text x="156" y="426" class="body">判断资格，签发租约</text>
+    <text x="156" y="462" class="body">记录尝试与端点健康</text>
+    <rect x="430" y="288" width="260" height="214" rx="12" fill="#FFF1E9" stroke="#CF7759" stroke-width="1.8"/>
+    <text x="560" y="333" class="name orange">Engine</text>
+    <path d="M456 353H664" stroke="#E7BBA8"/>
+    <text x="560" y="390" class="body">轮询和提示共用并发额度</text>
+    <text x="560" y="426" class="body">按剩余租期启动发送</text>
+    <text x="560" y="462" class="body">根据结果决定下一步</text>
+    <rect x="840" y="288" width="248" height="214" rx="12" fill="#F6F1F7" stroke="#A28AA2" stroke-dasharray="7 5" stroke-width="1.6"/>
+    <text x="964" y="333" class="name plum">Provider</text>
+    <path d="M865 353H1063" stroke="#D8C6D8"/>
+    <text x="964" y="390" class="body">消息只带投递 ID</text>
+    <text x="964" y="426" class="body">允许重复、丢失和早到</text>
+    <text x="964" y="462" class="body">由回调通知引擎</text>
+
+    <rect x="32" y="584" width="248" height="108" rx="12" fill="#FFFFFF" stroke="#65957D" stroke-width="1.5"/>
+    <text x="156" y="626" class="body green">内存 / SQLite / PostgreSQL</text>
+    <text x="156" y="661" class="body">进程锁或数据库事务</text>
+    <rect x="430" y="584" width="260" height="108" rx="12" fill="#FFFFFF" stroke="#CF7759" stroke-width="1.5"/>
+    <text x="560" y="626" class="name orange">HTTPSender</text>
+    <text x="560" y="661" class="body">签名 · 出站检查 · 不跳转</text>
+    <rect x="840" y="584" width="248" height="108" rx="12" fill="#FFFFFF" stroke="#C9C7BF" stroke-width="1.5"/>
+    <text x="964" y="626" class="name">订阅端点</text>
+    <text x="964" y="661" class="body">验签 · 去重 · 业务处理</text>
+
+    <text x="355" y="315" class="code">ClaimDue</text>
+    <text x="355" y="365" class="label">投递快照</text>
+    <text x="355" y="415" class="label">结算或释放</text>
+    <text x="355" y="465" class="code plum">OnPublish</text>
+    <text x="765" y="346" class="code plum">Push</text>
+    <text x="765" y="436" class="code plum">Handler</text>
+    <text x="765" y="607" class="label">签名 POST</text>
+    <text x="765" y="659" class="label">HTTP 状态</text>
+  </g>
+  <text x="170" y="255" class="code">Publish</text>
+  <text x="574" y="255" class="code">Start / Run / RunOnce</text>
+  <text x="916" y="255" class="label plum">推送</text>
+  <text x="1038" y="255" class="label plum">消费</text>
+  <text x="170" y="549" class="label">实现</text>
+  <text x="506" y="549" class="code">Delivery</text>
+  <text x="640" y="549" class="code">Attempt</text>
+</svg>

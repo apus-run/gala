@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"github.com/apus-run/gala/components/fileserver"
-	"github.com/apus-run/gala/components/fileserver/fileservertest"
 )
 
 // withHook 只供测试使用：在命名步骤注入错误。它是 Store 的私有配置，外部包无法构造。
@@ -354,7 +353,7 @@ func TestSymlinkCannotEscapeRoot(t *testing.T) {
 		_ = rc.Close()
 		t.Fatalf("Read followed an escaping symlink and returned %q", data[:n])
 	}
-	var buf fileservertest.BufferAt
+	var buf BufferAt
 	if err := s.Download(ctx, "escape", &buf); err == nil || len(buf.Bytes()) != 0 {
 		t.Fatalf("Download followed an escaping symlink: err=%v bytes=%q", err, buf.Bytes())
 	}
@@ -420,7 +419,7 @@ func TestNonRegularFilesAreNotObjects(t *testing.T) {
 			}
 			t.Errorf("Read(FIFO) = %v, want ErrNotFound", err)
 		}
-		var buf fileservertest.BufferAt
+		var buf BufferAt
 		if err := s.Download(ctx, "pipe", &buf); !errors.Is(err, fileserver.ErrNotFound) {
 			t.Errorf("Download(FIFO) = %v, want ErrNotFound", err)
 		}

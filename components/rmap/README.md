@@ -42,6 +42,20 @@ before reconnection.
 the entire map. `AppendUniqueValues` ignores duplicates within a single append
 as well as values already stored.
 
+Lua writes use a per-command no-retry policy, including `Inc` and `AppendValues`.
+The client needs `SCRIPT LOAD` and `EVALSHA` permissions. A hook can report
+`NOSCRIPT` after a write has committed. Check the state before resubmitting.
+
+After a cache flush, a mutation that receives `script.ErrNoScript` directly
+with no result and a live context reloads the script once for future calls.
+It returns the error even if the reload succeeds. If the reload fails, both
+errors are preserved. The original mutation is never replayed.
+
+Use `errors.Is(err, script.ErrNoScript)` for diagnostics only. Any wrapper,
+including `fmt.Errorf` with `%w` or a single-cause `errors.Join`, suppresses
+automatic reload. Tracing hooks should return the driver error unchanged
+to retain automatic reload. Otherwise, preheat the script cache or rejoin.
+
 ## Usage
 
 ### basics
@@ -62,7 +76,7 @@ func main() {
 	ctx := context.Background()
 
 	// Create Redis client
-	rdb := redis.NewClient(&redis.Options{Addr: "localhost:6379", Password: os.Getenv("REDIS_PASSWORD")})
+	rdb := redis.NewClient(&redis.Options{Addr: "localhost:6379", Password: os.Getenv("REDIS_PASSWORD"), MaxRetries: -1, ContextTimeoutEnabled: true})
 
 	// Make sure Redis is up and running and we can connect to it
 	if err := rdb.Ping(ctx).Err(); err != nil {
@@ -193,7 +207,7 @@ func main() {
 	ctx := context.Background()
 
 	// Create Redis client
-	rdb := redis.NewClient(&redis.Options{Addr: "localhost:6379", Password: os.Getenv("REDIS_PASSWORD")})
+	rdb := redis.NewClient(&redis.Options{Addr: "localhost:6379", Password: os.Getenv("REDIS_PASSWORD"), MaxRetries: -1, ContextTimeoutEnabled: true})
 
 	// Make sure Redis is up and running and we can connect to it
 	if err := rdb.Ping(ctx).Err(); err != nil {
@@ -255,7 +269,7 @@ Here's a breakdown:
   Redis server.
 
 ```go
-rdb := redis.NewClient(&redis.Options{Addr: "localhost:6379", Password: os.Getenv("REDIS_PASSWORD")})
+rdb := redis.NewClient(&redis.Options{Addr: "localhost:6379", Password: os.Getenv("REDIS_PASSWORD"), MaxRetries: -1, ContextTimeoutEnabled: true})
 ```
 
 * The code checks if the Redis server is running and accessible by sending a

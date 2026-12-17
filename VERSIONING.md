@@ -1,5 +1,20 @@
 # 版本管理
 
+## v0.21.0 升级说明
+
+本批次发布根模块及 43 个子模块。除 `plugins/transport/mcp` 使用 `v0.21.1` 外，其余均为 `v0.21.0`。整仓开发和测试使用 Go 1.27.5。
+
+- 新增 [Webhooks](components/webhooks/README.md) 及其数据库、MQ、Redis 适配器，新增 [WASM](components/wasm/README.md) 和 [出站请求防护](pkg/ssrf/README.md)。[MCP](plugins/transport/mcp/README.md) 支持工具级鉴权，[crypt](pkg/crypt/README.md) 支持附加认证数据和按作用域派生密钥。
+- [RDB 脚本](components/rdb/script/DESIGN.md) 随 `components/rdb` 发布。[rmap](components/rmap/README.md) 的写入只发送一次。收到 `script.ErrNoScript` 时先核对业务状态，补载仅供后续请求使用。追踪 Hook 若包装了驱动错误，自动补载会跳过。
+- [DB](components/db/README.md) 只在进入事务回调前重试 SQLite 外层事务的忙锁错误。`components/db/repo` 和 `components/db/integration` 依赖同批发布的 `components/db` 和 `components/retry`。
+
+**测试代码的兼容性变更**
+
+下列测试辅助包已移除。使用这些包的项目应先将所需的测试辅助函数移入自己的 `_test.go`，再升级对应模块。路径均相对于 `github.com/apus-run/gala/`。
+
+- `registry/registrytest`、`components/rdb/rdbtest`、`components/authn/store/storetest`、`components/workflows/storetest`
+- `components/fileserver/fileservertest`、`components/mail/mailtest`、`components/observe/metrics/metricstest`、`components/observe/tracing/tracingtest`
+
 ## 标签
 
 ```

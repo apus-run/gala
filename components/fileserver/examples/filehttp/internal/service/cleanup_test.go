@@ -14,19 +14,29 @@ import (
 	"github.com/apus-run/gala/components/fileserver"
 	"github.com/apus-run/gala/components/fileserver/examples/filehttp/internal/model"
 	"github.com/apus-run/gala/components/fileserver/examples/filehttp/internal/repo"
-	"github.com/apus-run/gala/components/fileserver/fileservertest"
+	"github.com/apus-run/gala/components/fileserver/filestore"
 )
 
 type failingStore struct {
-	*fileservertest.MemStore
+	fileserver.Storage
 	failRemove bool
+}
+
+func newFailingStore(t *testing.T) *failingStore {
+	t.Helper()
+	storage, err := filestore.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = storage.Close() })
+	return &failingStore{Storage: storage}
 }
 
 func (s *failingStore) Remove(ctx context.Context, key string) error {
 	if s.failRemove {
 		return errors.New("injected storage removal failure")
 	}
-	return s.MemStore.Remove(ctx, key)
+	return s.Storage.Remove(ctx, key)
 }
 
 func newService(t *testing.T, storage fileserver.Storage) (*fileSvc, *chunkSvc, repo.Repository, db.Provider) {
@@ -47,7 +57,7 @@ func newService(t *testing.T, storage fileserver.Storage) (*fileSvc, *chunkSvc, 
 }
 
 func TestRemoveQueuesFailedPhysicalDelete(t *testing.T) {
-	store := &failingStore{MemStore: fileservertest.NewMemStore()}
+	store := newFailingStore(t)
 	files, chunks, r, provider := newService(t, store)
 	ctx := t.Context()
 	res, err := files.Upload(ctx, 1, "", "a.txt", "text/plain", 3, strings.NewReader("abc"))
@@ -85,7 +95,7 @@ func TestRemoveQueuesFailedPhysicalDelete(t *testing.T) {
 }
 
 func TestDedupCleanupFailureStaysTracked(t *testing.T) {
-	store := &failingStore{MemStore: fileservertest.NewMemStore()}
+	store := newFailingStore(t)
 	files, chunks, r, provider := newService(t, store)
 	ctx := t.Context()
 	if _, err := files.Upload(ctx, 1, "", "a.txt", "text/plain", 3, strings.NewReader("abc")); err != nil {

@@ -33,7 +33,11 @@ func redisClient(t *testing.T) *redis.Client {
 	if testing.Short() {
 		t.Skip("requires Redis")
 	}
-	client := redis.NewClient(&redis.Options{Addr: "localhost:16379", Password: redisPwd})
+	addr := os.Getenv("RMAP_REDIS_ADDR")
+	if addr == "" {
+		addr = "localhost:16379"
+	}
+	client := redis.NewClient(&redis.Options{Addr: addr, Password: redisPwd})
 	t.Cleanup(func() { _ = client.Close() })
 	return client
 }

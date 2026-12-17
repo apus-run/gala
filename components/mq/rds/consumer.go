@@ -105,7 +105,7 @@ func (c *Consumer) report(ctx context.Context, operation string, err error) {
 }
 func (c *Consumer) scheduler(ctx context.Context) {
 	for ctx.Err() == nil {
-		if err := c.client.Eval(ctx, promote, []string{StreamKey(c.topic), DelayKey(c.topic)}).Err(); err != nil {
+		if err := c.client.Eval(ctx, scripts[promoteFile], []string{StreamKey(c.topic), DelayKey(c.topic)}).Err(); err != nil {
 			c.report(ctx, "promote", err)
 		}
 		if !c.pause(ctx) {
@@ -158,7 +158,7 @@ func (c *Consumer) settle(ctx context.Context, owner string, message redis.XMess
 	if dead {
 		action = "dead"
 	}
-	return c.client.Eval(ctx, finish, []string{StreamKey(c.topic), DeadLetterKey(c.topic, c.group)}, c.group, message.ID, owner, attempt, action, reason).Err()
+	return c.client.Eval(ctx, scripts[finishFile], []string{StreamKey(c.topic), DeadLetterKey(c.topic, c.group)}, c.group, message.ID, owner, attempt, action, reason).Err()
 }
 func invoke(ctx context.Context, h mq.ConsumerHandler, m *mq.MessageExt) (err error) {
 	if err := ctx.Err(); err != nil {

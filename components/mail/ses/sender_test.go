@@ -5,20 +5,44 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"reflect"
 	"strings"
 	"testing"
 
+	"github.com/apus-run/gala/components/mail"
 	"github.com/aws/aws-sdk-go-v2/service/sesv2"
 	"github.com/aws/aws-sdk-go-v2/service/sesv2/types"
 	"github.com/aws/smithy-go"
 	smithyhttp "github.com/aws/smithy-go/transport/http"
-
-	"github.com/apus-run/gala/components/mail"
-	"github.com/apus-run/gala/components/mail/mailtest"
 )
 
+type clientSpec struct {
+	MessageID string
+	Err       error
+	Called    *bool
+}
+
+func validMessage() mail.Message {
+	return mail.Message{
+		From:    mail.Address{Name: "Gala", Email: "hello@example.com"},
+		To:      []mail.Address{{Name: "收件人", Email: "to@example.com"}},
+		Cc:      []mail.Address{{Email: "cc@example.com"}},
+		Bcc:     []mail.Address{{Email: "bcc@example.com"}},
+		ReplyTo: &mail.Address{Email: "reply@example.com"},
+		Subject: "契约测试",
+		Text:    "text body",
+		HTML:    `<strong>html body</strong> <img src="cid:logo">`,
+		Headers: map[string]string{"X-Entity-Ref-ID": "abc"},
+		Tags:    map[string]string{"kind": "contract"},
+		Attachments: []mail.Attachment{
+			{Filename: "a.txt", ContentType: "text/plain", Content: []byte("hello")},
+			{Filename: "logo.png", ContentType: "image/png", ContentID: "logo", Content: []byte{0x89, 'P', 'N', 'G'}},
+		},
+	}
+}
+
 type fakeClient struct {
-	spec  mailtest.ClientSpec
+	spec  clientSpec
 	input *sesv2.SendEmailInput
 }
 
@@ -51,7 +75,7 @@ func (f *fakeClient) SendEmail(
 	return &sesv2.SendEmailOutput{MessageId: new(f.spec.MessageID)}, nil
 }
 
-func newTestSender(t *testing.T, spec mailtest.ClientSpec, options ...Option) (*Sender, *fakeClient) {
+func newTestSender(t *testing.T, spec clientSpec, options ...Option) (*Sender, *fakeClient) {
 	t.Helper()
 	client := &fakeClient{spec: spec}
 	sender, err := New(client, options...)
@@ -59,16 +83,6 @@ func newTestSender(t *testing.T, spec mailtest.ClientSpec, options ...Option) (*
 		t.Fatalf("New: %v", err)
 	}
 	return sender, client
-}
-
-func TestSenderContract(t *testing.T) {
-	mailtest.RunSenderContract(t, mailtest.SenderFactory{
-		Provider: Provider,
-		New: func(t *testing.T, spec mailtest.ClientSpec) mail.Sender {
-			sender, _ := newTestSender(t, spec)
-			return sender
-		},
-	})
 }
 
 func TestNewValidation(t *testing.T) {
@@ -95,13 +109,42 @@ func TestNewValidation(t *testing.T) {
 	}
 }
 
+func TestSendSkipsSDK(t *testing.T) {
+	sender, client := newTestSender(t, clientSpec{})
+	unsafe := validMessage()
+	unsafe.Attachments[0].Filename = "invoice.pdf\r\nX-Extra: 1"
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+	expired, stop := context.WithTimeout(t.Context(), 0)
+	defer stop()
+	for _, tc := range []struct {
+		ctx  context.Context
+		msg  mail.Message
+		want error
+	}{
+		{canceled, validMessage(), context.Canceled},
+		{expired, validMessage(), context.DeadlineExceeded},
+		{t.Context(), mail.Message{}, mail.ErrInvalidMessage},
+		{t.Context(), unsafe, mail.ErrInvalidMessage},
+	} {
+		_, err := sender.Send(tc.ctx, tc.msg)
+		if _, wrapped := errors.AsType[*mail.DeliveryError](err); wrapped || !errors.Is(err, tc.want) || client.input != nil || mail.MayHaveBeenAccepted(err) {
+			t.Fatalf("before SDK call: got %v, want %v and no request", err, tc.want)
+		}
+	}
+}
+
 func TestMapMessage(t *testing.T) {
-	sender, client := newTestSender(t, mailtest.ClientSpec{MessageID: "id-1"},
+	sender, client := newTestSender(t, clientSpec{MessageID: "id-1"},
 		WithConfigurationSet("production"))
 
-	msg := mailtest.ValidMessage()
-	if _, err := sender.Send(context.Background(), msg); err != nil {
-		t.Fatalf("Send: %v", err)
+	msg := validMessage()
+	receipt, err := sender.Send(t.Context(), msg)
+	if err != nil || receipt.Provider != Provider || receipt.MessageID != "id-1" {
+		t.Fatalf("Send = %+v, %v", receipt, err)
+	}
+	if !reflect.DeepEqual(msg, validMessage()) {
+		t.Fatal("SDK mapping changed the caller's message")
 	}
 	input := client.input
 
@@ -167,8 +210,8 @@ func TestMapMessage(t *testing.T) {
 }
 
 func TestMapBodyOmitsEmptyParts(t *testing.T) {
-	sender, client := newTestSender(t, mailtest.ClientSpec{MessageID: "id-1"})
-	msg := mailtest.ValidMessage()
+	sender, client := newTestSender(t, clientSpec{MessageID: "id-1"})
+	msg := validMessage()
 	msg.HTML = ""
 	if _, err := sender.Send(context.Background(), msg); err != nil {
 		t.Fatalf("Send: %v", err)
@@ -184,7 +227,7 @@ func TestMapBodyOmitsEmptyParts(t *testing.T) {
 
 func TestMessageBudget(t *testing.T) {
 	called := false
-	sender, _ := newTestSender(t, mailtest.ClientSpec{Called: &called}, WithMaxMessageBytes(64))
+	sender, _ := newTestSender(t, clientSpec{Called: &called}, WithMaxMessageBytes(64))
 
 	msg := mail.Message{
 		From: mail.Address{Email: "a@example.com"},
@@ -261,8 +304,8 @@ func TestProviderValidationRejectsBeforeClient(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			called := false
-			sender, _ := newTestSender(t, mailtest.ClientSpec{Called: &called})
-			msg := mailtest.ValidMessage()
+			sender, _ := newTestSender(t, clientSpec{Called: &called})
+			msg := validMessage()
 			test.mutate(&msg)
 
 			_, err := sender.Send(context.Background(), msg)
@@ -280,7 +323,7 @@ func TestProviderValidationRejectsBeforeClient(t *testing.T) {
 }
 
 func TestProviderValidationAcceptsBoundaries(t *testing.T) {
-	msg := mailtest.ValidMessage()
+	msg := validMessage()
 	msg.To = make([]mail.Address, maxRecipients)
 	for i := range msg.To {
 		msg.To[i] = mail.Address{Email: "to@example.com"}
@@ -302,7 +345,7 @@ func TestProviderValidationAcceptsBoundaries(t *testing.T) {
 		Content:     []byte("content"),
 	}}
 
-	sender, _ := newTestSender(t, mailtest.ClientSpec{MessageID: "id-boundary"},
+	sender, _ := newTestSender(t, clientSpec{MessageID: "id-boundary"},
 		WithConfigurationSet(strings.Repeat("c", maxConfigurationSet)))
 	if _, err := sender.Send(context.Background(), msg); err != nil {
 		t.Fatalf("boundary message must be accepted: %v", err)
@@ -311,7 +354,7 @@ func TestProviderValidationAcceptsBoundaries(t *testing.T) {
 
 func TestSESHardMessageLimitRejectsBeforeClient(t *testing.T) {
 	called := false
-	sender, _ := newTestSender(t, mailtest.ClientSpec{Called: &called},
+	sender, _ := newTestSender(t, clientSpec{Called: &called},
 		WithMaxMessageBytes(64<<20))
 	msg := mail.Message{
 		From: mail.Address{Email: "from@example.com"},
@@ -356,7 +399,7 @@ func TestInvalidSuccessResponse(t *testing.T) {
 				t.Fatalf("New: %v", err)
 			}
 
-			_, err = sender.Send(context.Background(), mailtest.ValidMessage())
+			_, err = sender.Send(context.Background(), validMessage())
 			var deliveryErr *mail.DeliveryError
 			if !errors.As(err, &deliveryErr) {
 				t.Fatalf("want DeliveryError, got %v", err)
@@ -375,8 +418,8 @@ func TestInvalidSuccessResponse(t *testing.T) {
 func TestErrorMapping(t *testing.T) {
 	send := func(t *testing.T, clientErr error) *mail.DeliveryError {
 		t.Helper()
-		sender, _ := newTestSender(t, mailtest.ClientSpec{Err: clientErr})
-		_, err := sender.Send(context.Background(), mailtest.ValidMessage())
+		sender, _ := newTestSender(t, clientSpec{Err: clientErr})
+		_, err := sender.Send(context.Background(), validMessage())
 		var deliveryErr *mail.DeliveryError
 		if !errors.As(err, &deliveryErr) {
 			t.Fatalf("want DeliveryError, got %v", err)
@@ -389,6 +432,13 @@ func TestErrorMapping(t *testing.T) {
 
 	wrap := func(err error) error {
 		return &smithy.OperationError{ServiceID: "SESv2", OperationName: "SendEmail", Err: err}
+	}
+
+	for _, cause := range []error{context.Canceled, context.DeadlineExceeded} {
+		err := send(t, wrap(cause))
+		if err.Provider != Provider || !errors.Is(err, cause) || err.IsTransient != (cause == context.DeadlineExceeded) {
+			t.Fatalf("SES operation error %v: %+v", cause, err)
+		}
 	}
 
 	t.Run("throttling is transient", func(t *testing.T) {

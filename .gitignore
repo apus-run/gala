@@ -54,5 +54,8 @@ coverage.html
 .local/
 .local
 
+# Disposable real-server logs and runtime snapshots
+/audit/rustfs/
+
 # Agents
 .agents/
