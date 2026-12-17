@@ -67,6 +67,10 @@ func (c *Cache) acceptRemote(ctx context.Context, t *ticket, e Entry, err error,
 	}
 	if !skip {
 		c.setLocal(t.key, e, e.ExpiresAt)
+		// Local.Set may consume the last of the remote lifetime.
+		if !time.Now().Before(e.ExpiresAt) {
+			return Entry{}, ErrMiss
+		}
 	}
 	return e, nil
 }

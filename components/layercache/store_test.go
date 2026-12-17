@@ -272,3 +272,14 @@ func TestCorruptCodecErrorIsNotAuthoritativeAbsence(t *testing.T) {
 	var op *OpError
 	require.ErrorAs(t, err, &op)
 }
+
+func TestRemoteReadExpiresDuringLocalFill(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		remote := newRemote()
+		c := newCache[string](t, &delayedLocal{delay: time.Millisecond}, remote)
+		_, err := remote.Set(ctx, c.prefix+"key", wireString("old"), time.Millisecond)
+		require.NoError(t, err)
+		_, err = c.Get(ctx, "key")
+		require.ErrorIs(t, err, ErrMiss)
+	})
+}

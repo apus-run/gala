@@ -313,7 +313,7 @@ func (c *Cache) Once(ctx context.Context, key string, opts ...ItemOption) error 
 	t := c.retain(k)
 	defer c.release(t)
 	kind := fmt.Sprintf("once/%t/%d/%d/%t", i.skipLocal, i.ttl, i.mode(), i.do != nil)
-	f, err := c.startTask(ctx, kind, []*ticket{t}, func(task context.Context) (any, error) {
+	f, err := c.startReadTask(ctx, kind, []*ticket{t}, func(task context.Context) (any, error) {
 		e, err := c.readCache(task, t, i.skipLocal)
 		if err == nil || !confirmedCacheMiss(err) {
 			return e, err
@@ -326,7 +326,7 @@ func (c *Cache) Once(ctx context.Context, key string, opts ...ItemOption) error 
 		item.receipt = &e.ExpiresAt
 		e.Data, err = c.loadOrigin(task, key, t, item, false)
 		return e, err
-	}, nil)
+	})
 	if err != nil {
 		return err
 	}

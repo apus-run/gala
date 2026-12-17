@@ -762,3 +762,42 @@ func TestBatchTimeoutDoesNotAmplifyToPerKeyReads(t *testing.T) {
 		require.Zero(t, r.singleGets.Load())
 	})
 }
+
+func TestMGetExpiryDuringLoad(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := newCache[string](t, newLocal(), newFeatureRemote(), WithLocalTTL(time.Second))
+		require.NoError(t, c.Set(ctx, "short", "old", TTL(time.Second)))
+		require.NoError(t, c.Set(ctx, "long", "live", TTL(time.Minute)))
+		require.NoError(t, c.Set(ctx, "remote", "old", TTL(time.Second)))
+		require.NoError(t, c.InvalidateLocal(ctx, "remote"))
+		got, err := c.MGet(ctx, []string{"short", "long", "remote", "missing"}, func(_ context.Context, keys []string) (map[string]string, error) {
+			time.Sleep(time.Second)
+			return map[string]string{"missing": "new"}, nil
+		})
+		require.NoError(t, err)
+		require.Equal(t, map[string]string{"long": "live", "missing": "new"}, got)
+	})
+}
+
+func TestMGetAdmitsLatestGenerationBeforeRefill(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		local := &pausedL1Read{Local: newLocal(), snapshot: make(chan Entry, 1), resume: make(chan struct{})}
+		r := newFeatureRemote()
+		c := newCache[string](t, local, r)
+		require.NoError(t, c.Set(ctx, "b", "hit"))
+		done := make(chan result, 1)
+		go func() {
+			values, err := c.MGet(ctx, []string{"a", "b"}, nil)
+			done <- result{values["a"], err}
+		}()
+		<-local.snapshot // a missed L1, b is still being checked
+		err := c.Set(ctx, "a", "published")
+		close(local.resume)
+		require.NoError(t, err)
+		got := <-done
+		require.NoError(t, got.err)
+		require.Equal(t, "published", got.value)
+		require.Zero(t, r.reads.Load())
+		assertIdle(t, c)
+	})
+}

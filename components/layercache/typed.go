@@ -144,10 +144,27 @@ func (c *Typed[V]) MGet(ctx context.Context, keys []string, load BatchLoader[V])
 		reads = make(map[string]memoRead, len(keys))
 	}
 	raw, errs := c.mget(ctx, keys, do, scope, reads)
+	// A slow batch can outlive earlier hits. Recheck only expired keys
+	// once, without invoking the loader again: L2 may still be live.
+	var expired []string
+	now := time.Now()
+	for key, e := range raw {
+		if !e.ExpiresAt.IsZero() && !now.Before(e.ExpiresAt) {
+			expired = append(expired, key)
+		}
+	}
+	if len(expired) != 0 && errs == nil {
+		fresh, err := c.mget(ctx, expired, nil, scope, reads)
+		maps.Copy(raw, fresh)
+		errs = err
+	}
 	out := make(map[string]V, len(raw))
 	for key, e := range raw {
 		if err := c.contextError(ctx); err != nil {
 			return out, errors.Join(errs, err)
+		}
+		if !e.ExpiresAt.IsZero() && !time.Now().Before(e.ExpiresAt) {
+			continue
 		}
 		r := memoRead{key: memoKey{c.Cache, key}}
 		if read, pending := reads[key]; pending {
@@ -336,7 +353,7 @@ func (c *Cache) mget(ctx context.Context, keys []string, load func(context.Conte
 	if load != nil {
 		kind = "batch/load"
 	}
-	f, err := c.startTask(ctx, kind, ts, func(task context.Context) (any, error) { return c.loadBatch(task, ts, load) }, nil)
+	f, err := c.startReadTask(ctx, kind, ts, func(task context.Context) (any, error) { return c.loadBatch(task, ts, load) })
 	if err != nil {
 		return result, errors.Join(errs, err)
 	}

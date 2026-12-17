@@ -124,20 +124,32 @@ func taskKey(kind string, ts []*ticket) string {
 	return b.String()
 }
 
-// startTask implements JetCache's singleflight algorithm with bounded admission,
-// independent task references, cancellation isolation and generation fencing.
-// startTask 实现 JetCache 的 singleflight 算法，带有界准入、独立的任务引用、
-// 取消隔离与 generation 栅栏。
+// A miss is rechecked inside the task. Pick its generation at admission
+// so a fill completed since the first L1 probe can be reused.
+func (c *Cache) startReadTask(parent context.Context, kind string, ts []*ticket, fn func(context.Context) (any, error)) (*flight, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, t := range ts {
+		t.generation = t.state.generation
+	}
+	return c.startTaskLocked(parent, kind, ts, fn, nil)
+}
+
+// Refresh and Flexible already observed a snapshot. Keep its generation.
 func (c *Cache) startTask(parent context.Context, kind string, ts []*ticket, fn func(context.Context) (any, error), after func(error)) (*flight, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.workCtx.Err() != nil {
-		return nil, ErrClosed
-	}
 	for _, t := range ts {
 		if t.state.generation != t.generation {
 			return nil, ErrInvalidated
 		}
+	}
+	return c.startTaskLocked(parent, kind, ts, fn, after)
+}
+
+func (c *Cache) startTaskLocked(parent context.Context, kind string, ts []*ticket, fn func(context.Context) (any, error), after func(error)) (*flight, error) {
+	if c.workCtx.Err() != nil {
+		return nil, ErrClosed
 	}
 	id := taskKey(kind, ts)
 	if f := c.flights[id]; f != nil {
