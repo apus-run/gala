@@ -40,13 +40,13 @@ func TestListenAndEndpointDoesNotLatchError(t *testing.T) {
 }
 
 func TestWithOutgoingMetadata(t *testing.T) {
-	req := httptest.NewRequest(http.MethodGet, "http://example.com", nil)
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "http://example.com", http.NoBody)
 	if got := WithOutgoingMetadata(req); got != req {
 		t.Fatal("expected original request when outgoing metadata is empty")
 	}
 
 	ctx := server.WithOutgoingMetadataValues(context.Background(), server.HeaderTraceID, "from-ctx")
-	reqOverride := httptest.NewRequest(http.MethodGet, "http://example.com", nil).WithContext(ctx)
+	reqOverride := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "http://example.com", http.NoBody).WithContext(ctx)
 	reqOverride.Header.Set("X-App-Trace-Id", "explicit")
 	if got := WithOutgoingMetadata(reqOverride); got != reqOverride {
 		t.Fatal("expected original request when all outgoing keys are overridden")
@@ -54,14 +54,14 @@ func TestWithOutgoingMetadata(t *testing.T) {
 
 	ctx2 := server.WithOutgoingMetadataValues(context.Background(), server.HeaderTraceID, "t1", "t2")
 	ctx2 = server.WithOutgoingMetadataValues(ctx2, server.HeaderUserID, "u1")
-	req2 := httptest.NewRequest(http.MethodGet, "http://example.com", nil).WithContext(ctx2)
+	req2 := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "http://example.com", http.NoBody).WithContext(ctx2)
 	req2.Header.Set("X-App-User-Id", "explicit-user")
 	out := WithOutgoingMetadata(req2)
 	if out == req2 || req2.Header.Get("X-App-Trace-Id") != "" || !slices.Equal(out.Header.Values("X-App-Trace-Id"), []string{"t1", "t2"}) || out.Header.Get("X-App-User-Id") != "explicit-user" {
 		t.Fatalf("unexpected outgoing headers: %v", out.Header)
 	}
 
-	reqNilHdr, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://example.com", nil)
+	reqNilHdr, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://example.com", http.NoBody)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -72,7 +72,7 @@ func TestWithOutgoingMetadata(t *testing.T) {
 }
 
 func TestHTTPServerOptionsAndLifecycleHelpers(t *testing.T) {
-	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	lis, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}

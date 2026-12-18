@@ -43,10 +43,10 @@ func TestInFlightDrain(t *testing.T) {
 			}
 			handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if err := wait(r.Context()); err != nil {
-					http.Error(w, err.Error(), 500)
+					http.Error(w, err.Error(), http.StatusInternalServerError)
 					return
 				}
-				w.WriteHeader(204)
+				w.WriteHeader(http.StatusNoContent)
 			})
 			var srv readyTransport
 			switch protocol {
@@ -89,13 +89,13 @@ func TestInFlightDrain(t *testing.T) {
 					response <- err
 					return
 				}
-				req, err := http.NewRequestWithContext(ctx, "GET", endpoint.String(), nil)
+				req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint.String(), http.NoBody)
 				if err == nil {
 					var resp *http.Response
 					resp, err = http.DefaultClient.Do(req)
 					if err == nil {
 						defer resp.Body.Close()
-						if resp.StatusCode != 204 {
+						if resp.StatusCode != http.StatusNoContent {
 							b, _ := io.ReadAll(resp.Body)
 							err = errors.New(resp.Status + ": " + string(b))
 						}
@@ -123,7 +123,7 @@ func TestInFlightDrain(t *testing.T) {
 func TestTLSFailureNeverReady(t *testing.T) {
 	for _, name := range []string{"http", "gateway"} {
 		t.Run(name, func(t *testing.T) {
-			lis, err := net.Listen("tcp", "127.0.0.1:0")
+			lis, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -132,13 +132,13 @@ func TestTLSFailureNeverReady(t *testing.T) {
 			if name == "http" {
 				srv = galahttp.NewServer(galahttp.WithListener(lis), galahttp.WithTlsConfig(&tls.Config{}))
 			} else {
-				gw, err := gateway.NewServer(t.Context(), gateway.WithListener(lis), gateway.WithTLSConf(&tls.Config{}), gateway.WithRegisterServiceHandlers(func(context.Context, *runtime.ServeMux, *grpc.ClientConn) error { return nil }))
-				if err != nil {
-					t.Fatal(err)
+				gw, gatewayErr := gateway.NewServer(t.Context(), gateway.WithListener(lis), gateway.WithTLSConf(&tls.Config{}), gateway.WithRegisterServiceHandlers(func(context.Context, *runtime.ServeMux, *grpc.ClientConn) error { return nil }))
+				if gatewayErr != nil {
+					t.Fatal(gatewayErr)
 				}
 				srv = gw
 			}
-			if err := srv.Start(t.Context()); err == nil {
+			if startErr := srv.Start(t.Context()); startErr == nil {
 				t.Fatal("missing certificate accepted")
 			}
 			select {
@@ -146,7 +146,7 @@ func TestTLSFailureNeverReady(t *testing.T) {
 				t.Fatal("ready after TLS failure")
 			default:
 			}
-			rebound, err := net.Listen("tcp", lis.Addr().String())
+			rebound, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", lis.Addr().String())
 			if err != nil {
 				t.Fatalf("listener not released: %v", err)
 			}
@@ -176,7 +176,12 @@ func TestForcedHTTPDrain(t *testing.T) {
 	go func() {
 		defer close(callDone)
 		client := http.Client{Timeout: 3 * time.Second}
-		if resp, err := client.Get(endpoint.String()); err == nil {
+		req, reqErr := http.NewRequestWithContext(t.Context(), http.MethodGet, endpoint.String(), http.NoBody)
+		if reqErr != nil {
+			t.Error(reqErr)
+			return
+		}
+		if resp, err := client.Do(req); err == nil {
 			resp.Body.Close()
 		}
 	}()
@@ -194,13 +199,13 @@ func TestForcedHTTPDrain(t *testing.T) {
 // TestBeforeStartRollback verifies cleanup and reuse of the configured port on hook failure.
 // TestBeforeStartRollback 验证启动钩子失败时执行清理，且配置端口可立即复用。
 func TestBeforeStartRollback(t *testing.T) {
-	probe, err := net.Listen("tcp", "127.0.0.1:0")
+	probe, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	addr := probe.Addr().String()
-	if err := probe.Close(); err != nil {
-		t.Fatal(err)
+	if closeErr := probe.Close(); closeErr != nil {
+		t.Fatal(closeErr)
 	}
 	startup := errors.New("before start")
 	cleanup := errors.New("after stop")
@@ -210,13 +215,13 @@ func TestBeforeStartRollback(t *testing.T) {
 		BeforeStart(func(context.Context) error { return startup }),
 		BeforeStop(func(context.Context) error { sequence = append(sequence, "before stop"); return nil }),
 		AfterStop(func(context.Context) error { sequence = append(sequence, "after stop"); return cleanup }))
-	if err := app.Run(); !errors.Is(err, startup) || !errors.Is(err, cleanup) {
-		t.Fatalf("Run = %v", err)
+	if runErr := app.Run(); !errors.Is(runErr, startup) || !errors.Is(runErr, cleanup) {
+		t.Fatalf("Run = %v", runErr)
 	}
 	if !slices.Equal(sequence, []string{"open", "before stop", "after stop"}) {
 		t.Fatal(sequence)
 	}
-	lis, err := net.Listen("tcp", addr)
+	lis, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", addr)
 	if err != nil {
 		t.Fatalf("listener leaked: %v", err)
 	}
@@ -231,13 +236,13 @@ func TestBeforeStartRollback(t *testing.T) {
 func TestBeforeStartStopReleasesPreboundTransports(t *testing.T) {
 	for _, protocol := range []string{"http", "grpc", "gateway"} {
 		t.Run(protocol, func(t *testing.T) {
-			probe, err := net.Listen("tcp", "127.0.0.1:0")
+			probe, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
 			if err != nil {
 				t.Fatal(err)
 			}
 			addr := probe.Addr().String()
-			if err := probe.Close(); err != nil {
-				t.Fatal(err)
+			if closeErr := probe.Close(); closeErr != nil {
+				t.Fatal(closeErr)
 			}
 			var srv readyTransport
 			switch protocol {
@@ -246,11 +251,11 @@ func TestBeforeStartStopReleasesPreboundTransports(t *testing.T) {
 			case "grpc":
 				srv = galagrpc.NewServer(galagrpc.WithAddress(addr))
 			case "gateway":
-				gw, err := gateway.NewServer(t.Context(), gateway.WithAddress(addr), gateway.WithRegisterServiceHandlers(func(context.Context, *runtime.ServeMux, *grpc.ClientConn) error {
+				gw, gatewayErr := gateway.NewServer(t.Context(), gateway.WithAddress(addr), gateway.WithRegisterServiceHandlers(func(context.Context, *runtime.ServeMux, *grpc.ClientConn) error {
 					return nil
 				}))
-				if err != nil {
-					t.Fatal(err)
+				if gatewayErr != nil {
+					t.Fatal(gatewayErr)
 				}
 				srv = gw
 			}
@@ -270,17 +275,17 @@ func TestBeforeStartStopReleasesPreboundTransports(t *testing.T) {
 			run := make(chan error, 1)
 			go func() { run <- app.Run() }()
 			waitForSignal(t, entered, "BeforeStart")
-			if err := app.Stop(); err != nil {
-				t.Fatalf("Stop() = %v", err)
+			if stopErr := app.Stop(); stopErr != nil {
+				t.Fatalf("Stop() = %v", stopErr)
 			}
-			if err := waitRun(t, run); err != nil {
-				t.Fatalf("Run() = %v, want nil", err)
+			if runErr := waitRun(t, run); runErr != nil {
+				t.Fatalf("Run() = %v, want nil", runErr)
 			}
 			// Querying Endpoint again after rollback must not re-bind the released port.
-			if gotEP, err := srv.Endpoint(); err != nil || gotEP.String() != ep.String() {
-				t.Fatalf("%s Endpoint() after rollback = (%v, %v), want (%v, nil)", protocol, gotEP, err, ep)
+			if gotEP, endpointErr := srv.Endpoint(); endpointErr != nil || gotEP.String() != ep.String() {
+				t.Fatalf("%s Endpoint() after rollback = (%v, %v), want (%v, nil)", protocol, gotEP, endpointErr, ep)
 			}
-			rebound, err := net.Listen("tcp", ep.Host)
+			rebound, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", ep.Host)
 			if err != nil {
 				t.Fatalf("%s pre-bound listener %s leaked: %v", protocol, ep.Host, err)
 			}

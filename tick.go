@@ -115,7 +115,7 @@ func (r *tickRun) completeWithoutFinal() {
 // [ErrTickStopping] if a previous run is still draining in [Tick.Stop].
 // Start 校验配置并启动后台周期循环，立即返回而不等待首次执行；若前一次运行仍在
 // [Tick.Stop] 排空阶段，返回 [ErrTickStopping]。
-func (t *Tick) Start(ctx context.Context) error {
+func (t *Tick) Start(ctx context.Context) error { //nolint:contextcheck // A nil caller context is supported and treated as background.
 	if err := t.validate(); err != nil {
 		return err
 	}
@@ -164,7 +164,7 @@ func (t *Tick) Start(ctx context.Context) error {
 // Stop 取消周期循环，在 ctx 预算内等待在途执行结束；若开启 [Tick.RunOnShutdown]
 // 则用未过期的 Stop ctx 执行最后一次刷盘。Stop 幂等；若前一次 Stop 超时，后续 Stop
 // 仍会等待在途执行退出并在尚未执行最终刷盘时用自身未过期的 ctx 接管执行。
-func (t *Tick) Stop(ctx context.Context) error {
+func (t *Tick) Stop(ctx context.Context) error { //nolint:contextcheck // A nil caller context is supported and treated as background.
 	if ctx == nil {
 		ctx = context.Background()
 	}

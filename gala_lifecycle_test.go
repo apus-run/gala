@@ -1655,6 +1655,7 @@ func (s *unreadyServer) Start(ctx context.Context) error {
 	<-ctx.Done()
 	return nil
 }
+
 func (s *unreadyServer) Stop(context.Context) error {
 	s.events.add("server:stop")
 	return nil

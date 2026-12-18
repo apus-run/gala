@@ -27,7 +27,7 @@ func TestInterceptors_ExtractRequestMetadata(t *testing.T) {
 			gotTrace = server.GetTraceID(ctx)
 			gotUser = server.GetUserID(ctx)
 			gotColor = server.GetColorTag(ctx)
-			return nil, nil
+			return struct{}{}, nil
 		})
 		if err != nil {
 			t.Fatalf("unary interceptor error = %v", err)
@@ -39,7 +39,7 @@ func TestInterceptors_ExtractRequestMetadata(t *testing.T) {
 
 	t.Run("stream", func(t *testing.T) {
 		var gotTrace string
-		err := srv.baseContextStreamInterceptor(nil, stubServerStream{ctx: inCtx}, nil, func(_ any, ss grpc.ServerStream) error {
+		err := srv.baseContextStreamInterceptor(nil, stubServerStream{ctx: inCtx}, nil, func(_ any, ss grpc.ServerStream) error { //nolint:contextcheck // Stream context is provided by the test stream.
 			gotTrace = server.GetTraceID(ss.Context())
 			if got := server.GetRequestMetadataValues(ss.Context(), server.HeaderTraceID); !slices.Equal(got, []string{"trace-grpc-1", "trace-grpc-2"}) {
 				t.Errorf("stream trace values = %q", got)
@@ -66,7 +66,7 @@ func TestInterceptors_ExtractRequestMetadata(t *testing.T) {
 					t.Errorf("metadata[%q] = %q, want first", key, got)
 				}
 			}
-			return nil, nil
+			return struct{}{}, nil
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -74,11 +74,11 @@ func TestInterceptors_ExtractRequestMetadata(t *testing.T) {
 	})
 
 	t.Run("disabled", func(t *testing.T) {
-		srvDisabled := NewServer(WithMetadataHeaders())
+		srvDisabled := NewServer(WithMetadataHeaders()) //nolint:contextcheck // Exercise the server interceptor with metadata disabled.
 		var hasMD bool
 		_, err := srvDisabled.baseContextUnaryInterceptor(inCtx, nil, nil, func(ctx context.Context, _ any) (any, error) {
 			_, hasMD = server.RequestMetadataFromContext(ctx)
-			return nil, nil
+			return struct{}{}, nil
 		})
 		if err != nil {
 			t.Fatalf("unary interceptor error = %v", err)

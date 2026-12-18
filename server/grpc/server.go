@@ -38,9 +38,11 @@ import (
 	"github.com/apus-run/gala/server/internal/transport"
 )
 
-var _ server.Server = (*Server)(nil)
-var _ server.Endpointer = (*Server)(nil)
-var _ server.Readier = (*Server)(nil)
+var (
+	_ server.Server     = (*Server)(nil)
+	_ server.Endpointer = (*Server)(nil)
+	_ server.Readier    = (*Server)(nil)
+)
 
 // Server is the gRPC transport server | Server 是 gRPC 传输服务.
 type Server struct {
@@ -116,7 +118,7 @@ func NewServer(opts ...ServerOption) *Server {
 
 // Start listens and serves gRPC | Start 监听并启动 gRPC 服务.
 func (s *Server) Start(ctx context.Context) error {
-	if err := s.base.ListenAndEndpoint(s.opts.network, s.opts.addr, "grpc", s.opts.tlsConf != nil, grpc.ErrServerStopped); err != nil {
+	if err := s.base.ListenAndEndpoint(ctx, s.opts.network, s.opts.addr, "grpc", s.opts.tlsConf != nil, grpc.ErrServerStopped); err != nil {
 		if errors.Is(err, grpc.ErrServerStopped) {
 			return nil
 		}
@@ -164,7 +166,7 @@ func (l *readyListener) Accept() (net.Conn, error) {
 // Stop stops the gRPC server: graceful first, forced close as the fallback | Stop 停止 gRPC 服务：先优雅停止，超时则强制关闭.
 func (s *Server) Stop(ctx context.Context) error {
 	return s.base.StopWith(ctx, func(_ context.Context) error {
-		s.Server.GracefulStop()
+		s.GracefulStop()
 		return nil
 	}, func() error {
 		s.Server.Stop()
@@ -193,7 +195,7 @@ func (s *Server) Endpoint() (*url.URL, error) {
 
 func (s *Server) setBaseContext(ctx context.Context) {
 	if ctx == nil {
-		s.baseCtx.Store(nil)
+		s.baseCtx.Store(nil) //nolint:contextcheck // Nil explicitly clears the stored base context.
 		return
 	}
 	s.baseCtx.Store(&ctx)
@@ -308,7 +310,7 @@ func (m mergedContext) Err() error {
 // 并锁定最先传播到合并上下文的取消原因：rpcCtx 取消同步传播，base 取消经
 // context.AfterFunc 异步传播（同时在 Err 中同步刷新）；若未等待传播或调用 Err 就
 // 紧接着取消 rpcCtx，合并上下文可能记录到 rpcCtx 的原因。返回的清理函数用于释放取消回调。
-func attachBaseContext(rpcCtx, base context.Context) (context.Context, func()) {
+func attachBaseContext(rpcCtx, base context.Context) (merged context.Context, release func()) {
 	if base.Done() == nil {
 		return mergedContext{Context: rpcCtx, fallback: base}, func() {}
 	}

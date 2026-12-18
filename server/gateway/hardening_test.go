@@ -30,9 +30,9 @@ func TestServerOptionsApplyAndCombineAnnotatorsIgnoreNil(t *testing.T) {
 		func(context.Context, *http.Request) metadata.MD {
 			return metadata.Pairs("x-test", "ok")
 		},
-		nil,
+		nil, //nolint:gocritic // Verify multiple nil annotators are ignored.
 	)
-	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", http.NoBody)
 	md := combined(t.Context(), req)
 	if got := md.Get("x-test"); len(got) != 1 || got[0] != "ok" {
 		t.Fatalf("combined metadata = %v, want x-test=[ok]", md)
@@ -51,7 +51,7 @@ func TestListenAndEndpointDoesNotLatchError(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := srv.Endpoint(); err == nil {
+	if _, endpointErr := srv.Endpoint(); endpointErr == nil {
 		t.Fatal("expected initial Endpoint() failure for invalid network")
 	}
 
@@ -78,7 +78,7 @@ func TestParalusJSONCoverage(t *testing.T) {
 }
 
 func TestGatewayOptionsAndServerCoverage(t *testing.T) {
-	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	lis, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -95,16 +95,16 @@ func TestGatewayOptionsAndServerCoverage(t *testing.T) {
 	}
 
 	// No handlers error branch.
-	if _, err := NewServer(context.Background()); err == nil {
+	if _, newErr := NewServer(context.Background()); newErr == nil {
 		t.Fatal("expected error when no handlers are registered")
 	}
 
 	// Handler registration failure branch.
 	regErr := errors.New("register failed")
-	if _, err := NewServer(context.Background(), WithRegisterServiceHandlers(
+	if _, registerErr := NewServer(context.Background(), WithRegisterServiceHandlers(
 		func(context.Context, *runtime.ServeMux, *grpc.ClientConn) error { return regErr },
-	)); !errors.Is(err, regErr) {
-		t.Fatalf("NewServer() error = %v, want %v", err, regErr)
+	)); !errors.Is(registerErr, regErr) {
+		t.Fatalf("NewServer() error = %v, want %v", registerErr, regErr)
 	}
 
 	// Server with annotator + outgoing metadata + Authorization dedup + grpc-metadata-* stripping.
@@ -118,9 +118,9 @@ func TestGatewayOptionsAndServerCoverage(t *testing.T) {
 		}),
 		WithRegisterServiceHandlers(func(_ context.Context, mux *runtime.ServeMux, _ *grpc.ClientConn) error {
 			return mux.HandlePath(http.MethodGet, "/test", func(w http.ResponseWriter, r *http.Request, _ map[string]string) {
-				annotatedCtx, err := runtime.AnnotateContext(r.Context(), mux, r, "/test")
-				if err != nil {
-					http.Error(w, err.Error(), http.StatusInternalServerError)
+				annotatedCtx, annotateErr := runtime.AnnotateContext(r.Context(), mux, r, "/test")
+				if annotateErr != nil {
+					http.Error(w, annotateErr.Error(), http.StatusInternalServerError)
 					return
 				}
 				annotatedMD, _ = metadata.FromOutgoingContext(annotatedCtx)
@@ -141,7 +141,7 @@ func TestGatewayOptionsAndServerCoverage(t *testing.T) {
 	}
 
 	ctx := server.WithOutgoingMetadataValues(context.Background(), "x-out", "o1")
-	req := httptest.NewRequest(http.MethodGet, "/test", nil).WithContext(ctx)
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/test", http.NoBody).WithContext(ctx)
 	req.Header.Set("Authorization", "Bearer real")
 	req.Header.Set("Grpc-Metadata-Blocked", "nope")
 	rec := httptest.NewRecorder()
@@ -161,17 +161,17 @@ func TestGatewayOptionsAndServerCoverage(t *testing.T) {
 	if len(annotatedMD.Get("blocked")) != 0 {
 		t.Fatalf("grpc-metadata-blocked should not be forwarded: %v", annotatedMD)
 	}
-	if err := srv.Close(); err != nil {
-		t.Fatalf("Close() = %v", err)
+	if closeErr := srv.Close(); closeErr != nil {
+		t.Fatalf("Close() = %v", closeErr)
 	}
 
 	// Server with no annotators: exercises nil-md fast path and outgoing-only md creation.
 	srvNoAnn, err := NewServer(context.Background(),
 		WithRegisterServiceHandlers(func(_ context.Context, mux *runtime.ServeMux, _ *grpc.ClientConn) error {
 			return mux.HandlePath(http.MethodGet, "/empty", func(w http.ResponseWriter, r *http.Request, _ map[string]string) {
-				_, err := runtime.AnnotateContext(r.Context(), mux, r, "/empty")
-				if err != nil {
-					http.Error(w, err.Error(), http.StatusInternalServerError)
+				_, annotateErr := runtime.AnnotateContext(r.Context(), mux, r, "/empty")
+				if annotateErr != nil {
+					http.Error(w, annotateErr.Error(), http.StatusInternalServerError)
 					return
 				}
 				w.WriteHeader(http.StatusOK)
@@ -183,13 +183,13 @@ func TestGatewayOptionsAndServerCoverage(t *testing.T) {
 	}
 	// Empty outgoing metadata -> nil md fast path.
 	rec1 := httptest.NewRecorder()
-	srvNoAnn.Handler.ServeHTTP(rec1, httptest.NewRequest(http.MethodGet, "/empty", nil))
+	srvNoAnn.Handler.ServeHTTP(rec1, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/empty", http.NoBody))
 	if rec1.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200", rec1.Code)
 	}
 	// Outgoing-only metadata -> allocates md lazily.
 	rec2 := httptest.NewRecorder()
-	req2 := httptest.NewRequest(http.MethodGet, "/empty", nil).WithContext(
+	req2 := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/empty", http.NoBody).WithContext(
 		server.WithOutgoingMetadataValues(context.Background(), "x-only", "v1"),
 	)
 	srvNoAnn.Handler.ServeHTTP(rec2, req2)

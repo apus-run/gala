@@ -178,7 +178,7 @@ func TestExtract(t *testing.T) {
 			}
 		})
 	}
-	lis, err := net.Listen("tcp", ":12345")
+	lis, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", ":0")
 	if err != nil {
 		t.Errorf("expected: %v got %v", nil, err)
 	}
@@ -197,7 +197,7 @@ func TestExtract(t *testing.T) {
 
 func TestExtract2(t *testing.T) {
 	addr := "localhost:9001"
-	lis, err := net.Listen("tcp", addr)
+	lis, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", addr)
 	if err != nil {
 		t.Errorf("expected: %v got %v", nil, err)
 	}
@@ -211,7 +211,7 @@ func TestExtract2(t *testing.T) {
 }
 
 func TestPort(t *testing.T) {
-	lis, err := net.Listen("tcp", ":0")
+	lis, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", ":0")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -281,7 +281,7 @@ func TestHostCoverageEdgeCases(t *testing.T) {
 	if _, err := Extract("127.0.0.1:0", nonTCPListener{}); err == nil {
 		t.Fatal("expected error when listener Addr is not *net.TCPAddr")
 	}
-	if lis6, err := net.Listen("tcp6", "[::]:0"); err == nil {
+	if lis6, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp6", "[::]:0"); err == nil {
 		addr6, err := Extract("", lis6)
 		if err != nil {
 			lis6.Close()

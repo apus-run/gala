@@ -31,9 +31,11 @@ import (
 	"github.com/apus-run/gala/server/internal/transport"
 )
 
-var _ server.Server = (*Server)(nil)
-var _ server.Endpointer = (*Server)(nil)
-var _ server.Readier = (*Server)(nil)
+var (
+	_ server.Server     = (*Server)(nil)
+	_ server.Endpointer = (*Server)(nil)
+	_ server.Readier    = (*Server)(nil)
+)
 
 // Server is the HTTP transport server | Server 是 HTTP 传输服务.
 type Server struct {

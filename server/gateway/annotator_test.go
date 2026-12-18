@@ -9,7 +9,7 @@ import (
 )
 
 func TestHeaderAndDefaultMetadataAnnotator(t *testing.T) {
-	req := httptest.NewRequest(http.MethodGet, "/v1/items", nil)
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/items", http.NoBody)
 	req.Header.Set("X-App-Trace-Id", "trace-1")
 	req.Header.Set("X-App-User-Id", "user-42")
 	// x-app-color-tag intentionally omitted to verify empty headers are skipped.
@@ -32,7 +32,7 @@ func TestHeaderAndDefaultMetadataAnnotator(t *testing.T) {
 }
 
 func TestParalusGatewayAnnotator(t *testing.T) {
-	req := httptest.NewRequest(http.MethodPost, "/v1/projects/demo", nil)
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/projects/demo", http.NoBody)
 	req.Header.Set(GatewayAPIKey, "sess-token")
 	req.Header.Set(APIKey, "key-1")
 	req.Header.Set("User-Agent", "gala-test/1.0")
@@ -77,7 +77,7 @@ func TestParalusGatewayAnnotator(t *testing.T) {
 // TestHeaderAnnotatorRetainsValues verifies order, ownership and repeated configuration.
 // TestHeaderAnnotatorRetainsValues 验证值序、切片隔离，以及重复配置同一请求头时的行为。
 func TestHeaderAnnotatorRetainsValues(t *testing.T) {
-	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", http.NoBody)
 	for _, v := range []string{"", "one,two", "one,two"} {
 		req.Header.Add("X-Tag", v)
 	}

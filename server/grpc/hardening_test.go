@@ -128,8 +128,8 @@ func TestWithOutgoingMetadataConn(t *testing.T) {
 
 	ctx := metadata.NewOutgoingContext(context.Background(), metadata.Pairs("x-native", "n1"))
 	ctx = server.WithOutgoingMetadataValues(ctx, server.HeaderTraceID, "t1")
-	if err := conn.Invoke(ctx, "/svc/M", nil, nil); err != nil {
-		t.Fatal(err)
+	if invokeErr := conn.Invoke(ctx, "/svc/M", nil, nil); invokeErr != nil {
+		t.Fatal(invokeErr)
 	}
 	wireMD, _ := metadata.FromOutgoingContext(raw.invokeCtx)
 	if !slices.Equal(wireMD.Get(server.HeaderTraceID), []string{"t1"}) || !slices.Equal(wireMD.Get("x-native"), []string{"n1"}) {
@@ -157,7 +157,7 @@ func TestGRPCServerOptionsAndLifecycleCoverage(t *testing.T) {
 		t.Fatal("options not applied")
 	}
 	srv := NewServer(WithNetwork("bad-network"), WithAddress("127.0.0.1:0"), WithTlsConfig(tlsCfg), WithDisableReflection(true), WithMetadataHeaders("", server.HeaderTraceID))
-	srv.setBaseContext(nil)
+	srv.setBaseContext(nil) //nolint:staticcheck // Exercise the documented nil context reset.
 	if srv.baseContext() != nil {
 		t.Fatal("expected nil baseContext")
 	}
@@ -186,54 +186,56 @@ func TestGRPCServerOptionsAndLifecycleCoverage(t *testing.T) {
 	}
 }
 
-type fakeOKStatus struct{}
+type fakeOKStatusError struct{}
 
-func (fakeOKStatus) Error() string              { return "internal detail" }
-func (fakeOKStatus) GRPCStatus() *status.Status { return status.New(codes.OK, "internal detail") }
+func (fakeOKStatusError) Error() string              { return "internal detail" }
+func (fakeOKStatusError) GRPCStatus() *status.Status { return status.New(codes.OK, "internal detail") }
 
-type fakeWrappedOK struct{ inner error }
+type fakeWrappedOKError struct{ inner error }
 
-func (e fakeWrappedOK) Error() string { return "outer context: " + e.inner.Error() }
-func (e fakeWrappedOK) Unwrap() error { return e.inner }
+func (e fakeWrappedOKError) Error() string { return "outer context: " + e.inner.Error() }
+func (e fakeWrappedOKError) Unwrap() error { return e.inner }
 
-type fakeGRPCStatusWithCause struct {
+type fakeGRPCStatusWithCauseError struct {
 	code  codes.Code
 	msg   string
 	cause error
 }
 
-func (e fakeGRPCStatusWithCause) Error() string              { return e.msg }
-func (e fakeGRPCStatusWithCause) GRPCStatus() *status.Status { return status.New(e.code, e.msg) }
-func (e fakeGRPCStatusWithCause) Unwrap() error              { return e.cause }
+func (e fakeGRPCStatusWithCauseError) Error() string              { return e.msg }
+func (e fakeGRPCStatusWithCauseError) GRPCStatus() *status.Status { return status.New(e.code, e.msg) }
+func (e fakeGRPCStatusWithCauseError) Unwrap() error              { return e.cause }
 
-type fakeGRPCStatusWithMultiCause struct {
+type fakeGRPCStatusWithMultiCauseError struct {
 	code   codes.Code
 	msg    string
 	causes []error
 }
 
-func (e fakeGRPCStatusWithMultiCause) Error() string              { return e.msg }
-func (e fakeGRPCStatusWithMultiCause) GRPCStatus() *status.Status { return status.New(e.code, e.msg) }
-func (e fakeGRPCStatusWithMultiCause) Unwrap() []error            { return e.causes }
+func (e fakeGRPCStatusWithMultiCauseError) Error() string { return e.msg }
+func (e fakeGRPCStatusWithMultiCauseError) GRPCStatus() *status.Status {
+	return status.New(e.code, e.msg)
+}
+func (e fakeGRPCStatusWithMultiCauseError) Unwrap() []error { return e.causes }
 
 func TestHideGRPCError(t *testing.T) {
 	t.Parallel()
 
 	bareStatus := status.Error(codes.InvalidArgument, "bad input")
-	bareOK := fakeOKStatus{}
+	bareOK := fakeOKStatusError{}
 	wrappedStatus := fmt.Errorf("query users table failed: %w", status.Error(codes.NotFound, "row missing"))
-	wrappedOK := fakeWrappedOK{inner: fakeOKStatus{}}
-	causeStatus := fakeGRPCStatusWithCause{
+	wrappedOK := fakeWrappedOKError{inner: fakeOKStatusError{}}
+	causeStatus := fakeGRPCStatusWithCauseError{
 		code:  codes.Internal,
 		msg:   "sql: dial tcp 10.0.0.5:5432 refused",
 		cause: errors.New("dial tcp 10.0.0.5:5432 refused"),
 	}
-	multiCauseStatus := &fakeGRPCStatusWithMultiCause{
+	multiCauseStatus := &fakeGRPCStatusWithMultiCauseError{
 		code:   codes.Unavailable,
 		msg:    "redis 10.0.0.9:6379 down",
 		causes: []error{nil, errors.New("connection reset")},
 	}
-	emptyMultiCauseStatus := &fakeGRPCStatusWithMultiCause{
+	emptyMultiCauseStatus := &fakeGRPCStatusWithMultiCauseError{
 		code:   codes.NotFound,
 		msg:    "public not found",
 		causes: []error{nil},
@@ -284,7 +286,7 @@ func TestHideGRPCError(t *testing.T) {
 				return
 			}
 			if tc.wantExactErr != nil {
-				if out != tc.wantExactErr {
+				if out != tc.wantExactErr { //nolint:errorlint // Assert the original error identity.
 					t.Fatalf("out = %v, want %v", out, tc.wantExactErr)
 				}
 				return
@@ -318,7 +320,7 @@ func TestHideErrorsInterceptorsAndServerOrdering(t *testing.T) {
 	if status.Code(err) != codes.Internal || status.Convert(err).Message() != defaultHiddenErrorMessage {
 		t.Fatalf("unexpected unary err: %v", err)
 	}
-	if gotMethod != "/svc/U" || gotOrig != internalErr {
+	if gotMethod != "/svc/U" || gotOrig != internalErr { //nolint:errorlint // Assert the callback receives the original error.
 		t.Fatalf("callback got (%q, %v)", gotMethod, gotOrig)
 	}
 	_, err = unary(context.Background(), nil, nil, func(context.Context, any) (any, error) {
@@ -341,7 +343,7 @@ func TestHideErrorsInterceptorsAndServerOrdering(t *testing.T) {
 	if status.Code(err) != codes.Internal || status.Convert(err).Message() != "safe stream" {
 		t.Fatalf("unexpected stream err: %v", err)
 	}
-	if gotMethod != "/svc/S" || gotOrig != internalErr {
+	if gotMethod != "/svc/S" || gotOrig != internalErr { //nolint:errorlint // Assert the callback receives the original error.
 		t.Fatalf("stream callback got (%q, %v)", gotMethod, gotOrig)
 	}
 	err = stream(nil, stubServerStream{ctx: context.Background()}, nil, func(any, grpc.ServerStream) error {
@@ -381,7 +383,9 @@ func TestHideErrorsInterceptorsAndServerOrdering(t *testing.T) {
 	<-srv.Ready()
 	defer func() {
 		_ = srv.Stop(context.Background())
-		<-errCh
+		if startErr := <-errCh; startErr != nil {
+			t.Error(startErr)
+		}
 	}()
 
 	conn, err := grpc.NewClient(endpoint.Host, grpc.WithTransportCredentials(insecure.NewCredentials()))

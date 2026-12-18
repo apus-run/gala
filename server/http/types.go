@@ -56,14 +56,20 @@ type ServerOptions struct {
 
 // DefaultOptions returns a new ServerOptions holding the package defaults | DefaultOptions 返回持有包默认值的 ServerOptions.
 func DefaultOptions() *ServerOptions {
+	const (
+		defaultReadTimeout    = 5 * time.Second
+		defaultIdleTimeout    = 60 * time.Second
+		defaultMaxHeaderBytes = 1 << 20
+		defaultWriteTimeout   = 30 * time.Second
+	)
 	return &ServerOptions{
 		network:         "tcp",
 		addr:            ":0",
 		handler:         http.DefaultServeMux,
-		readTimeout:     5 * time.Second,  // 5s read timeout | 5 秒读取超时
-		writeTimeout:    30 * time.Second, // 30s write timeout | 30 秒写入超时
-		idleTimeout:     60 * time.Second, // 60s idle timeout | 60 秒空闲超时
-		maxHeaderBytes:  1 << 20,          // 1MB header limit | 1MB 请求头限制
+		readTimeout:     defaultReadTimeout,    // 5s read timeout | 5 秒读取超时
+		writeTimeout:    defaultWriteTimeout,   // 30s write timeout | 30 秒写入超时
+		idleTimeout:     defaultIdleTimeout,    // 60s idle timeout | 60 秒空闲超时
+		maxHeaderBytes:  defaultMaxHeaderBytes, // 1MB header limit | 1MB 请求头限制
 		metadataHeaders: slices.Clone(server.DefaultMetadataHeaders),
 	}
 }

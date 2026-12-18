@@ -126,7 +126,7 @@ func hideGRPCError(err error, msg string) (replaced bool, out error) {
 		}
 		// Direct equality rather than errors.Unwrap(err) == nil so errors.Join(ctxErr, internalErr)
 		// (which implements Unwrap() []error) cannot bypass redaction.
-		if err == ctxErr {
+		if err == ctxErr { //nolint:errorlint // Only the bare context error is safe to pass through.
 			return false, err
 		}
 		return true, status.FromContextError(ctxErr).Err()

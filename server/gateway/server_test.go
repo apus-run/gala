@@ -68,8 +68,8 @@ func runServer(t *testing.T) string {
 		t.Fatal(err)
 	}
 	go func() {
-		if err := srv.Start(ctx); err != nil {
-			panic(err)
+		if startErr := srv.Start(ctx); startErr != nil {
+			panic(startErr)
 		}
 	}()
 	t.Cleanup(func() { _ = srv.Stop(ctx) })
@@ -109,7 +109,11 @@ func TestGateway(t *testing.T) {
 	baseURL := runServer(t)
 
 	client := http.Client{}
-	resp, err := client.Get(fmt.Sprintf("%s/hello/%s", baseURL, "world"))
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, fmt.Sprintf("%s/hello/%s", baseURL, "world"), http.NoBody)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		t.Error(err)
 		return

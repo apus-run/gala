@@ -2,6 +2,7 @@ package grpc
 
 import (
 	"context"
+	"errors"
 	"net"
 	"sync"
 	"testing"
@@ -40,7 +41,7 @@ func TestBaseContextInterceptors(t *testing.T) {
 				canceled = true
 			case <-time.After(time.Second):
 			}
-			return nil, nil
+			return struct{}{}, nil
 		})
 		if err != nil {
 			t.Fatalf("interceptor error = %v", err)
@@ -88,7 +89,7 @@ func (l *registrationGate) Addr() net.Addr {
 // TestReadyAfterListenerRegistration checks the exact window between binding and serving.
 // TestReadyAfterListenerRegistration 验证监听端口绑定之后、开始服务之前不会提前报告就绪。
 func TestReadyAfterListenerRegistration(t *testing.T) {
-	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	lis, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -167,7 +168,15 @@ func TestConfiguredBaseOnLiveRPC(t *testing.T) {
 	}
 	done := make(chan error, 1)
 	go func() { done <- srv.Start(ctx) }()
-	defer func() { cancelBase(); _ = srv.Stop(ctx); <-done }()
+	defer func() {
+		cancelBase()
+		if stopErr := srv.Stop(ctx); stopErr != nil {
+			t.Error(stopErr)
+		}
+		if startErr := <-done; startErr != nil {
+			t.Error(startErr)
+		}
+	}()
 	select {
 	case <-srv.Ready():
 	case <-ctx.Done():
@@ -190,7 +199,7 @@ func TestConfiguredBaseOnLiveRPC(t *testing.T) {
 	cancelBase()
 	select {
 	case err := <-cancelled:
-		if err != context.Canceled {
+		if !errors.Is(err, context.Canceled) {
 			t.Fatal(err)
 		}
 	case <-ctx.Done():

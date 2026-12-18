@@ -119,11 +119,12 @@ const defaultTaskStopTimeout = 30 * time.Second
 
 // DefaultOptions returns a new Options holding the package defaults | DefaultOptions 返回持有包默认值的 Options.
 func DefaultOptions() *Options {
+	const defaultRegistryTimeout = 10 * time.Second
 	return &Options{
 		context:         context.Background(),
 		metadata:        make(map[string]string),
 		signals:         []os.Signal{syscall.SIGINT, syscall.SIGTERM, syscall.SIGQUIT},
-		registryTimeout: 10 * time.Second,
+		registryTimeout: defaultRegistryTimeout,
 	}
 }
 

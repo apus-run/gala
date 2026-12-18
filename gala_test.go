@@ -350,9 +350,13 @@ func Test_App_Service(t *testing.T) {
 	})
 
 	client := &nethttp.Client{Timeout: time.Second}
+	req, err := nethttp.NewRequestWithContext(t.Context(), nethttp.MethodGet, endpoint.String()+"/hello", nethttp.NoBody)
+	if err != nil {
+		t.Fatal(err)
+	}
 	var resp *nethttp.Response
 	for deadline := time.Now().Add(time.Second); ; {
-		resp, err = client.Get(endpoint.String() + "/hello")
+		resp, err = client.Do(req)
 		if err == nil {
 			break
 		}

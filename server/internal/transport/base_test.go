@@ -46,7 +46,7 @@ func TestBaseReadinessHealthAndListenerLifecycle(t *testing.T) {
 		t.Fatal("AcquireListener() = true with nil listener")
 	}
 
-	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	lis, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -83,7 +83,11 @@ func TestBaseListenAndEndpoint(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Endpoint() = %v", err)
 		}
-		defer b.CloseUnservedListener()
+		defer func() {
+			if closeErr := b.CloseUnservedListener(); closeErr != nil {
+				t.Error(closeErr)
+			}
+		}()
 
 		if ep.Scheme != "https" {
 			t.Fatalf("ep.Scheme = %q, want https", ep.Scheme)
@@ -104,7 +108,11 @@ func TestBaseListenAndEndpoint(t *testing.T) {
 		if err != nil {
 			t.Fatalf("retry Endpoint() = %v", err)
 		}
-		defer b.CloseUnservedListener()
+		defer func() {
+			if err := b.CloseUnservedListener(); err != nil {
+				t.Error(err)
+			}
+		}()
 		if ep.Scheme != "grpc" {
 			t.Fatalf("ep.Scheme = %q, want grpc", ep.Scheme)
 		}
@@ -112,7 +120,7 @@ func TestBaseListenAndEndpoint(t *testing.T) {
 
 	t.Run("host extract error returns error", func(t *testing.T) {
 		b := NewBase(&badAddrListener{addr: fakeAddr("not-a-host-port")})
-		if err := b.ListenAndEndpoint("tcp", "missing-port", "http", false, http.ErrServerClosed); err == nil {
+		if err := b.ListenAndEndpoint(t.Context(), "tcp", "missing-port", "http", false, http.ErrServerClosed); err == nil {
 			t.Fatal("expected host.Extract error")
 		}
 	})
@@ -185,7 +193,7 @@ func TestBaseCloseUnservedListenerAndStopWith(t *testing.T) {
 func TestBaseServeStopAndCloseHTTP(t *testing.T) {
 	t.Run("plain HTTP serve and graceful stop", func(t *testing.T) {
 		b := NewBase(nil)
-		srv := &http.Server{Handler: http.NewServeMux()}
+		srv := &http.Server{Handler: http.NewServeMux(), ReadHeaderTimeout: time.Second}
 
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
@@ -217,7 +225,7 @@ func TestBaseServeStopAndCloseHTTP(t *testing.T) {
 
 	t.Run("ServeHTTP after StopHTTP returns nil", func(t *testing.T) {
 		b := NewBase(nil)
-		srv := &http.Server{Handler: http.NewServeMux()}
+		srv := &http.Server{Handler: http.NewServeMux(), ReadHeaderTimeout: time.Second}
 		if err := b.StopHTTP(context.Background(), srv); err != nil {
 			t.Fatalf("StopHTTP() = %v", err)
 		}
@@ -228,7 +236,7 @@ func TestBaseServeStopAndCloseHTTP(t *testing.T) {
 
 	t.Run("ServeHTTP returns listen error for invalid network", func(t *testing.T) {
 		b := NewBase(nil)
-		srv := &http.Server{Handler: http.NewServeMux()}
+		srv := &http.Server{Handler: http.NewServeMux(), ReadHeaderTimeout: time.Second}
 		if err := b.ServeHTTP(context.Background(), srv, "bad-network", "127.0.0.1:0", nil); err == nil {
 			t.Fatal("expected listen error")
 		}
@@ -237,8 +245,9 @@ func TestBaseServeStopAndCloseHTTP(t *testing.T) {
 	t.Run("ServeHTTP with invalid TLS config closes listener and returns error", func(t *testing.T) {
 		b := NewBase(nil)
 		srv := &http.Server{
-			Handler:   http.NewServeMux(),
-			TLSConfig: &tls.Config{},
+			Handler:           http.NewServeMux(),
+			ReadHeaderTimeout: time.Second,
+			TLSConfig:         &tls.Config{},
 		}
 		if err := b.ServeHTTP(context.Background(), srv, "tcp", "127.0.0.1:0", srv.TLSConfig); err == nil {
 			t.Fatal("expected ServeTLS error for empty TLS config")
@@ -248,7 +257,7 @@ func TestBaseServeStopAndCloseHTTP(t *testing.T) {
 	t.Run("CloseHTTP closes unserved listener and propagates error", func(t *testing.T) {
 		wantErr := errors.New("unserved close err")
 		b := NewBase(&stubListener{closeErr: wantErr})
-		srv := &http.Server{Handler: http.NewServeMux()}
+		srv := &http.Server{Handler: http.NewServeMux(), ReadHeaderTimeout: time.Second}
 		if err := b.CloseHTTP(srv); !errors.Is(err, wantErr) {
 			t.Fatalf("CloseHTTP() = %v, want %v", err, wantErr)
 		}

@@ -41,9 +41,11 @@ import (
 	"github.com/apus-run/gala/server/internal/transport"
 )
 
-var _ server.Server = (*Server)(nil)
-var _ server.Endpointer = (*Server)(nil)
-var _ server.Readier = (*Server)(nil)
+var (
+	_ server.Server     = (*Server)(nil)
+	_ server.Endpointer = (*Server)(nil)
+	_ server.Readier    = (*Server)(nil)
+)
 
 // Server is the HTTP gateway server | Server 是 HTTP 网关服务.
 type Server struct {
@@ -142,7 +144,7 @@ func NewServer(ctx context.Context, opts ...ServerOption) (*Server, error) {
 		MaxHeaderBytes: options.maxHeaderBytes,
 	}
 	if options.shutdownFunc != nil {
-		srv.Server.RegisterOnShutdown(options.shutdownFunc)
+		srv.RegisterOnShutdown(options.shutdownFunc)
 	}
 
 	return srv, nil

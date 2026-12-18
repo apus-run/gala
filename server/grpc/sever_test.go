@@ -80,6 +80,7 @@ func TestNewServer(t *testing.T) {
 }
 
 func testClient(t *testing.T, srv *Server) {
+	t.Helper()
 	addr, err := srv.Endpoint()
 	if err != nil {
 		t.Fatal(err)
@@ -125,5 +126,4 @@ func testClient(t *testing.T, srv *Server) {
 	if !reflect.DeepEqual(reply.Message, "hello cc") {
 		t.Errorf("expect %s, got %s", "hello cc", reply.Message)
 	}
-
 }

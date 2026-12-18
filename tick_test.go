@@ -45,7 +45,11 @@ func TestTickFixedDelay(t *testing.T) {
 		if err := task.Start(t.Context()); err != nil {
 			t.Fatal(err)
 		}
-		defer task.Stop(t.Context())
+		defer func() {
+			if err := task.Stop(t.Context()); err != nil {
+				t.Error(err)
+			}
+		}()
 		if err := task.Start(t.Context()); err != nil {
 			t.Fatal(err)
 		}
@@ -169,7 +173,11 @@ func TestTickContinuesAfterFailure(t *testing.T) {
 		if err := task.Start(t.Context()); err != nil {
 			t.Fatal(err)
 		}
-		defer task.Stop(t.Context())
+		defer func() {
+			if err := task.Stop(t.Context()); err != nil {
+				t.Error(err)
+			}
+		}()
 		time.Sleep(3 * time.Second)
 		synctest.Wait()
 		if calls != 3 {
@@ -400,13 +408,13 @@ func TestTickCoverageEdgeBranches(t *testing.T) {
 		t.Fatalf("Start(canceled) = %v, want context.Canceled", err)
 	}
 
-	if err := tk.Start(nil); err != nil {
+	if err := tk.Start(nil); err != nil { //nolint:staticcheck // Verify support for a nil caller context.
 		t.Fatalf("Start(nil) = %v", err)
 	}
 	if err := tk.Start(context.Background()); err != nil {
 		t.Fatalf("idempotent Start() = %v", err)
 	}
-	if err := tk.Stop(nil); err != nil {
+	if err := tk.Stop(nil); err != nil { //nolint:staticcheck // Verify support for a nil caller context.
 		t.Fatalf("Stop(nil) = %v", err)
 	}
 

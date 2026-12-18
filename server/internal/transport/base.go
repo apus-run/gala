@@ -45,12 +45,12 @@ func (b *Base) AcquireListener() (net.Listener, bool) {
 	return b.lis, true
 }
 
-func (b *Base) listenAndEndpointLocked(network, addr, scheme string, isSecure bool, closedErr error) error {
+func (b *Base) listenAndEndpointLocked(ctx context.Context, network, addr, scheme string, isSecure bool, closedErr error) error {
 	if b.stopped {
 		return closedErr
 	}
 	if b.lis == nil {
-		lis, err := net.Listen(network, addr)
+		lis, err := (&net.ListenConfig{}).Listen(ctx, network, addr)
 		if err != nil {
 			return err
 		}
@@ -66,10 +66,10 @@ func (b *Base) listenAndEndpointLocked(network, addr, scheme string, isSecure bo
 	return nil
 }
 
-func (b *Base) ListenAndEndpoint(network, addr, scheme string, isSecure bool, closedErr error) error {
+func (b *Base) ListenAndEndpoint(ctx context.Context, network, addr, scheme string, isSecure bool, closedErr error) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return b.listenAndEndpointLocked(network, addr, scheme, isSecure, closedErr)
+	return b.listenAndEndpointLocked(ctx, network, addr, scheme, isSecure, closedErr)
 }
 
 func (b *Base) Endpoint(network, addr, scheme string, isSecure bool, closedErr error) (*url.URL, error) {
@@ -78,7 +78,7 @@ func (b *Base) Endpoint(network, addr, scheme string, isSecure bool, closedErr e
 	if b.endpoint != nil {
 		return b.endpoint, nil
 	}
-	if err := b.listenAndEndpointLocked(network, addr, scheme, isSecure, closedErr); err != nil {
+	if err := b.listenAndEndpointLocked(context.Background(), network, addr, scheme, isSecure, closedErr); err != nil {
 		return nil, err
 	}
 	return b.endpoint, nil
@@ -110,7 +110,7 @@ func (b *Base) StopWith(ctx context.Context, graceful func(context.Context) erro
 }
 
 func (b *Base) ServeHTTP(ctx context.Context, srv *http.Server, network, addr string, tlsConf *tls.Config) error {
-	if err := b.ListenAndEndpoint(network, addr, "http", tlsConf != nil, http.ErrServerClosed); err != nil {
+	if err := b.ListenAndEndpoint(ctx, network, addr, "http", tlsConf != nil, http.ErrServerClosed); err != nil {
 		if errors.Is(err, http.ErrServerClosed) {
 			return nil
 		}

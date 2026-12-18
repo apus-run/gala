@@ -24,7 +24,7 @@ func ExtractHostPort(addr string) (host string, port uint64, err error) {
 	if err != nil {
 		return
 	}
-	port, err = strconv.ParseUint(ports, 10, 16) //nolint:gomnd
+	port, err = strconv.ParseUint(ports, 10, 16)
 	if err != nil {
 		return
 	}
@@ -129,7 +129,7 @@ func Extract(hostPort string, lis net.Listener) (string, error) {
 			return "", fmt.Errorf("host: failed to extract port: %v", lis.Addr())
 		}
 	}
-	if len(addr) > 0 && (addr != "0.0.0.0" && addr != "[::]" && addr != "::") {
+	if addr != "" && (addr != "0.0.0.0" && addr != "[::]" && addr != "::") {
 		return net.JoinHostPort(addr, port), nil
 	}
 	pref := ipPreferV4

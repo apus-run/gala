@@ -21,9 +21,9 @@ const (
 	// GatewayAPIKey carries the session token | 会话令牌 header.
 	GatewayAPIKey = "X-Session-Token"
 	// APIKey carries the key id | 携带 key id 的请求头.
-	APIKey = "X-API-KEYID"
+	APIKey = "X-API-KEYID" //nolint:gosec // HTTP header name, not a credential.
 	// APIKeyToken carries the api token | api 令牌 header.
-	APIKeyToken = "X-API-TOKEN"
+	APIKeyToken = "X-API-TOKEN" //nolint:gosec // HTTP header name, not a credential.
 	// GatewayMethod is the HTTP method | HTTP 方法.
 	GatewayMethod = "x-gateway-method"
 	// UserAgent is the client user agent | 客户端 User-Agent.

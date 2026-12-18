@@ -17,7 +17,11 @@ func TestNewServer(t *testing.T) {
 	baseURL, _ := startTestServer(t)
 
 	assert.Eventually(t, func() bool {
-		resp, err := http.Get(baseURL)
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, baseURL, http.NoBody)
+		if err != nil {
+			return false
+		}
+		resp, err := http.DefaultClient.Do(req)
 		if err != nil {
 			return false
 		}
@@ -29,7 +33,9 @@ func TestNewServer(t *testing.T) {
 func TestServer(t *testing.T) {
 	baseURL, srv := startTestServer(t)
 
-	resp, err := http.Get(baseURL)
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, baseURL, http.NoBody)
+	require.NoError(t, err)
+	resp, err := http.DefaultClient.Do(req)
 	require.NoError(t, err)
 	defer resp.Body.Close()
 	assert.Equal(t, http.StatusOK, resp.StatusCode)
@@ -55,7 +61,7 @@ func TestServerWG(t *testing.T) {
 func TestWithHandlerNilKeepsDefaultHandler(t *testing.T) {
 	srv := httpServer.NewServer(httpServer.WithHandler(nil))
 
-	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", http.NoBody)
 	recorder := httptest.NewRecorder()
 
 	assert.NotPanics(t, func() {

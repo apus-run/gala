@@ -2,6 +2,7 @@ package server_test
 
 import (
 	"context"
+	"errors"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -57,7 +58,7 @@ func TestOutgoingTransports(t *testing.T) {
 			w.WriteHeader(http.StatusNoContent)
 		}))
 		defer downstream.Close()
-		req, err := http.NewRequestWithContext(selected, http.MethodGet, downstream.URL, nil)
+		req, err := http.NewRequestWithContext(selected, http.MethodGet, downstream.URL, http.NoBody)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -72,15 +73,21 @@ func TestOutgoingTransports(t *testing.T) {
 			t.Fatalf("received %v, original %v", got, req.Header)
 		}
 	})
-	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	lis, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	receiver := metadataReceiver{received: make(chan metadata.MD, 1)}
 	srv := grpc.NewServer()
 	pb.RegisterGreeterServer(srv, receiver)
-	go srv.Serve(lis)
-	defer srv.Stop()
+	serveDone := make(chan error, 1)
+	go func() { serveDone <- srv.Serve(lis) }()
+	defer func() {
+		srv.Stop()
+		if serveErr := <-serveDone; serveErr != nil && !errors.Is(serveErr, grpc.ErrServerStopped) {
+			t.Error(serveErr)
+		}
+	}()
 	conn, err := grpc.NewClient(lis.Addr().String(), grpc.WithTransportCredentials(insecure.NewCredentials()))
 	if err != nil {
 		t.Fatal(err)
@@ -126,7 +133,7 @@ func TestOutgoingTransports(t *testing.T) {
 		}{
 			{other, nil, []string{"local"}}, {changed, []string{"new", "new", ""}, nil}, {empty, nil, nil}, {explicit, []string{"first"}, nil},
 		} {
-			if _, err := client.SayHello(tc.ctx, &pb.HelloRequest{}); err != nil {
+			if _, err := client.SayHello(tc.ctx, &pb.HelloRequest{}); err != nil { //nolint:contextcheck // Test uses the distinct contexts selected from an active stream.
 				t.Fatal(err)
 			}
 			got := <-receiver.received
@@ -152,7 +159,7 @@ func TestOutgoingTransports(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			req := httptest.NewRequestWithContext(tc.call, http.MethodGet, "/hello/world", nil)
+			req := httptest.NewRequestWithContext(tc.call, http.MethodGet, "/hello/world", http.NoBody) //nolint:contextcheck // Each case supplies its selected metadata context.
 			req.Header = incoming.Clone()
 			req.Header["Authorization"] = []string{"first", "second", "first"}
 			req.Header.Set(server.HeaderUserID, "local-user")

@@ -108,20 +108,20 @@ package gala
 import (
 	"context"
 	"errors"
-	"io"
 	"maps"
-	"os"
-	"os/signal"
 	"slices"
 	"sync"
 	"sync/atomic"
-	"time"
 	"uuid"
-
-	"golang.org/x/sync/errgroup"
 
 	"github.com/apus-run/gala/registry"
 	"github.com/apus-run/gala/server"
+)
+
+const (
+	serviceStarting int32 = iota
+	serviceReady
+	serviceStopping
 )
 
 // Service is the application lifecycle manager | Service 是应用生命周期管理器.
@@ -137,7 +137,7 @@ type Service struct {
 	regDone    chan struct{}
 
 	live       atomic.Bool
-	readyState atomic.Int32 // 0=starting, 1=ready, 2=stopping/stopped
+	readyState atomic.Int32
 
 	stopOnce sync.Once
 	stopErr  error
@@ -174,7 +174,7 @@ func (s *Service) Live() bool { return s.live.Load() }
 // stopping, and every configured server reports healthy.
 // Ready 报告服务是否已完成启动、未进入排空或停机阶段，且所有服务器均健康.
 func (s *Service) Ready() bool {
-	if s.readyState.Load() != 1 {
+	if s.readyState.Load() != serviceReady {
 		return false
 	}
 	for _, srv := range s.opts.servers {
@@ -186,12 +186,6 @@ func (s *Service) Ready() bool {
 		}
 	}
 	return true
-}
-
-func (s *Service) deregister(ctx context.Context, instance *registry.ServiceInstance) error {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.opts.registryTimeout)
-	defer cancel()
-	return s.opts.registry.Deregister(ctx, instance)
 }
 
 // Metadata returns a defensive copy of service metadata | Metadata 返回服务元数据的防御性拷贝.
@@ -217,370 +211,48 @@ func (s *Service) Endpoint() []string {
 	return endpoints
 }
 
-// Run executes all OnStart hooks registered with the application's Lifecycle | Run 执行应用 Lifecycle 中注册的所有 OnStart 钩子.
+// Run starts the service and coordinates its shutdown | Run 启动服务并协调停机。
 func (s *Service) Run() (runErr error) {
 	s.live.Store(true)
 	defer func() {
-		s.readyState.Store(2)
+		s.readyState.Store(serviceStopping)
 		s.live.Store(false)
 	}()
-	c := ServiceContextKey.NewContext(s.ctx, s)
-	eg, ctx := errgroup.WithContext(c)
-	wg := sync.WaitGroup{}
-	var taskStopErr error
-	stopping := func() bool { return s.readyState.Load() >= 2 || ctx.Err() != nil }
-	startupErr := func(err error) error {
-		if stopping() && onlyCanceled(err) {
-			return nil
-		}
+
+	run, cancelCleanup := newServiceRun(s)
+	defer cancelCleanup()
+	defer func() { runErr = run.runAfterStop(runErr) }()
+	stopWatchingSignals := s.watchSignals()
+	defer stopWatchingSignals()
+
+	if proceed, err := run.runBeforeStart(); !proceed {
 		return err
 	}
 
-	// tasks is the nil-free view of the configured tasks. A nil Task interface
-	// must never be invoked through Start or Stop.
-	// tasks 是已配置任务去除 nil 后的视图；nil Task 接口绝不能通过 Start 或
-	// Stop 被调用。
-	tasks := make([]Task, 0, len(s.opts.tasks))
-	for _, task := range s.opts.tasks {
-		if task != nil {
-			tasks = append(tasks, task)
-		}
-	}
-
-	// WithoutCancel drops a deadline as well as cancellation; keep the
-	// caller's deadline so a WithContext deadline still bounds transport drain
-	// when WithStopTimeout is unset.
-	// WithoutCancel 同时丢弃截止时间与取消信号；保留调用方截止时间，使未设置
-	// WithStopTimeout 时 WithContext 的截止时间仍能约束传输服务的排水。
-	detached := context.WithoutCancel(s.opts.context)
-	if deadline, ok := s.opts.context.Deadline(); ok {
-		var cancel context.CancelFunc
-		detached, cancel = context.WithDeadline(detached, deadline)
-		defer cancel()
-	}
-	cleanupBase := ServiceContextKey.NewContext(detached, s)
-	defer func() {
-		afterStopCtx := cleanupBase
-		if s.opts.stopTimeout > 0 {
-			var cancel context.CancelFunc
-			afterStopCtx, cancel = context.WithTimeout(cleanupBase, s.opts.stopTimeout)
-			defer cancel()
-		}
-		for _, fn := range s.opts.afterStop {
-			if fn == nil {
-				continue
-			}
-			runErr = errors.Join(runErr, fn(afterStopCtx))
-		}
-	}()
-	if len(s.opts.signals) > 0 {
-		ch := make(chan os.Signal, 1)
-		signal.Notify(ch, s.opts.signals...)
-		watchDone := make(chan struct{})
-		signalWatchDone := make(chan struct{})
-		go func() {
-			defer close(signalWatchDone)
-			select {
-			case <-ch:
-				s.Stop()
-			case <-watchDone:
-			}
-		}()
-		defer func() {
-			signal.Stop(ch)
-			close(watchDone)
-			<-signalWatchDone
-		}()
-	}
-	closeUnstartedServers := func(startIdx int) error {
-		var errs []error
-		for _, srv := range s.opts.servers[startIdx:] {
-			if closer, ok := srv.(io.Closer); ok {
-				if err := closer.Close(); err != nil {
-					errs = append(errs, err)
-				}
-			}
-		}
-		return errors.Join(errs...)
-	}
-	for _, fn := range s.opts.beforeStart {
-		if fn == nil {
-			continue
-		}
-		if stopping() {
-			cleanupErr := s.stop(true)
-			return errors.Join(startupErr(s.ctx.Err()), cleanupErr, closeUnstartedServers(0))
-		}
-		if err := fn(c); err != nil {
-			cause := startupErr(err)
-			cleanupErr := s.stop(true)
-			if cause == nil {
-				cause = startupErr(s.ctx.Err())
-			}
-			return errors.Join(cause, cleanupErr, closeUnstartedServers(0))
-		}
-	}
 	// Start observes lifecycle cancellation; request handlers keep their base until draining finishes.
 	// Start 感知生命周期取消，在途请求的基础上下文则保留到排空结束。
-	requestBase, cancelRequests := context.WithCancel(cleanupBase)
+	requestBase, cancelRequests := context.WithCancel(run.cleanupCtx)
 	defer cancelRequests()
-	transportCtx := server.WithRequestBaseContext(c, requestBase)
+	transportCtx := server.WithRequestBaseContext(run.appCtx, requestBase)
 
-	// tasksStopped is closed once task shutdown finishes, or immediately when no
-	// tasks are configured. The server stop goroutines wait for it, so tasks
-	// stop before the transports they may depend on.
-	// tasksStopped 在任务停止完成后关闭，未配置任务时立即关闭。服务器的停止
-	// goroutine 会等待它，从而让任务先于其可能依赖的传输服务停止。
-	tasksStopped := make(chan struct{})
-	var tasksStoppedOnce sync.Once
-	closeTasksStopped := func() {
-		tasksStoppedOnce.Do(func() { close(tasksStopped) })
-	}
-	if len(tasks) == 0 {
-		closeTasksStopped()
-	}
+	defer run.closeTasksStoppedIfUnstarted()
+	defer run.closeBeforeStopDone()
+	run.startServers(transportCtx)
 
-	// tasksStarted guards the early-return paths below: if Run returns before
-	// the task goroutines are launched, no task will ever stop, yet the channel
-	// must still be closed to keep the server stop goroutines from blocking
-	// forever on it should the context be canceled later.
-	// tasksStarted 约束下面的提前返回路径：若 Run 在任务 goroutine 启动前返回，
-	// 任务永远不会停止，但仍须关闭通道，避免 context 之后被取消时服务器的停止
-	// goroutine 永久阻塞。
-	tasksStarted := false
-	defer func() {
-		if !tasksStarted {
-			closeTasksStopped()
-		}
-	}()
-
-	// stopDone is closed after beforeStop hooks and deregistration finish, so
-	// servers stop only after cleanup/deregistration even on crash-triggered shutdown.
-	// stopDone 在 beforeStop 钩子与注销完成后关闭，确保即使异常触发停机，服务器也在
-	// 清理与注销之后才停止。
-	stopDone := make(chan struct{})
-	var stopDoneOnce sync.Once
-	closeStopDone := func() {
-		stopDoneOnce.Do(func() { close(stopDone) })
+	if !run.waitServersReady() {
+		return run.rollbackStartup(nil)
 	}
-	defer closeStopDone()
-
-	serverStopErrs := make([]error, len(s.opts.servers))
-	startedServers := 0
-	for i, srv := range s.opts.servers {
-		if s.readyState.Load() >= 2 || s.ctx.Err() != nil {
-			break
-		}
-		startedServers++
-		if srv == nil {
-			continue
-		}
-		eg.Go(func() error {
-			<-ctx.Done()   // wait for stop signal | 等待停止信号
-			<-stopDone     // beforeStop and deregistration finish first | 先完成 beforeStop 与注销
-			<-tasksStopped // tasks stop before their transports | 任务先于传输服务停止
-			stopCtx := cleanupBase
-			if s.opts.stopTimeout > 0 {
-				var cancel context.CancelFunc
-				stopCtx, cancel = context.WithTimeout(stopCtx, s.opts.stopTimeout)
-				defer cancel()
-			}
-			serverStopErrs[i] = srv.Stop(stopCtx)
-			return nil
-		})
-		wg.Add(1)
-		eg.Go(func() error {
-			wg.Done() // here is to ensure core start has begun running before register, so defer is not needed | 这里确保核心启动先于注册开始运行，因此无需 defer
-			err := srv.Start(transportCtx)
-			if err == nil && !stopping() {
-				return errors.New("gala: server exited unexpectedly")
-			}
-			return startupErr(err)
-		})
+	if proceed, err := run.register(); !proceed {
+		return err
 	}
-	wg.Wait()
-	waitWorkers := func() error {
-		err := eg.Wait()
-		if err == nil {
-			err = startupErr(s.ctx.Err())
-		}
-		return errors.Join(err, errors.Join(serverStopErrs...))
-	}
-	shutdownStartedServers := func(cause error) error {
-		cleanupErr := s.stop(true)
-		closeStopDone()
-		closeTasksStopped()
-		return errors.Join(cause, cleanupErr, closeUnstartedServers(startedServers), waitWorkers())
-	}
-	// Wait for servers implementing server.Readier to bind and enter Serve
-	// before advertising the instance in the registry.
-	// 等待实现 server.Readier 的服务器完成监听并进入 Serve 后再向注册中心注册。
-	for _, srv := range s.opts.servers {
-		if r, ok := srv.(server.Readier); ok {
-			select {
-			case <-r.Ready():
-			case <-ctx.Done():
-				return shutdownStartedServers(nil)
-			}
-		}
-	}
-	if stopping() {
-		return shutdownStartedServers(nil)
-	}
-	instance, err := s.registryService()
-	if err != nil {
-		return shutdownStartedServers(err)
-	}
-	s.mux.Lock()
-	s.instance = instance
-	s.mux.Unlock()
-	if s.opts.registry != nil {
-		s.mux.Lock()
-		if stopping() {
-			s.mux.Unlock()
-			return shutdownStartedServers(nil)
-		}
-		rctx, rcancel := context.WithTimeout(ctx, s.opts.registryTimeout)
-		regDone := make(chan struct{})
-		s.regCancel = rcancel
-		s.regDone = regDone
-		s.mux.Unlock()
-
-		err = s.opts.registry.Register(rctx, instance)
-		rcancel()
-
-		s.mux.Lock()
-		lateDereg := s.regCancel == nil
-		s.regCancel = nil
-		s.regDone = nil
-		if err != nil {
-			s.mux.Unlock()
-			close(regDone)
-			return shutdownStartedServers(startupErr(err))
-		}
-		if lateDereg {
-			s.mux.Unlock()
-			close(regDone)
-			cleanupErr := s.stop(true)
-			deregErr := s.deregister(c, instance)
-			closeStopDone()
-			closeTasksStopped()
-			return errors.Join(deregErr, cleanupErr, waitWorkers())
-		}
-		s.registered = true
-		s.mux.Unlock()
-		close(regDone)
-	}
-	for _, fn := range s.opts.afterStart {
-		if fn == nil {
-			continue
-		}
-		if stopping() {
-			return shutdownStartedServers(nil)
-		}
-		if err = fn(ctx); err != nil {
-			return shutdownStartedServers(startupErr(err))
-		}
-	}
-	if stopping() {
-		return shutdownStartedServers(nil)
+	if proceed, err := run.runAfterStart(); !proceed {
+		return err
 	}
 
-	// Tasks start only after the transports are running and the afterStart
-	// hooks have completed, so their jobs can use the app context and the
-	// registered services. One goroutine both starts and stops them: the start
-	// pass finishes (or fails) before any Stop runs, so a shutdown racing with
-	// startup can never leave a task started after its Stop. It is the only
-	// closer of tasksStopped once tasks exist.
-	// 任务仅在传输服务已启动且 afterStart 钩子完成后启动，使其作业可以使用应用
-	// context 与已注册的服务。由同一个 goroutine 负责启停：启动阶段结束（或失败）
-	// 后才执行任何 Stop，因此与启动竞争的停机不会让任务在 Stop 之后又被启动。
-	// 任务存在时它是 tasksStopped 的唯一关闭者。
-	if len(tasks) > 0 {
-		tasksStarted = true
-		eg.Go(func() error {
-			var startErr error
-			for _, task := range tasks {
-				if stopping() {
-					// Shutdown was requested before this task started; do not
-					// start new work. Stop below still runs for every task.
-					// 该任务启动前已请求停机：不再启动新工作。下面的 Stop 仍会
-					// 对每个任务执行。
-					break
-				}
-				// Start sequentially in option order. A failure skips the
-				// remaining starts and is returned after stopping everything.
-				// 按选项顺序依次启动。失败时跳过剩余启动，并在全部停止后返回错误。
-				if err := task.Start(c); err != nil {
-					startErr = startupErr(err)
-					break
-				}
-			}
-
-			if startErr == nil && ctx.Err() == nil {
-				s.readyState.CompareAndSwap(0, 1)
-				<-ctx.Done() // signal, Stop, or a failing goroutine triggered shutdown | 由信号、Stop 或失败的 goroutine 触发停机
-			}
-
-			// Stop sequentially in option order. Every task gets its own
-			// deadline-bounded context derived from cleanupBase, so a task that
-			// exhausts its budget cannot starve the tasks stopped after it.
-			// Cancel happens after the call, never deferred inside the loop.
-			// Every Stop error is recorded: a context.Canceled reported by a
-			// task is a cleanup failure, not the normal signal path.
-			// 按选项顺序依次停止。每个任务都获得从 cleanupBase 派生的独立、带截止
-			// 时间的 context，因此耗尽预算的任务不会饿死其后停止的任务。cancel 在
-			// 调用之后执行，绝不在循环中 defer。每个 Stop 错误都会被收集：任务返回
-			// 的 context.Canceled 属于清理失败，而非正常的信号停机路径。
-			taskTimeout := s.opts.effectiveTaskStopTimeout()
-			var errs []error
-			for _, task := range tasks {
-				stopCtx, cancel := context.WithTimeout(cleanupBase, taskTimeout)
-				if err := task.Stop(stopCtx); err != nil {
-					errs = append(errs, err)
-				}
-				cancel()
-			}
-			taskStopErr = errors.Join(errs...)
-			closeTasksStopped()
-
-			return startErr
-		})
-	} else if ctx.Err() == nil {
-		s.readyState.CompareAndSwap(0, 1)
-	}
-
-	eg.Go(func() error {
-		defer closeStopDone()
-		<-ctx.Done()
-		// Ensure beforeStop hooks and deregistration run even when
-		// shutdown is triggered by a server/task failure or external
-		// context cancellation rather than Stop() / OS signal.
-		// 确保由服务/任务异常或外部 context 取消触发停机时，同样执行
-		// beforeStop 钩子与注册中心注销。
-		s.stop(true)
-		return nil
-	})
-	err = waitWorkers()
-	return errors.Join(err, s.stopErr, taskStopErr)
-}
-
-// onlyCanceled reports whether every leaf in a wrapped or joined error is context.Canceled.
-func onlyCanceled(err error) bool {
-	switch e := err.(type) {
-	case interface{ Unwrap() []error }:
-		children := e.Unwrap()
-		for _, child := range children {
-			if !onlyCanceled(child) {
-				return false
-			}
-		}
-		return len(children) > 0
-	case interface{ Unwrap() error }:
-		return onlyCanceled(e.Unwrap())
-	default:
-		return errors.Is(err, context.Canceled)
-	}
+	run.startTasks()
+	run.watchShutdown()
+	err := run.waitWorkers()
+	return errors.Join(err, s.stopErr, run.taskStopErr)
 }
 
 // Stop gracefully stops the application. It is idempotent and safe to call
@@ -596,100 +268,4 @@ func onlyCanceled(err error) bool {
 // 请直接在 Register 中返回错误或在独立 goroutine 中调用 Stop。
 func (s *Service) Stop() error {
 	return s.stop(false)
-}
-
-func (s *Service) stop(skipDrain bool) error {
-	s.stopOnce.Do(func() {
-		s.readyState.Store(2)
-		if s.cancel != nil {
-			defer s.cancel()
-		}
-		drain := !skipDrain && s.opts.drainDelay > 0
-		s.mux.Lock()
-		rcancel := s.regCancel
-		regDone := s.regDone
-		if !drain && rcancel != nil {
-			s.regCancel = nil
-		}
-		s.mux.Unlock()
-		if rcancel != nil {
-			rcancel()
-		}
-
-		var errs []error
-		detached := ServiceContextKey.NewContext(context.WithoutCancel(s.ctx), s)
-		budget := s.opts.stopTimeout
-		if budget <= 0 {
-			budget = 30 * time.Second
-		}
-		deadline := time.Now().Add(budget)
-		if parent, ok := s.ctx.Deadline(); ok && parent.Before(deadline) {
-			deadline = parent
-		}
-		hookCtx, cancel := context.WithDeadline(detached, deadline)
-		for _, fn := range s.opts.beforeStop {
-			if fn == nil {
-				continue
-			}
-			if err := fn(hookCtx); err != nil {
-				errs = append(errs, err)
-			}
-		}
-		cancel()
-
-		if drain && regDone != nil {
-			<-regDone
-		}
-
-		s.mux.Lock()
-		registered := s.registered
-		s.registered = false
-		instance := s.instance
-		s.mux.Unlock()
-		if registered {
-			if err := s.deregister(detached, instance); err != nil {
-				errs = append(errs, err)
-			}
-		}
-
-		if drain {
-			timer := time.NewTimer(s.opts.drainDelay)
-			select {
-			case <-timer.C:
-			case <-s.ctx.Done():
-				timer.Stop()
-			}
-		}
-
-		s.stopErr = errors.Join(errs...)
-	})
-	return s.stopErr
-}
-
-func (s *Service) registryService() (*registry.ServiceInstance, error) {
-	endpoints := make([]string, 0, len(s.opts.endpoints))
-	for _, e := range s.opts.endpoints {
-		if e == nil {
-			continue
-		}
-		endpoints = append(endpoints, e.String())
-	}
-	if len(endpoints) == 0 {
-		for _, srv := range s.opts.servers {
-			if r, ok := srv.(server.Endpointer); ok {
-				e, err := r.Endpoint()
-				if err != nil {
-					return nil, err
-				}
-				endpoints = append(endpoints, e.String())
-			}
-		}
-	}
-	return &registry.ServiceInstance{
-		ID:        s.opts.id,
-		Name:      s.opts.name,
-		Version:   s.opts.version,
-		Metadata:  maps.Clone(s.opts.metadata),
-		Endpoints: endpoints,
-	}, nil
 }

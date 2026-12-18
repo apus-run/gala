@@ -64,7 +64,7 @@ func TestProperty_ServiceInstanceEqualAndClone(t *testing.T) {
 		c := a.Clone()
 
 		// Reflexive
-		if !a.Equal(a) {
+		if !a.Equal(a) { //nolint:gocritic // Verify reflexivity with the same instance.
 			t.Fatalf("seed=%d iter=%d: reflexive Equal failed", seed, iter)
 		}
 

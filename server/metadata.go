@@ -306,7 +306,8 @@ func WithRequestMetadata(ctx context.Context, md RequestMetadata) context.Contex
 		return ctx
 	}
 	next := editableStore(ctx, len(md))
-	if len(next.entries)+len(md) <= 16 {
+	const linearScanLimit = 16
+	if len(next.entries)+len(md) <= linearScanLimit {
 		for key, vs := range md {
 			next.set(key, slices.Clone(vs), false)
 		}

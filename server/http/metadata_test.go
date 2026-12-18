@@ -20,7 +20,7 @@ func TestServeHTTP_ExtractsRequestMetadata(t *testing.T) {
 		w.WriteHeader(http.StatusOK)
 	})))
 
-	req := httptest.NewRequest(http.MethodGet, "/ping", nil)
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/ping", http.NoBody)
 	req.Header.Set("X-App-Trace-Id", "trace-123")
 	req.Header.Set("X-App-User-Id", "user-7")
 	srv.ServeHTTP(httptest.NewRecorder(), req)
@@ -40,7 +40,7 @@ func TestServeHTTP_WithMetadataHeadersDisableAndCustom(t *testing.T) {
 			_, hasMD = server.RequestMetadataFromContext(r.Context())
 		})),
 	)
-	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", http.NoBody)
 	req.Header.Set(server.HeaderTraceID, "t-1")
 	disabled.ServeHTTP(httptest.NewRecorder(), req)
 	if hasMD {
@@ -66,7 +66,7 @@ func TestServeHTTP_WithMetadataHeadersDisableAndCustom(t *testing.T) {
 			}
 		})),
 	)
-	req2 := httptest.NewRequest(http.MethodGet, "/", nil)
+	req2 := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", http.NoBody)
 	req2 = req2.WithContext(server.WithRequestMetadataValues(req2.Context(), "app.key", "local"))
 	req2.Header.Add("X-Tenant-ID", "acme")
 	req2.Header.Add("X-Tenant-ID", "")
@@ -94,7 +94,7 @@ func TestHeaderAndApplicationKeys(t *testing.T) {
 			t.Errorf("parent header = %q, want wire", got)
 		}
 	})))
-	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", http.NoBody)
 	req.Header.Set("X-Tenant-ID", "wire")
 	srv.ServeHTTP(httptest.NewRecorder(), req.WithContext(server.WithRequestMetadataValues(req.Context(), "X-Tenant-ID", "local")))
 }

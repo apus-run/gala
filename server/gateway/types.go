@@ -67,13 +67,18 @@ type ServerOptions struct {
 
 // DefaultOptions returns a new ServerOptions holding the package defaults | DefaultOptions 返回持有包默认值的 ServerOptions.
 func DefaultOptions() *ServerOptions {
+	const (
+		defaultReadTimeout    = 5 * time.Second
+		defaultIdleTimeout    = 60 * time.Second
+		defaultMaxHeaderBytes = 1 << 20
+	)
 	return &ServerOptions{
 		network:        "tcp",
 		addr:           ":0",
 		shutdownFunc:   func() {},
-		readTimeout:    5 * time.Second,
-		idleTimeout:    60 * time.Second,
-		maxHeaderBytes: 1 << 20,
+		readTimeout:    defaultReadTimeout,
+		idleTimeout:    defaultIdleTimeout,
+		maxHeaderBytes: defaultMaxHeaderBytes,
 	}
 }
 

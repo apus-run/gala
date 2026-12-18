@@ -106,7 +106,7 @@ func sameEndpoints(a, b []string) bool {
 		return true
 	case 1:
 		return a[0] == b[0]
-	case 2:
+	case 2: //nolint:mnd // Two endpoints can be compared directly without sorting.
 		return (a[0] == b[0] && a[1] == b[1]) || (a[0] == b[1] && a[1] == b[0])
 	}
 	return slices.Equal(

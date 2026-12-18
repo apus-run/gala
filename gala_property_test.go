@@ -161,32 +161,32 @@ func (r *propRegistry) Close() error {
 	return nil
 }
 
-func genRandomErrorTree(rng *rand.Rand, depth int) (err error, hasNonNil bool, allCanceled bool) {
+func genRandomErrorTree(rng *rand.Rand, depth int) (hasNonNil, allCanceled bool, err error) {
 	if depth <= 0 || rng.IntN(3) == 0 {
 		switch rng.IntN(4) {
 		case 0:
-			return context.Canceled, true, true
+			return true, true, context.Canceled
 		case 1:
-			return context.DeadlineExceeded, true, false
+			return true, false, context.DeadlineExceeded
 		case 2:
-			return errors.New("custom error"), true, false
+			return true, false, errors.New("custom error")
 		default:
-			return nil, false, true
+			return false, true, nil
 		}
 	}
 	if rng.IntN(2) == 0 {
-		child, childNonNil, childAllCanceled := genRandomErrorTree(rng, depth-1)
+		childNonNil, childAllCanceled, child := genRandomErrorTree(rng, depth-1)
 		if child == nil {
-			return fmt.Errorf("wrap: %w", child), true, false
+			return true, false, fmt.Errorf("wrap: %w", child)
 		}
-		return fmt.Errorf("wrap: %w", child), childNonNil, childAllCanceled
+		return childNonNil, childAllCanceled, fmt.Errorf("wrap: %w", child)
 	}
 	n := 1 + rng.IntN(4)
 	children := make([]error, 0, n)
 	hasNonNil = false
 	allCanceled = true
 	for range n {
-		c, cNonNil, cAll := genRandomErrorTree(rng, depth-1)
+		cNonNil, cAll, c := genRandomErrorTree(rng, depth-1)
 		children = append(children, c)
 		if cNonNil {
 			hasNonNil = true
@@ -195,7 +195,7 @@ func genRandomErrorTree(rng *rand.Rand, depth int) (err error, hasNonNil bool, a
 			}
 		}
 	}
-	return errors.Join(children...), hasNonNil, allCanceled
+	return hasNonNil, allCanceled, errors.Join(children...)
 }
 
 func TestProperty_OnlyCanceledAlgebra(t *testing.T) {
@@ -205,7 +205,7 @@ func TestProperty_OnlyCanceledAlgebra(t *testing.T) {
 
 	for iter := range iters {
 		depth := rng.IntN(5)
-		err, hasNonNil, allCanceled := genRandomErrorTree(rng, depth)
+		hasNonNil, allCanceled, err := genRandomErrorTree(rng, depth)
 		want := hasNonNil && allCanceled
 		got := onlyCanceled(err)
 		if got != want {
@@ -272,6 +272,7 @@ func assertLifecycleInvariants(t *testing.T, f lifecyclePropFixture, seed uint64
 }
 
 func runLifecyclePropCase(t *testing.T, rng *rand.Rand, seed uint64, iter int) {
+	t.Helper()
 	var seq atomic.Int64
 	parentCtx, parentCancel := context.WithCancel(t.Context())
 	defer parentCancel()
@@ -302,9 +303,10 @@ func runLifecyclePropCase(t *testing.T, rng *rand.Rand, seed uint64, iter int) {
 	}
 	if numServers > 0 {
 		idx := rng.IntN(numServers)
-		if faultMode == 2 {
+		switch faultMode {
+		case 2:
 			rawServers[idx].crashErr = errors.New("server crashed")
-		} else if faultMode == 6 {
+		case 6:
 			rawServers[idx].earlyNilExit = true
 		}
 	}
@@ -336,10 +338,10 @@ func runLifecyclePropCase(t *testing.T, rng *rand.Rand, seed uint64, iter int) {
 	triggerShutdown := func() {
 		switch triggerMode {
 		case 0:
-			go app.Stop()
+			go func() { _ = app.Stop() }() // The property verifies lifecycle invariants, including injected failures.
 		case 1:
 			for range 3 {
-				go app.Stop()
+				go func() { _ = app.Stop() }() // The property verifies lifecycle invariants, including injected failures.
 			}
 		case 2:
 			parentCancel()
@@ -388,7 +390,7 @@ func runLifecyclePropCase(t *testing.T, rng *rand.Rand, seed uint64, iter int) {
 	}
 
 	select {
-	case <-runDone:
+	case <-runDone: //nolint:errcheck // The property verifies shutdown invariants for both successful and faulty runs.
 	case <-time.After(3 * time.Second):
 		parentCancel()
 		t.Fatalf("seed=%d iter=%d: Run() deadlocked", seed, iter)
