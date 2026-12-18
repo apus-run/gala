@@ -21,8 +21,10 @@ func Wrap(handler http.Handler, mw func(http.Handler) http.Handler, more ...func
 
 func (g *Group) Group() *Group
 func (g *Group) Mount(basePath string) *Group
+func (g *Group) Host(host string) *Group
 func (g *Group) With(mw func(http.Handler) http.Handler, more ...func(http.Handler) http.Handler) *Group
 func (g *Group) Use(mw func(http.Handler) http.Handler, more ...func(http.Handler) http.Handler)
+func (g *Group) Freeze()
 
 func (g *Group) Route(configureFn func(*Group))
 func (g *Group) Handle(pattern string, handler http.Handler)
@@ -33,6 +35,8 @@ func (g *Group) HandleFiles(pattern string, root http.FileSystem)
 func (g *Group) HandleRoot(method string, handler http.Handler)
 func (g *Group) HandleRootFunc(method string, handler http.HandlerFunc)
 func (g *Group) NotFoundHandler(handler http.HandlerFunc)
+func (g *Group) MethodNotAllowedHandler(handler http.HandlerFunc)
+func (g *Group) AutoOptions(enabled bool)
 func (g *Group) Handler(r *http.Request) (http.Handler, string)
 func (g *Group) ServeHTTP(w http.ResponseWriter, r *http.Request)
 
@@ -47,6 +51,7 @@ func Adapt(handler HandlerFunc, onError ErrorHandler) http.HandlerFunc
 | `Mount(mux, base)` | 根组 + 路径前缀 |
 | `Group()` | 派生同级子组，继承当前中间件 |
 | `Mount(base)` | 派生子组并追加路径前缀 |
+| `Host(host)` | 派生仅匹配指定主机的子组 |
 | `With(mw...)` | 派生带额外中间件的子组，不改动原组 |
 
 根组与子组是同一个类型，都实现 `http.Handler`，可直接传给 `http.ListenAndServe`。
@@ -135,9 +140,9 @@ api.GET("/users/{id}", luo.Adapt(loadUser,
 ))
 ```
 
-`Adapt` 的两个参数必须非 nil，配置错误会在构造时 panic。业务 handler 返回 nil 时不调用错误处理器；返回非 nil 错误时调用一次。适配器保留原始 `ResponseWriter`，不限制 SSE、Flush 或 Hijack。业务 handler 应在写响应前返回错误；如果已经写出响应，错误处理器应只记录错误，避免再次写入。组件不预设错误类型、状态码映射或编解码格式。
+`Adapt` 的两个参数必须非 nil，配置错误会在构造时 panic。业务 handler 返回 nil 时不调用错误处理器；返回非 nil 错误时调用一次。适配器通过实现 `Unwrap()`、`Flush()`、`FlushError()`、`Hijack()`、`ReadFrom()` 保留流式与 `http.ResponseController` 能力。流式处理可使用 `http.NewResponseController(w).Flush()` 获取底层刷新错误。空数据复制没有开始写响应，随后返回的错误仍可由 `onError` 正常处理。如果业务 handler 在已开始写出响应后才返回错误，`onError` 仍会被调用（便于记录日志），但传入的 `ResponseWriter` 会静默丢弃后续写入，防止破坏响应。组件不预设错误类型、状态码映射或编解码格式。
 
-## 中间件
+## 中间件与冻结
 
 | 添加位置 | 生效范围 | 执行时机 |
 | --- | --- | --- |
@@ -145,17 +150,22 @@ api.GET("/users/{id}", luo.Adapt(loadUser,
 | 子组 `Use(...)` | 该组及其后代注册的路由 | 路由匹配后，可读 `r.PathValue()` |
 | `With(...)` 后接的调用 | 只作用于紧接着注册的那条路由 | 同上 |
 
-- 中间件按添加顺序执行。
+- 中间件按添加顺序执行；传入 `nil` 中间件会在注册时 panic。
 - 同一个组注册过路由之后再调用 `Use` 会 panic（`luo: Use called after routes were registered on this group`）。需要在注册之后追加中间件时，用 `With` 或 `Group` 派生新组——派生出的组不携带"已注册路由"状态，可以继续 `Use`。
 - `Route` 在根组上调用时会自动派生一个子组，路由和中间件写在回调里，不会污染根组的中间件栈。
-- 路由注册只应在启动阶段、单个 goroutine 中完成。组件不保证并发注册安全，只保证注册完成后并发读取（即正常处理请求）是安全的。
+- 全局中间件链会在 `Freeze()` 或首次 `ServeHTTP` 时预编译一次并锁定全局配置（根级 `Use`、`NotFoundHandler`、`MethodNotAllowedHandler`、`AutoOptions`），之后调用这些配置方法会 panic。显式调用 `Freeze()` 还会锁定通过 `Group` 注册路由和修改子组中间件的操作。注册只应在启动阶段单 goroutine 完成，冻结后并发读取安全。
 
-## 根路径与 404
+### 从 v0.18.2 升级
+
+- 将根级中间件和自定义 404 等全局配置移至首次请求前；启动阶段可以显式调用 `Freeze()`，以提前构建中间件链并结束路由注册。
+- `Adapt` 的业务 handler 现在收到用于跟踪响应状态的 `ResponseWriter` 包装器。若业务代码需要基于原始 writer 的扩展能力，可通过 `Unwrap()` 访问它。错误发生在响应写出前时，`onError` 继续收到原始 writer；响应写出后，`onError` 收到丢弃写入的 writer，以便记录错误。
+
+## 根路径、404 与 405
 
 - 根路径 `"/"` 有两种语义：`HandleFunc("/")` 会注册成 `"/{$}"`，只匹配该组的根路径；`Handle("/")` 保留结尾斜杠模式，注册成 `"/"`，会兜住该组下所有未被更具体模式匹配的路径（catch-all）。要"只处理根路径"用前者。
 - 挂载组的根路径（如 `/api`）用 `HandleRoot`/`HandleRootFunc` 注册：`Handle("/")` 这类结尾斜杠模式会让 `http.ServeMux` 对 `/api` 回 301 跳到 `/api/`，`HandleRoot` 直接注册 `/api` 返回 200，省掉这次往返。`method` 传空字符串表示匹配所有方法。
 - 方法不匹配返回 `405 Method Not Allowed` 并带 `Allow` 头，路径清理重定向由 `http.ServeMux` 处理，这两类响应都不经过自定义 404。
-- `NotFoundHandler(fn)` 只在该组确实无路由匹配时触发，且总是设置在根组上（在子组上调用也会写到根组）。`DisableNotFoundHandler()` 已废弃，无效果。
+- `NotFoundHandler(fn)`、`MethodNotAllowedHandler(fn)` 与 `AutoOptions(true)` 均设置在根组上（在子组上调用同样写入根组）：`MethodNotAllowedHandler` 在调用前已填好 `Allow` 头；`AutoOptions(true)` 对已有路径未显式注册的 `OPTIONS` 返回 `204` 与 `Allow`，显式 `OPTIONS` 路由依然优先。`DisableNotFoundHandler()` 已废弃，无效果。
 
 ## 静态文件与单条路由
 

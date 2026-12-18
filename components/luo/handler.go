@@ -16,18 +16,30 @@ type HandlerFunc func(http.ResponseWriter, *http.Request) error
 type ErrorHandler func(http.ResponseWriter, *http.Request, error)
 
 // Adapt converts an error-returning handler to a standard http.HandlerFunc.
-// Both arguments must be non-nil. The original writer and request are preserved,
-// including streaming/hijacking interfaces. The handler should return errors
-// before writing a response; otherwise onError must avoid writing it again.
+// Both arguments must be non-nil. The handler receives a tracking writer that
+// supports Flush, FlushError, Hijack, ReadFrom, and http.ResponseController Unwrap.
+// If handler returns an error after the response has already started, onError
+// is called with a discarding ResponseWriter so it can log the error without
+// corrupting the response.
 // Adapt 把返回错误的处理器转换为标准 http.HandlerFunc。两个参数都必须非 nil。
-// 原始 writer 与 request 保持不变（含流式/hijack 接口）。处理器应在写出响应前
-// 返回错误，否则 onError 不得重复写响应。
+// handler 收到用于跟踪响应状态的 writer，支持 Flush、FlushError、Hijack、ReadFrom
+// 与 http.ResponseController Unwrap。
+// 若处理器在响应已开始后返回错误，仍会调用 onError（便于记录日志），但传入的
+// ResponseWriter 会静默丢弃写入，避免破坏已发出的响应。
 func Adapt(handler HandlerFunc, onError ErrorHandler) http.HandlerFunc {
 	if handler == nil || onError == nil {
 		panic("luo: Adapt requires a handler and an error handler")
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
-		if err := handler(w, r); err != nil {
+		tw, ok := w.(*responseTracker)
+		if !ok {
+			tw = &responseTracker{ResponseWriter: w}
+		}
+		if err := handler(tw, r); err != nil {
+			if tw.started {
+				onError(&discardWriter{header: make(http.Header)}, r, err)
+				return
+			}
 			onError(w, r, err)
 		}
 	}
