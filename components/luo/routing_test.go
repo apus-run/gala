@@ -591,6 +591,53 @@ func TestInvalidPatterns(t *testing.T) {
 	}
 }
 
+func TestHandleRootMatchesOnlyRoot(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		group  func(*luo.Group) *luo.Group
+		method string
+		path   string
+		host   string
+	}{
+		{"empty base path", func(g *luo.Group) *luo.Group { return g }, http.MethodGet, "/", ""},
+		{"slash base path", func(g *luo.Group) *luo.Group { return g.Mount("/") }, "", "/", ""},
+		{"host root", func(g *luo.Group) *luo.Group { return g.Host("admin.test") }, http.MethodGet, "/", "admin.test"},
+		{"mounted root", func(g *luo.Group) *luo.Group { return g.Mount("/api") }, "", "/api", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := luo.New(http.NewServeMux())
+			tc.group(root).HandleRootFunc(tc.method, func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusNoContent)
+			})
+			postStatus := http.StatusNoContent
+			if tc.method != "" {
+				postStatus = http.StatusMethodNotAllowed
+			}
+			missing := strings.TrimSuffix(tc.path, "/") + "/missing"
+			for _, req := range []struct {
+				method string
+				path   string
+				status int
+			}{
+				{http.MethodGet, tc.path, http.StatusNoContent},
+				{http.MethodPost, tc.path, postStatus},
+				{http.MethodGet, missing, http.StatusNotFound},
+				{http.MethodPost, missing, http.StatusNotFound},
+			} {
+				r := httptest.NewRequest(req.method, req.path, http.NoBody)
+				if tc.host != "" {
+					r.Host = tc.host
+				}
+				w := httptest.NewRecorder()
+				root.ServeHTTP(w, r)
+				if w.Code != req.status {
+					t.Errorf("%s %s: status = %d, want %d", req.method, req.path, w.Code, req.status)
+				}
+			}
+		})
+	}
+}
+
 func TestHandleRoot(t *testing.T) {
 	// create client that doesn't follow redirects
 	client := &http.Client{

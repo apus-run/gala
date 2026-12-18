@@ -163,7 +163,7 @@ api.GET("/users/{id}", luo.Adapt(loadUser,
 ## 根路径、404 与 405
 
 - 根路径 `"/"` 有两种语义：`HandleFunc("/")` 会注册成 `"/{$}"`，只匹配该组的根路径；`Handle("/")` 保留结尾斜杠模式，注册成 `"/"`，会兜住该组下所有未被更具体模式匹配的路径（catch-all）。要"只处理根路径"用前者。
-- 挂载组的根路径（如 `/api`）用 `HandleRoot`/`HandleRootFunc` 注册：`Handle("/")` 这类结尾斜杠模式会让 `http.ServeMux` 对 `/api` 回 301 跳到 `/api/`，`HandleRoot` 直接注册 `/api` 返回 200，省掉这次往返。`method` 传空字符串表示匹配所有方法。
+- 挂载组的根路径（如 `/api`）用 `HandleRoot`/`HandleRootFunc` 注册：`Handle("/")` 这类结尾斜杠模式会让 `http.ServeMux` 对 `/api` 回 301 跳到 `/api/`，`HandleRoot` 直接注册 `/api` 返回 200，省掉这次往返。基础路径为空或为 `/` 时，注册为 `/{$}`，只匹配根路径。`method` 传空字符串表示匹配所有方法。
 - 方法不匹配返回 `405 Method Not Allowed` 并带 `Allow` 头，路径清理重定向由 `http.ServeMux` 处理，这两类响应都不经过自定义 404。
 - `NotFoundHandler(fn)`、`MethodNotAllowedHandler(fn)` 与 `AutoOptions(true)` 均设置在根组上（在子组上调用同样写入根组）：`MethodNotAllowedHandler` 在调用前已填好 `Allow` 头；`AutoOptions(true)` 对已有路径未显式注册的 `OPTIONS` 返回 `204` 与 `Allow`，显式 `OPTIONS` 路由依然优先。`DisableNotFoundHandler()` 已废弃，无效果。
 

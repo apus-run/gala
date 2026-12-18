@@ -440,11 +440,11 @@ func (g *Group) HandleRoot(method string, handler http.Handler) {
 	g.ensureMutable()
 	g.lockRoot() // lock group on first route registration | 首次注册路由时锁定本组
 
-	// for empty base path, use "/" to match the root
-	// 基础路径为空时用 "/" 匹配根
+	// Match only the root, including when the group has an empty base path.
+	// 基础路径为空或为根路径时，仅匹配根路径。
 	path := g.basePath
-	if path == "" {
-		path = "/"
+	if path == "" || path == "/" {
+		path = "/{$}"
 	}
 	pattern := g.host + path
 
