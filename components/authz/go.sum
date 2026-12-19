@@ -26,10 +26,12 @@ github.com/AzureAD/microsoft-authentication-library-for-go v1.4.2 h1:oygO0locgZJ
 github.com/AzureAD/microsoft-authentication-library-for-go v1.4.2/go.mod h1:wP83P5OoQ5p6ip3ScPr0BAq0BvuPAvacpEuSzyouqAI=
 github.com/alicebob/miniredis/v2 v2.40.0 h1:6IgTQbvm2JiMYZ8yur/acNJzVjtSOWCelxXbk/LUBXc=
 github.com/alicebob/miniredis/v2 v2.40.0/go.mod h1:TcL7YfarKPGDAthEtl5NBeHZfeUQj6OXMm/+iu5cLMM=
-github.com/apus-run/gala/components/authz/adapter/gorm v0.18.1 h1:SQDS1eKaBksdb6CQOuAqefq/eNuR7KdRUBU347vwZkk=
-github.com/apus-run/gala/components/authz/adapter/gorm v0.18.1/go.mod h1:o8ZmMuBgTLN9KkWATiSFOFmedXTPb1Yp3gnQcGPZLsY=
-github.com/apus-run/gala/components/authz/adapter/redis v0.18.1 h1:mEJiZZptYu+S8RtJNPM7bvQjyiIuO84ud8b3BmpA85k=
-github.com/apus-run/gala/components/authz/adapter/redis v0.18.1/go.mod h1:S/BwNvqcbPUNf2NDZdfhehJKKG4+k1xcQzHnPAd/1OI=
+github.com/apus-run/gala/components/authz/adapter/gorm v0.21.1 h1:8xiI19UG7X2Sa2gdbGsKbiZNHjwamrTInfGrWFq8ii8=
+github.com/apus-run/gala/components/authz/adapter/gorm v0.21.1/go.mod h1:x9eGan5LhvYo2U1oRACaeNnFY8zMAmUaRM11Ekop1D0=
+github.com/apus-run/gala/components/authz/adapter/redis v0.21.1 h1:EzQ2Hru9QF7lqPawsXAkmAxSkmO54cgzqFn+i1kFLUY=
+github.com/apus-run/gala/components/authz/adapter/redis v0.21.1/go.mod h1:EutAweoK/bKq3TsG1/djDkPBk6zT7hBWxrjMGc0SaIo=
+github.com/apus-run/gala/components/rdb v0.21.0 h1:IKEvTEuQQC14zu+69E//lV1qz0uA5xzzb0AZ0Q6ZN0k=
+github.com/apus-run/gala/components/rdb v0.21.0/go.mod h1:Flo4wYcVXjexgsphVzQD/Z/kN1igdfJ90fNgmJxGixM=
 github.com/bmatcuk/doublestar/v4 v4.6.1/go.mod h1:xBQ8jztBU6kakFMg+8WGxn0c6z1fTSPVIjEY1Wr7jzc=
 github.com/bmatcuk/doublestar/v4 v4.9.1 h1:X8jg9rRZmJd4yRy7ZeNDRnM+T3ZfHv15JiBJ/avrEXE=
 github.com/bmatcuk/doublestar/v4 v4.9.1/go.mod h1:xBQ8jztBU6kakFMg+8WGxn0c6z1fTSPVIjEY1Wr7jzc=
