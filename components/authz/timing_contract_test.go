@@ -20,12 +20,30 @@ func TestPolicyExpiresAtExactMaximumAge(t *testing.T) {
 		a := newSyncAuthorizer(t, &syncSource{policy: alicePolicy}, WithMaxPolicyAge(age))
 		time.Sleep(age - time.Nanosecond)
 		assertAlice(t, a, true)
+		if allowed, explain, err := a.EnforceWithExplain("alice", "/reports", "GET"); !allowed || len(explain) == 0 || err != nil {
+			t.Fatalf("before T explain: allowed=%v explain=%v err=%v", allowed, explain, err)
+		}
+		if results, err := a.BatchEnforce([][]any{{"alice", "/reports", "GET"}}); err != nil || len(results) != 1 || !results[0] {
+			t.Fatalf("before T batch: results=%v err=%v", results, err)
+		}
+		if results, err := a.BatchEnforce(nil); err != nil || len(results) != 0 {
+			t.Fatalf("before T empty batch: results=%v err=%v", results, err)
+		}
 		if _, err := a.GetRolesForUser("alice"); err != nil {
 			t.Fatal(err)
 		}
 		time.Sleep(time.Nanosecond)
 		if allowed, err := a.Enforce("alice", "/reports", "GET"); allowed || !errors.Is(err, ErrPolicyStale) {
 			t.Fatalf("at T: allowed=%v err=%v", allowed, err)
+		}
+		if allowed, explain, err := a.EnforceWithExplain("alice", "/reports", "GET"); allowed || explain != nil || !errors.Is(err, ErrPolicyStale) {
+			t.Fatalf("at T explain: allowed=%v explain=%v err=%v", allowed, explain, err)
+		}
+		if results, err := a.BatchEnforce([][]any{{"alice", "/reports", "GET"}}); results != nil || !errors.Is(err, ErrPolicyStale) {
+			t.Fatalf("at T batch: results=%v err=%v", results, err)
+		}
+		if results, err := a.BatchEnforce(nil); results != nil || !errors.Is(err, ErrPolicyStale) {
+			t.Fatalf("at T empty batch: results=%v err=%v", results, err)
 		}
 		if roles, err := a.GetRolesForUser("alice"); roles != nil || !errors.Is(err, ErrPolicyStale) {
 			t.Fatalf("at T: roles=%v err=%v", roles, err)

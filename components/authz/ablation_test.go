@@ -2,6 +2,9 @@ package authz
 
 import (
 	"errors"
+	"slices"
+	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -136,6 +139,82 @@ func TestAblationPolicyExpiry(t *testing.T) {
 				}
 			} else if !allowed || err != nil {
 				t.Fatalf("allowed=%v err=%v", allowed, err)
+			}
+		})
+	}
+}
+
+// Compares sequential Enforce calls against single-RLock BatchEnforce while a
+// concurrent LoadPolicy swaps from snapshot A (/a only) to snapshot B (/b only).
+// Without a single read lock across the batch, the two items can observe
+// different snapshots ([true, true]); BatchEnforce evaluates both items against
+// snapshot A ([true, false]) before LoadPolicy acquires the write lock.
+func TestAblationBatchEnforceSingleSnapshot(t *testing.T) {
+	const (
+		snapA = "p, alice, /a, GET\n"
+		snapB = "p, alice, /b, GET\n"
+	)
+	modelText := strings.Replace(testAllowModel, "g(r.sub, p.sub)", "hook(r.obj) && g(r.sub, p.sub)", 1)
+
+	for _, singleLock := range []bool{false, true} {
+		t.Run(map[bool]string{false: "without_single_lock", true: "with_single_lock"}[singleLock], func(t *testing.T) {
+			source := &syncSource{policy: snapA}
+			a, err := New(WithModelFilePath(writeModelFile(t, modelText)), WithPolicyAdapter(source))
+			if err != nil {
+				t.Fatal(err)
+			}
+			startReload := make(chan struct{})
+			reloadDone := make(chan error, 1)
+			var once sync.Once
+			a.engine.AddFunction("hook", func(args ...any) (any, error) {
+				if len(args) > 0 && args[0] == "/a" {
+					once.Do(func() {
+						source.set(snapB, nil)
+						close(startReload)
+						if singleLock {
+							// Give LoadPolicy time to contend on the write lock while BatchEnforce holds RLock.
+							time.Sleep(20 * time.Millisecond)
+						}
+					})
+				}
+				return true, nil
+			})
+			go func() {
+				<-startReload
+				reloadDone <- a.LoadPolicy()
+			}()
+
+			var results []bool
+			if singleLock {
+				results, err = a.BatchEnforce([][]any{
+					{"alice", "/a", "GET"},
+					{"alice", "/b", "GET"},
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if loadErr := <-reloadDone; loadErr != nil {
+					t.Fatal(loadErr)
+				}
+				if !slices.Equal(results, []bool{true, false}) {
+					t.Fatalf("with_single_lock results=%v, want [true false]", results)
+				}
+			} else {
+				first, err := a.Enforce("alice", "/a", "GET")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if loadErr := <-reloadDone; loadErr != nil {
+					t.Fatal(loadErr)
+				}
+				second, err := a.Enforce("alice", "/b", "GET")
+				if err != nil {
+					t.Fatal(err)
+				}
+				results = []bool{first, second}
+				if !slices.Equal(results, []bool{true, true}) {
+					t.Fatalf("without_single_lock results=%v, want [true true] (torn snapshot)", results)
+				}
 			}
 		})
 	}

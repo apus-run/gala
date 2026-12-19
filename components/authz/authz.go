@@ -29,6 +29,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -110,6 +111,45 @@ func (a *Authorizer) Enforce(rvals ...any) (bool, error) {
 		return false, fmt.Errorf("authz: enforce: %w", err)
 	}
 	return allowed, nil
+}
+
+// EnforceWithExplain checks model-specific request values and returns a copy of
+// the matched policy rule(s) alongside the decision.
+// EnforceWithExplain 用同步执行器校验模型相关请求值，并返回命中策略规则的副本。
+func (a *Authorizer) EnforceWithExplain(rvals ...any) (bool, []string, error) {
+	if err := a.policyFresh(); err != nil {
+		return false, nil, err
+	}
+	e := a.engine
+	lock := e.GetLock()
+	lock.RLock()
+	defer lock.RUnlock()
+	allowed, explain, err := e.Enforcer.EnforceEx(rvals...)
+	if err != nil {
+		return false, nil, fmt.Errorf("authz: enforce: %w", err)
+	}
+	return allowed, slices.Clone(explain), nil
+}
+
+// BatchEnforce checks multiple model-specific requests against a single policy
+// snapshot under the enforcer's read lock.
+// BatchEnforce 在执行器单次读锁下基于同一策略快照批量校验多组请求值。
+func (a *Authorizer) BatchEnforce(requests [][]any) ([]bool, error) {
+	if err := a.policyFresh(); err != nil {
+		return nil, err
+	}
+	if len(requests) == 0 {
+		return []bool{}, nil
+	}
+	e := a.engine
+	lock := e.GetLock()
+	lock.RLock()
+	defer lock.RUnlock()
+	results, err := e.Enforcer.BatchEnforce(requests)
+	if err != nil {
+		return nil, fmt.Errorf("authz: batch enforce: %w", err)
+	}
+	return results, nil
 }
 
 // LoadPolicy reloads policies through the synchronized enforcer | LoadPolicy 通过同步执行器重载策略。

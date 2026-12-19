@@ -504,3 +504,103 @@ func TestNewLoadsUnfilteredFilterCapableAdapter(t *testing.T) {
 		t.Fatalf("initial policy loads=%d, want 1", adapter.calls)
 	}
 }
+
+func TestEnforceWithExplainDecisionsAndIsolation(t *testing.T) {
+	text := strings.Replace(testACLModel, "!some(where (p.eft == deny))", "some(where (p.eft == allow)) && !some(where (p.eft == deny))", 1)
+	a, err := New(
+		WithModelFilePath(writeModelFile(t, text)),
+		WithPolicyAdapter(stringadapter.NewAdapter("p, reader, /reports/*, GET, allow\np, reader, /reports/private/*, GET, deny\ng, alice, reader")),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	allowed, explain, err := a.EnforceWithExplain("alice", "/reports/1", "GET")
+	if err != nil || !allowed || !slices.Equal(explain, []string{"reader", "/reports/*", "GET", "allow"}) {
+		t.Fatalf("allow match: allowed=%v explain=%v err=%v", allowed, explain, err)
+	}
+	// Mutating the returned slice must not affect subsequent checks.
+	explain[0] = "mutated"
+	allowed, explainAgain, err := a.EnforceWithExplain("alice", "/reports/1", "GET")
+	if err != nil || !allowed || !slices.Equal(explainAgain, []string{"reader", "/reports/*", "GET", "allow"}) {
+		t.Fatalf("after mutation: allowed=%v explain=%v err=%v", allowed, explainAgain, err)
+	}
+
+	// Explicit deny returns allowed=false with the matched deny rule.
+	allowed, explain, err = a.EnforceWithExplain("alice", "/reports/private/1", "GET")
+	if err != nil || allowed || !slices.Equal(explain, []string{"reader", "/reports/private/*", "GET", "deny"}) {
+		t.Fatalf("explicit deny: allowed=%v explain=%v err=%v", allowed, explain, err)
+	}
+
+	// Default deny (no rule matched) returns allowed=false with empty explain.
+	allowed, explain, err = a.EnforceWithExplain("alice", "/settings", "GET")
+	if err != nil || allowed || len(explain) != 0 {
+		t.Fatalf("default deny: allowed=%v explain=%v err=%v", allowed, explain, err)
+	}
+
+	// Wrong arity preserves authz: enforce: error prefix.
+	allowed, explain, err = a.EnforceWithExplain("alice", "/reports/1")
+	if allowed || explain != nil || err == nil || !strings.HasPrefix(err.Error(), "authz: enforce: ") {
+		t.Fatalf("invalid arity: allowed=%v explain=%v err=%v", allowed, explain, err)
+	}
+}
+
+func TestBatchEnforceDecisionsErrorsAndConcurrency(t *testing.T) {
+	text := strings.Replace(testACLModel, "!some(where (p.eft == deny))", "some(where (p.eft == allow)) && !some(where (p.eft == deny))", 1)
+	a, err := New(
+		WithModelFilePath(writeModelFile(t, text)),
+		WithPolicyAdapter(stringadapter.NewAdapter("p, reader, /reports/*, GET, allow\np, reader, /reports/private/*, GET, deny\ng, alice, reader")),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Empty and nil slices return non-nil empty slice without error.
+	for _, empty := range [][][]any{nil, {}} {
+		results, err := a.BatchEnforce(empty)
+		if err != nil || results == nil || len(results) != 0 {
+			t.Fatalf("empty batch %v: results=%v err=%v", empty, results, err)
+		}
+	}
+
+	results, err := a.BatchEnforce([][]any{
+		{"alice", "/reports/1", "GET"},
+		{"alice", "/reports/private/1", "GET"},
+		{"alice", "/settings", "GET"},
+		{"reader", "/reports/2", "GET"},
+	})
+	if err != nil || !slices.Equal(results, []bool{true, false, false, true}) {
+		t.Fatalf("mixed batch: results=%v err=%v", results, err)
+	}
+
+	// Any invalid item fails the batch with nil results and wrapped error.
+	results, err = a.BatchEnforce([][]any{
+		{"alice", "/reports/1", "GET"},
+		{"alice", "/reports/1"},
+	})
+	if results != nil || err == nil || !strings.HasPrefix(err.Error(), "authz: batch enforce: ") {
+		t.Fatalf("invalid batch item: results=%v err=%v", results, err)
+	}
+
+	// Concurrent BatchEnforce and LoadPolicy must be race-free.
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for range 50 {
+			if err := a.LoadPolicy(); err != nil {
+				t.Error(err)
+				return
+			}
+		}
+	}()
+	for range 50 {
+		res, err := a.BatchEnforce([][]any{
+			{"alice", "/reports/1", "GET"},
+			{"alice", "/reports/private/1", "GET"},
+		})
+		if err != nil || !slices.Equal(res, []bool{true, false}) {
+			t.Fatalf("concurrent batch: results=%v err=%v", res, err)
+		}
+	}
+	<-done
+}
