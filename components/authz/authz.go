@@ -152,6 +152,37 @@ func (a *Authorizer) BatchEnforce(requests [][]any) ([]bool, error) {
 	return results, nil
 }
 
+// BatchEnforceWithExplain checks multiple model-specific requests against a
+// single policy snapshot under the enforcer's read lock and returns one
+// Decision per request in input order.
+// BatchEnforceWithExplain 在执行器单次读锁下基于同一策略快照批量校验多组请求值，
+// 按输入顺序返回逐项 Decision。
+func (a *Authorizer) BatchEnforceWithExplain(requests [][]any) ([]Decision, error) {
+	if err := a.policyFresh(); err != nil {
+		return nil, err
+	}
+	if len(requests) == 0 {
+		return []Decision{}, nil
+	}
+	e := a.engine
+	lock := e.GetLock()
+	lock.RLock()
+	defer lock.RUnlock()
+	decisions := make([]Decision, 0, len(requests))
+	for _, rvals := range requests {
+		allowed, explain, err := e.Enforcer.EnforceEx(rvals...)
+		if err != nil {
+			return nil, fmt.Errorf("authz: batch enforce: %w", err)
+		}
+		decisions = append(decisions, Decision{
+			Request: slices.Clone(rvals),
+			Allowed: allowed,
+			Explain: slices.Clone(explain),
+		})
+	}
+	return decisions, nil
+}
+
 // LoadPolicy reloads policies through the synchronized enforcer | LoadPolicy 通过同步执行器重载策略。
 func (a *Authorizer) LoadPolicy() error {
 	a.mu.Lock()

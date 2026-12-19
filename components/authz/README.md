@@ -23,11 +23,18 @@ func (a *Authorizer) Authorize(sub, obj, act string) (bool, error)
 func (a *Authorizer) Enforce(rvals ...any) (bool, error)
 func (a *Authorizer) EnforceWithExplain(rvals ...any) (bool, []string, error)
 func (a *Authorizer) BatchEnforce(requests [][]any) ([]bool, error)
+func (a *Authorizer) BatchEnforceWithExplain(requests [][]any) ([]Decision, error)
 func (a *Authorizer) GetRolesForUser(name string, domain ...string) ([]string, error)
 
 func (a *Authorizer) LoadPolicy() error
 func (a *Authorizer) SyncPolicy() error
 func (a *Authorizer) RunPolicyReload(ctx context.Context, interval time.Duration, onError func(error)) error
+
+type Decision struct {
+    Request []any
+    Allowed bool
+    Explain []string
+}
 ```
 
 | 构造入口 | 用途 |
@@ -220,7 +227,7 @@ func run() error {
 
 ## 授权与角色查询
 
-`Authorize` 是三字段模型的便捷调用；`Enforce` 支持与模型对应的任意参数数量。需要审计或排障时可使用 `EnforceWithExplain` 获取命中的策略规则副本；需要一次校验多条请求并保证落在同一内存策略快照上时可使用 `BatchEnforce`。
+`Authorize` 是三字段模型的便捷调用；`Enforce` 支持与模型对应的任意参数数量。需要审计或排障时可使用 `EnforceWithExplain` 获取命中的策略规则副本；需要一次校验多条请求并保证落在同一内存策略快照上时可使用 `BatchEnforce`，需要逐项结果和命中规则时使用 `BatchEnforceWithExplain`。
 
 ```go
 allowed, err := az.Authorize("alice", "blog", "create")
@@ -230,12 +237,16 @@ results, err := az.BatchEnforce([][]any{
     {"alice", "blog", "create"},
     {"alice", "blog", "delete"},
 })
+decisions, err := az.BatchEnforceWithExplain([][]any{
+    {"alice", "blog", "create"},
+    {"alice", "blog", "delete"},
+})
 
 roles, err := az.GetRolesForUser("alice")
 roles, err = az.GetRolesForUser("alice", "tenant-1")
 ```
 
-`EnforceWithExplain` 返回的 `explain` 为独立切片副本；当模型包含显式 `deny` 规则且命中拒绝时，`allowed` 为 `false` 但 `explain` 仍包含命中的拒绝规则，仅无策略命中（默认拒绝）时为空。`BatchEnforce` 在单次读锁下求值，空切片且策略未过期时返回空切片；启用 `WithMaxPolicyAge` 后策略过期时，`EnforceWithExplain` 与 `BatchEnforce`（含空切片）同样返回 `ErrPolicyStale`。
+`EnforceWithExplain` 返回的 `explain` 为独立切片副本；当模型包含显式 `deny` 规则且命中拒绝时，`allowed` 为 `false` 但 `explain` 仍包含命中的拒绝规则，仅无策略命中（默认拒绝）时为空。`BatchEnforce` 与 `BatchEnforceWithExplain` 在单次读锁下求值，空切片且策略未过期时返回非 nil 空切片；任一项出错时整批返回 `nil` 与 `authz: batch enforce:` 前缀错误；启用 `WithMaxPolicyAge` 后策略过期时，`EnforceWithExplain`、`BatchEnforce` 与 `BatchEnforceWithExplain`（含空切片）同样返回 `ErrPolicyStale`。
 
 域参数需要模型声明域角色关系，例如 `g = _, _, _`。无角色定义的模型查询角色时会返回错误。角色结果为独立切片，修改返回值不会改变授权器内的角色关系。
 

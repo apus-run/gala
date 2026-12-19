@@ -219,3 +219,82 @@ func TestAblationBatchEnforceSingleSnapshot(t *testing.T) {
 		})
 	}
 }
+
+// Compares sequential EnforceWithExplain calls against single-RLock
+// BatchEnforceWithExplain while a concurrent LoadPolicy swaps from snapshot A
+// (/a only) to snapshot B (/b only). Without a single read lock across the
+// batch, the two items can observe different snapshots (both allowed with
+// explains from A and B); BatchEnforceWithExplain evaluates both items against
+// snapshot A before LoadPolicy acquires the write lock.
+func TestAblationBatchEnforceWithExplainSingleSnapshot(t *testing.T) {
+	const (
+		snapA = "p, alice, /a, GET\n"
+		snapB = "p, alice, /b, GET\n"
+	)
+	modelText := strings.Replace(testAllowModel, "g(r.sub, p.sub)", "hook(r.obj) && g(r.sub, p.sub)", 1)
+
+	for _, singleLock := range []bool{false, true} {
+		t.Run(map[bool]string{false: "without_single_lock", true: "with_single_lock"}[singleLock], func(t *testing.T) {
+			source := &syncSource{policy: snapA}
+			a, err := New(WithModelFilePath(writeModelFile(t, modelText)), WithPolicyAdapter(source))
+			if err != nil {
+				t.Fatal(err)
+			}
+			startReload := make(chan struct{})
+			reloadDone := make(chan error, 1)
+			var once sync.Once
+			a.engine.AddFunction("hook", func(args ...any) (any, error) {
+				if len(args) > 0 && args[0] == "/a" {
+					once.Do(func() {
+						source.set(snapB, nil)
+						close(startReload)
+						if singleLock {
+							// Give LoadPolicy time to contend on the write lock while BatchEnforceWithExplain holds RLock.
+							time.Sleep(20 * time.Millisecond)
+						}
+					})
+				}
+				return true, nil
+			})
+			go func() {
+				<-startReload
+				reloadDone <- a.LoadPolicy()
+			}()
+
+			if singleLock {
+				decisions, err := a.BatchEnforceWithExplain([][]any{
+					{"alice", "/a", "GET"},
+					{"alice", "/b", "GET"},
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if loadErr := <-reloadDone; loadErr != nil {
+					t.Fatal(loadErr)
+				}
+				if len(decisions) != 2 || !decisions[0].Allowed || decisions[1].Allowed ||
+					!slices.Equal(decisions[0].Explain, []string{"alice", "/a", "GET"}) || len(decisions[1].Explain) != 0 {
+					t.Fatalf("with_single_lock decisions=%+v, want [allowed(/a) denied(empty)]", decisions)
+				}
+			} else {
+				firstAllowed, firstExplain, err := a.EnforceWithExplain("alice", "/a", "GET")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if loadErr := <-reloadDone; loadErr != nil {
+					t.Fatal(loadErr)
+				}
+				secondAllowed, secondExplain, err := a.EnforceWithExplain("alice", "/b", "GET")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !firstAllowed || !secondAllowed ||
+					!slices.Equal(firstExplain, []string{"alice", "/a", "GET"}) ||
+					!slices.Equal(secondExplain, []string{"alice", "/b", "GET"}) {
+					t.Fatalf("without_single_lock got (%v,%v) and (%v,%v), want torn snapshot [true(/a) true(/b)]",
+						firstAllowed, firstExplain, secondAllowed, secondExplain)
+				}
+			}
+		})
+	}
+}
