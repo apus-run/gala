@@ -3,7 +3,7 @@ module github.com/apus-run/gala/components/bdb/driver/sqlite
 go 1.27.5
 
 require (
-	github.com/apus-run/gala/components/bdb v0.21.2-rc.1
+	github.com/apus-run/gala/components/bdb v0.21.2
 	github.com/uptrace/bun v1.3.0
 	github.com/uptrace/bun/dialect/sqlitedialect v1.3.0
 	modernc.org/sqlite v1.64.0

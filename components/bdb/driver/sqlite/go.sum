@@ -1,5 +1,5 @@
-github.com/apus-run/gala/components/bdb v0.21.2-rc.1 h1:F4A4CBR8mibvne5NOlbQMxJVmjCrell+Fg22XPqR5xI=
-github.com/apus-run/gala/components/bdb v0.21.2-rc.1/go.mod h1:gHU25cHOCeLV7fRlT19e//UMriYjrAcJNN32hapjaLE=
+github.com/apus-run/gala/components/bdb v0.21.2 h1:qitWWG+LgcpmDTl24V0a/tbuQ/lXfldVhBdmSBvjBH0=
+github.com/apus-run/gala/components/bdb v0.21.2/go.mod h1:gHU25cHOCeLV7fRlT19e//UMriYjrAcJNN32hapjaLE=
 github.com/dustin/go-humanize v1.1.0 h1:dbKTrvD0klcbBV/h4AWJdMuZogJACoMlvWIWZ5b2xWg=
 github.com/dustin/go-humanize v1.1.0/go.mod h1:hc1CvRkJMsgxqjmjMQF3QNRAZBwY8AXBAzKYoSX9sFI=
 github.com/google/pprof v0.0.0-20261016150608-1facf8f91b50 h1:PlNWJRxu5APSV0pWqfIsZ0qt9OOGHSWfZQ4zvx+WgWs=

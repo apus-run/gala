@@ -1,7 +1,7 @@
-github.com/apus-run/gala/components/bdb v0.21.2-rc.1 h1:F4A4CBR8mibvne5NOlbQMxJVmjCrell+Fg22XPqR5xI=
-github.com/apus-run/gala/components/bdb v0.21.2-rc.1/go.mod h1:gHU25cHOCeLV7fRlT19e//UMriYjrAcJNN32hapjaLE=
-github.com/apus-run/gala/components/bdb/driver/sqlite v0.21.2-rc.1 h1:4XOuV9xJbMONtQj32zeMa/Bo9hcy4cKaZAGcZrT5kAc=
-github.com/apus-run/gala/components/bdb/driver/sqlite v0.21.2-rc.1/go.mod h1:LNFYxFae+MiJsmiAu2JTEi+581rQ9iUJn1acosourA0=
+github.com/apus-run/gala/components/bdb v0.21.2 h1:qitWWG+LgcpmDTl24V0a/tbuQ/lXfldVhBdmSBvjBH0=
+github.com/apus-run/gala/components/bdb v0.21.2/go.mod h1:gHU25cHOCeLV7fRlT19e//UMriYjrAcJNN32hapjaLE=
+github.com/apus-run/gala/components/bdb/driver/sqlite v0.21.2 h1:2tO4zRjHWK/IbAz/Arz8yK7/FN4AiA8thC5gBYoAqtE=
+github.com/apus-run/gala/components/bdb/driver/sqlite v0.21.2/go.mod h1:Sdr3AZ5AylQyrmLfqVdSeB/Oa+w8lhXGhL1hiLE3nSI=
 github.com/dustin/go-humanize v1.1.0 h1:dbKTrvD0klcbBV/h4AWJdMuZogJACoMlvWIWZ5b2xWg=
 github.com/dustin/go-humanize v1.1.0/go.mod h1:hc1CvRkJMsgxqjmjMQF3QNRAZBwY8AXBAzKYoSX9sFI=
 github.com/google/pprof v0.0.0-20261016150608-1facf8f91b50 h1:PlNWJRxu5APSV0pWqfIsZ0qt9OOGHSWfZQ4zvx+WgWs=

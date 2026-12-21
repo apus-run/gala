@@ -3,7 +3,7 @@ module github.com/apus-run/gala/components/bdb/driver/mysql
 go 1.27.5
 
 require (
-	github.com/apus-run/gala/components/bdb v0.21.2-rc.1
+	github.com/apus-run/gala/components/bdb v0.21.2
 	github.com/go-sql-driver/mysql v1.11.0
 	github.com/uptrace/bun v1.3.0
 	github.com/uptrace/bun/dialect/mysqldialect v1.3.0

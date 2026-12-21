@@ -1,7 +1,7 @@
 filippo.io/edwards25519 v1.2.0 h1:crnVqOiS4jqYleHd9vaKZ+HKtHfllngJIiOpNpoJsjo=
 filippo.io/edwards25519 v1.2.0/go.mod h1:xzAOLCNug/yB62zG1bQ8uziwrIqIuxhctzJT18Q77mc=
-github.com/apus-run/gala/components/bdb v0.21.2-rc.1 h1:F4A4CBR8mibvne5NOlbQMxJVmjCrell+Fg22XPqR5xI=
-github.com/apus-run/gala/components/bdb v0.21.2-rc.1/go.mod h1:gHU25cHOCeLV7fRlT19e//UMriYjrAcJNN32hapjaLE=
+github.com/apus-run/gala/components/bdb v0.21.2 h1:qitWWG+LgcpmDTl24V0a/tbuQ/lXfldVhBdmSBvjBH0=
+github.com/apus-run/gala/components/bdb v0.21.2/go.mod h1:gHU25cHOCeLV7fRlT19e//UMriYjrAcJNN32hapjaLE=
 github.com/go-sql-driver/mysql v1.11.0 h1:0dFnuu2mR7g+8Smo/rL18y1WnTLgVrHttzSahf20Gb4=
 github.com/go-sql-driver/mysql v1.11.0/go.mod h1:evJsoGjlO/9BFsnfXyjtluDYb3OSGzPNOnUaBl/2Dao=
 github.com/jinzhu/inflection v1.0.0 h1:K317FqzuhWc8YvSVlFMCCUb36O/S9MCKRDI7QkRKD/E=

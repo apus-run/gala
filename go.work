@@ -158,8 +158,8 @@ use (
 	./plugins/transport/ws
 )
 
-// Resolve the first bdb release locally until its module tags are available.
+// Use local bdb modules when resolving the workspace dependency graph.
 replace (
-	github.com/apus-run/gala/components/bdb v0.21.2-rc.1 => ./components/bdb
-	github.com/apus-run/gala/components/bdb/driver/sqlite v0.21.2-rc.1 => ./components/bdb/driver/sqlite
+	github.com/apus-run/gala/components/bdb v0.21.2 => ./components/bdb
+	github.com/apus-run/gala/components/bdb/driver/sqlite v0.21.2 => ./components/bdb/driver/sqlite
 )
