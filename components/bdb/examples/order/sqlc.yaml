@@ -1,0 +1,27 @@
+version: "2"
+sql:
+  - engine: "sqlite"
+    schema:
+      - "migrations"
+    queries:
+      - "queries"
+    gen:
+      go:
+        package: "sqlcgen"
+        out: "internal/repo/dao/sqlcgen"
+        sql_package: "database/sql"
+        emit_json_tags: true
+        emit_empty_slices: true
+        overrides:
+          - column: "sku_inventory.sku_id"
+            go_type:
+              import: "github.com/google/uuid"
+              type: "UUID"
+          - column: "user_accounts.user_id"
+            go_type:
+              import: "github.com/google/uuid"
+              type: "UUID"
+          - db_type: "DATETIME"
+            go_type:
+              import: "time"
+              type: "Time"

@@ -9,6 +9,11 @@ use (
 	./components/authz/adapter/redis
 	./components/backoff
 	./components/batchsize
+	./components/bdb
+	./components/bdb/driver/mysql
+	./components/bdb/driver/postgres
+	./components/bdb/driver/sqlite
+	./components/bdb/examples
 	./components/bitring
 	./components/cache
 	./components/captcha
@@ -151,4 +156,10 @@ use (
 	./plugins/transport/mq
 	./plugins/transport/sse
 	./plugins/transport/ws
+)
+
+// Resolve the first bdb release locally until its module tags are available.
+replace (
+	github.com/apus-run/gala/components/bdb v0.21.2-rc.1 => ./components/bdb
+	github.com/apus-run/gala/components/bdb/driver/sqlite v0.21.2-rc.1 => ./components/bdb/driver/sqlite
 )

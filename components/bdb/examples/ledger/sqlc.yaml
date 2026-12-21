@@ -1,0 +1,27 @@
+version: "2"
+sql:
+  - engine: "sqlite"
+    schema:
+      - "migrations"
+    queries:
+      - "queries"
+    gen:
+      go:
+        package: "sqlcgen"
+        out: "internal/repo/dao/sqlcgen"
+        sql_package: "database/sql"
+        emit_json_tags: true
+        emit_empty_slices: true
+        overrides:
+          - column: "accounts.account_id"
+            go_type:
+              import: "github.com/google/uuid"
+              type: "UUID"
+          - column: "journal_lines.account_id"
+            go_type:
+              import: "github.com/google/uuid"
+              type: "UUID"
+          - db_type: "DATETIME"
+            go_type:
+              import: "time"
+              type: "Time"
