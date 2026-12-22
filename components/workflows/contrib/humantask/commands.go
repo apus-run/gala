@@ -249,19 +249,25 @@ func findTask(db *gorm.DB, actor Actor, id string) (taskRow, error) {
 // CloseOpen closes the selected open tasks. Already closed or submitted tasks
 // retain their original status and history.
 func (s *Service) CloseOpen(ctx context.Context, req CloseRequest) error {
+	_, err := s.closeOpen(ctx, req)
+	return err
+}
+
+func (s *Service) closeOpen(ctx context.Context, req CloseRequest) (int64, error) {
 	if !validID(req.TenantID, 128) || !validID(string(req.RunID), 36) || !validID(req.Reason, 128) {
-		return fmt.Errorf("%w: tenant, run and close reason are required", ErrInvalid)
+		return 0, fmt.Errorf("%w: tenant, run and close reason are required", ErrInvalid)
 	}
 	for _, id := range req.TaskIDs {
 		if !validID(id, 40) {
-			return fmt.Errorf("%w: invalid task ID", ErrInvalid)
+			return 0, fmt.Errorf("%w: invalid task ID", ErrInvalid)
 		}
 	}
 	if len(req.TaskIDs) == 0 {
-		return nil
+		return 0, nil
 	}
-	return s.db.WithContext(ctx).Model(&taskRow{}).
+	result := s.db.WithContext(ctx).Model(&taskRow{}).
 		Where("id IN ? AND status = ?", req.TaskIDs, Open).
 		Scopes(exactIdentity("", "tenant_id", req.TenantID), exactIdentity("", "run_id", string(req.RunID))).
-		Updates(map[string]any{"status": Closed, "closed_at": taskTime(s.now()), "close_reason": req.Reason}).Error
+		Updates(map[string]any{"status": Closed, "closed_at": taskTime(s.now()), "close_reason": req.Reason})
+	return result.RowsAffected, result.Error
 }

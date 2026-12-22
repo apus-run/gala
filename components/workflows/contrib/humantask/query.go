@@ -2,6 +2,7 @@ package humantask
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/apus-run/gala/components/workflows"
@@ -18,18 +19,40 @@ func (s *Service) GetTask(ctx context.Context, actor Actor, id string) (Task, er
 	return row.task(), err
 }
 
+// GetOpenTask returns a non-expired open task whose run is active.
+// GetTask is also available for authorized receipt and history reads.
+func (s *Service) GetOpenTask(ctx context.Context, actor Actor, id string) (Task, error) {
+	if !actor.valid() || !validID(id, 40) {
+		return Task{}, ErrInvalid
+	}
+	var row taskRow
+	err := s.actionableTasks(ctx, actor).Scopes(exactIdentity("", "id", id)).Take(&row).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return Task{}, ErrNotFound
+	}
+	if err != nil {
+		return Task{}, err
+	}
+	return row.task(), nil
+}
+
+func (s *Service) actionableTasks(ctx context.Context, actor Actor) *gorm.DB {
+	liveRun := s.db.WithContext(ctx).Table(s.store.TableNames().Runs).Select("1").
+		Where(clause.Eq{Column: clause.Column{Name: "id"}, Value: clause.Column{Table: tasksTable, Name: "run_id"}}).
+		Where("status IN ?", []workflows.Status{workflows.StatusPending, workflows.StatusRunning, workflows.StatusWaiting})
+	return s.db.WithContext(ctx).Model(&taskRow{}).Where("status = ?", Open).
+		Scopes(exactIdentity("", "tenant_id", actor.TenantID), exactIdentity("", "assignee_id", actor.UserID)).
+		Where("(deadline_at IS NULL OR deadline_at >= ?)", taskTime(s.now())).
+		Where("EXISTS (?)", liveRun)
+}
+
 // ListOpen lists actionable work for an authenticated actor.
 func (s *Service) ListOpen(ctx context.Context, actor Actor, req PageRequest) (TaskPage, error) {
 	limit, err := pageLimit(req)
 	if err != nil || !actor.valid() {
 		return TaskPage{}, ErrInvalid
 	}
-	q := s.db.WithContext(ctx).Where("status = ?", Open).
-		Scopes(exactIdentity("", "tenant_id", actor.TenantID), exactIdentity("", "assignee_id", actor.UserID)).
-		Where("(deadline_at IS NULL OR deadline_at >= ?)", taskTime(s.now()))
-	if req.After.ID != "" {
-		q = q.Where("(created_at > ? OR (created_at = ? AND id > ?))", req.After.Time.UTC(), req.After.Time.UTC(), req.After.ID)
-	}
+	q := taskCursor(s.actionableTasks(ctx, actor), req.After)
 	var rows []taskRow
 	if err := q.Order("created_at ASC, id ASC").Limit(limit + 1).Find(&rows).Error; err != nil {
 		return TaskPage{}, err
@@ -73,6 +96,14 @@ func (s *Service) ListDecisions(ctx context.Context, tenantID string, runID work
 		page.Decisions = append(page.Decisions, row.decision())
 	}
 	return page, nil
+}
+
+func taskCursor(q *gorm.DB, after Cursor) *gorm.DB {
+	if after.ID == "" {
+		return q
+	}
+	at := after.Time.UTC()
+	return q.Where("(created_at > ? OR (created_at = ? AND id > ?))", at, at, after.ID)
 }
 
 func pageLimit(req PageRequest) (int, error) {
