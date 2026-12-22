@@ -66,11 +66,14 @@ go get github.com/apus-run/gala/components/workflows@v0.0.0
 
 | 子 module（相对于核心路径） | 依赖与用途 |
 | --- | --- |
+| `contrib/humantask` | 同库人工待办、办理记录和信号投递，含 [科研项目复评示例](contrib/humantask/README.md#科研项目复评) |
 | `contrib/gormstore` | GORM 持久化、事务与迁移；数据库驱动由应用选择，模块测试覆盖 SQLite、MySQL 和 PostgreSQL |
 | `contrib/redisnotifier` | Redis 唤醒提示；不影响数据库扫描恢复 |
 | `contrib/otelmw` | OpenTelemetry 追踪、指标和上下文传播 |
 
-在 Gala 仓库内，`go.work` 已包含核心与三个子 module。外部服务试用本地适配器时，除上面的核心 `replace` 外，还需给所用子 module 添加替换，例如：
+[flowgraph](contrib/flowgraph/README.md) 提供版本化的流程图定义和运行日志投影，供前端绘制节点、连线和已观测的进度。该包随核心 module 发布。
+
+在 Gala 仓库内，`go.work` 已包含核心与可选子 module。外部服务试用本地适配器时，除上面的核心 `replace` 外，还需给所用子 module 添加替换，例如：
 
 ```sh
 go mod edit -replace=github.com/apus-run/gala/components/workflows/contrib/gormstore=../gala/components/workflows/contrib/gormstore
@@ -81,15 +84,11 @@ go get github.com/apus-run/gala/components/workflows/contrib/gormstore@v0.0.0
 
 ### 开发验证与发布
 
-从仓库根目录运行 `make test-workflows`，会关闭 workspace，逐个执行核心与三个适配器的 `go vet` 和竞态测试。仅在核心目录执行 `go test ./...` 不包含独立子 module。
+从仓库根目录运行 `make test-workflows`，会关闭 workspace，逐个执行核心与各子 module 的 `go vet` 和竞态测试。仅在核心目录执行 `go test ./...` 不包含独立子 module。
 
 真实服务测试使用 `WORKFLOWS_V2_MYSQL_DSN`、`WORKFLOWS_V2_POSTGRES_DSN` 和 `WORKFLOWS_V2_REDIS_ADDR`。请指向专用测试环境。GORM 用例使用独立表前缀，Redis 通知器用例使用随机键前缀并在结束后清理。未提供对应地址时，SQL 测试仍覆盖 SQLite，Redis 使用 miniredis。
 
-三个子 module 预定依赖拆分后的核心 `v0.18.3`，当前用 `replace ... => ../..` 测试本地核心。发布顺序为：
-
-1. 先发布包含本次拆分的核心 `components/workflows/v0.18.3`。旧核心 `v0.18.2` 仍包含适配器包，不能与新子 module 混用。
-2. 删除三个子 module 中的开发 `replace`，在各自目录执行 `GOWORK=off go mod tidy` 和 `GOWORK=off go test -race ./...`，确认使用已发布核心。
-3. 再发布三个子 module，标签分别使用 `components/workflows/contrib/<适配器>/v0.18.3`。若采用其他核心版本，应同步更新三个子 module 的 `require`。
+发布有新核心依赖的适配器时，先发布对应的 `components/workflows` 版本，再更新适配器的 `require`。发布适配器前，关闭 workspace 检查依赖解析、测试和示例运行。此顺序也适用于依赖新 `flowgraph` 包的 [humantask](contrib/humantask/README.md)。
 
 ## 按任务查阅
 

@@ -105,6 +105,7 @@ use (
 	./components/webhooks/provider/rdb
 	./components/workflows
 	./components/workflows/contrib/gormstore
+	./components/workflows/contrib/humantask
 	./components/workflows/contrib/otelmw
 	./components/workflows/contrib/redisnotifier
 	./components/ws

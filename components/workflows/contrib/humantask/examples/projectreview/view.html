@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>科研项目复评</title>
+<style>
+  :root { font-family: Inter, system-ui, sans-serif; color: #172929; background: #edf3f0; }
+  main { max-width: 1120px; margin: 3rem auto; padding: 0 1rem; }
+  h1 { margin-bottom: .4rem; }
+  .graphs { display: grid; gap: 1rem; grid-template-columns: repeat(auto-fit, minmax(min(100%, 450px), 1fr)); }
+  article { padding: 1rem; border: 1px solid #ccd9d5; border-radius: .75rem; background: #fff; }
+  h2 { font-size: 1.12rem; margin: 0 .5rem; }
+  h2 code { color: #506663; float: right; font-size: .8rem; padding-top: .2rem; }
+  svg { display: block; width: 100%; height: auto; }
+  .node { fill: #fff; stroke: #90a7a3; }
+  .waiting { fill: #fff1cf; stroke: #986b20; }
+  .completed { fill: #d9f1e6; stroke: #298266; }
+  text { fill: #172929; font-size: 13px; }
+  .note { font-size: 11px; fill: #526861; }
+  path { stroke: #647c76; stroke-width: 1.4; fill: none; }
+  .arrow { fill: #647c76; }
+</style>
+<main>
+  <h1>科研项目复评</h1>
+  <p>通过复评的材料为 <code>{{.Result}}</code>。黄色表示等待，绿色表示已读取提交。连线表示可选的流向。</p>
+  <div class="graphs">
+  {{range $i, $g := .Graphs}}
+    <article>
+      <h2>{{.Label}} <code>{{.Status}}</code></h2>
+      <svg viewBox="0 0 520 252" role="img" aria-label="{{.Label}}">
+        <defs><marker id="arrow{{$i}}" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto"><polygon class="arrow" points="0 0, 7 3.5, 0 7"/></marker></defs>
+        {{range .Edges}}
+          {{if eq .ID "submitted"}}<path d="M130 66 V102" marker-end="url(#arrow{{$i}})"/>{{end}}
+          {{if eq .ID "revise"}}<path d="M201 116 H273" marker-end="url(#arrow{{$i}})"/><text class="note" x="218" y="110">{{.Label}}</text>{{end}}
+          {{if eq .ID "resubmit"}}<path d="M273 139 H201" marker-end="url(#arrow{{$i}})"/><text class="note" x="207" y="156">{{.Label}}</text>{{end}}
+          {{if eq .ID "approved"}}<path d="M130 150 V186" marker-end="url(#arrow{{$i}})"/><text class="note" x="143" y="172">{{.Label}}</text>{{end}}
+        {{end}}
+        {{range .Nodes}}
+          <g transform="translate({{.X}} {{.Y}})">
+            <rect class="node{{if .Waiting}} waiting{{else if .Completed}} completed{{end}}" x="-71" width="142" height="48" rx="6"/>
+            <text text-anchor="middle" y="19">{{.Label}}</text>
+            <text class="note" text-anchor="middle" y="36">{{if .Waiting}}等待 {{.Waiting}} · {{end}}{{if or .Waiting .Completed}}已读取 {{.Completed}}{{else}}未观测{{end}}</text>
+          </g>
+        {{end}}
+      </svg>
+    </article>
+  {{end}}
+  </div>
+</main>
