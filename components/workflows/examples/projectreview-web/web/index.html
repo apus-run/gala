@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>科研项目复评 · Gala Demo</title>
+  <link rel="stylesheet" href="/styles.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <header class="top">
+    <div class="shell top-inner">
+      <a class="brand" href="/" aria-label="Gala Workflows 演示首页"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>Gala<span>Workflows</span></a>
+      <div class="top-actions"><span class="local-label">本地演示</span><button class="button outline" id="reset">重置演示</button></div>
+    </div>
+  </header>
+  <main class="shell">
+    <section class="intro" aria-labelledby="title">
+      <p class="eyebrow">研究项目工作台</p>
+      <h1 id="title">科研项目复评</h1>
+      <p>切换模拟办理人，提交评审意见或新材料，查看流程如何继续推进。</p>
+    </section>
+
+    <section class="run-strip" aria-label="当前项目">
+      <div><span class="strip-label">当前阶段</span><strong id="stage">正在加载</strong></div>
+      <div><span class="strip-label">评审轮次</span><strong id="round">—</strong></div>
+      <div><span class="strip-label">成果版本</span><strong id="material" class="mono">—</strong></div>
+      <div><span class="strip-label">实例状态</span><strong id="run-status" class="chip idle">—</strong></div>
+    </section>
+
+    <p id="notice" role="status" class="notice" hidden></p>
+    <section id="queue" class="notice queue" aria-label="待推进结果" hidden>
+      <span id="queue-message"></span>
+      <button class="button primary" id="advance">继续推进</button>
+    </section>
+
+    <div class="workspace">
+      <section class="card tasks" aria-labelledby="tasks-title">
+        <div class="section-title"><div><h2 id="tasks-title">办理待办</h2><p>选择模拟身份查看任务</p></div><span class="small-tag" id="task-count">—</span></div>
+        <div id="actors" class="actors" role="group" aria-label="模拟办理人"></div>
+        <div id="task-content" class="task-content"><p>正在加载待办…</p></div>
+      </section>
+
+      <section class="card graph-card" aria-labelledby="graph-title">
+        <div class="section-title"><div><h2 id="graph-title">运行态流程图</h2><p>根据工作流日志更新节点状态</p></div><span class="small-tag"><span class="dot"></span> 办理后更新</span></div>
+        <svg id="diagram" class="diagram" viewBox="0 0 520 270" role="img" aria-label="科研成果评审与补正流程"></svg>
+        <div class="legend"><span><i class="dot waiting"></i> 等待办理</span><span><i class="dot done"></i> 已完成</span><span><i class="dot idle"></i> 未到达</span></div>
+      </section>
+    </div>
+
+    <section class="card history" aria-labelledby="history-title">
+      <div class="section-title"><div><h2 id="history-title">办理历史</h2><p>已提交的意见与材料版本</p></div><span class="small-tag" id="history-count">0 条记录</span></div>
+      <div id="history-content" class="history-content"></div>
+    </section>
+  </main>
+</body>
+</html>
