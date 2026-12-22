@@ -49,10 +49,11 @@ A 主办，B 看对账单，C 看脱敏合同，D 看复核提案。样例先跑
 
 ### T08 崩溃恢复验收
 
-从此模块运行 `GOWORK=off go test -race -count=1 -run '^TestT08CrashAfter' -v ./examples/institution-review`。两条用例使用持久化 SQLite 文件，或通过 `WORKFLOWS_APPROVAL_POSTGRES_DSN` 使用 PostgreSQL 的专用测试 schema。故障点只存在于测试子进程。
+从此模块运行 `GOWORK=off go test -race -count=1 -run '^TestT08CrashAfter' -v ./examples/institution-review`。三个用例使用持久化 SQLite 文件，或通过 `WORKFLOWS_APPROVAL_POSTGRES_DSN` 使用 PostgreSQL 的专用测试 schema。故障点只存在于测试子进程。
 
 - **业务提交后、Step 记账前**：子进程在 `apply` 成功返回、Journal 尚未记账时退出。新 Worker 扫描并接管后重新执行该 Step，原业务记录仍只有一条，随后流程完成。
 - **事务提交后、通知前**：子进程提交 V2 补交、决定和 Signal 后，在通知回调前退出。新 Worker 不补发通知，直接从持久化信号恢复，为第二轮派齐三条待办。继续提交一票触发重放，核对三条任务 ID 都保持不变。
+- **通知成功发出后**：子进程通过测试管道发出唤醒，通知调用成功返回后退出。父进程核对收到的唤醒，再用同一请求重试补交，验证决定与 Signal 各只有一条新增记录。新 Worker 扫描派齐三条 V2 待办，重放及处理迟到的唤醒后，任务 ID 保持不变，流程完成且 V2 业务应用仅有一条记录。
 
 ### T09 跨机构与材料授权隔离
 
