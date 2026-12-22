@@ -8,7 +8,6 @@ import (
 	"io"
 	"log"
 	"os"
-	"strings"
 
 	"github.com/apus-run/gala/components/workflows"
 	"github.com/apus-run/gala/components/workflows/contrib/approval"
@@ -31,20 +30,9 @@ func (d demonstration) advance(ctx context.Context) error {
 }
 
 func (d demonstration) pending(ctx context.Context, actor approval.Actor) (humantask.Task, error) {
-	page, err := d.app.tasks.ListOpen(ctx, asTaskActor(actor), humantask.PageRequest{})
+	visible, err := d.app.listPending(ctx, actor)
 	if err != nil {
 		return humantask.Task{}, err
-	}
-	var visible []humantask.Task
-	for _, task := range page.Tasks {
-		if strings.HasPrefix(task.TaskKey, "approval/") {
-			if _, err := d.app.readMaterial(ctx, actor, task.ID); errors.Is(err, approval.ErrForbidden) {
-				continue
-			} else if err != nil {
-				return humantask.Task{}, err
-			}
-		}
-		visible = append(visible, task)
 	}
 	if len(visible) != 1 {
 		return humantask.Task{}, fmt.Errorf("%s has %d visible open tasks, want one", actor.TenantID, len(visible))

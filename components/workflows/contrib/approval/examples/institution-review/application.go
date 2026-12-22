@@ -107,7 +107,7 @@ func newApp(ctx context.Context, db *gorm.DB) (*app, error) {
 	if err := approvals.Migrate(ctx); err != nil {
 		return nil, err
 	}
-	if err := db.WithContext(ctx).AutoMigrate(&caseVersion{}, &grant{}, &materialVersion{}, &appliedReview{}); err != nil {
+	if err := db.WithContext(ctx).AutoMigrate(&caseVersion{}, &grant{}, &materialVersion{}, &appliedReview{}, &membership{}); err != nil {
 		return nil, err
 	}
 	if err := db.WithContext(ctx).Create(&caseVersion{ID: caseID, Version: "v1"}).Error; err != nil {
@@ -115,6 +115,13 @@ func newApp(ctx context.Context, db *gorm.DB) (*app, error) {
 	}
 	if err := db.WithContext(ctx).Create(&materialVersion{CaseID: caseID, Version: "v1"}).Error; err != nil {
 		return nil, err
+	}
+	for _, actor := range []approval.Actor{owner, auditor, lawyer, expert, backup} {
+		if err := db.WithContext(ctx).Create(&membership{
+			TenantID: actor.TenantID, MemberRef: actor.MemberRef, UserID: actor.UserID, Active: true,
+		}).Error; err != nil {
+			return nil, err
+		}
 	}
 	return &app{db: db, persistence: persistence, client: client, tasks: tasks, approvals: approvals}, nil
 }
@@ -150,6 +157,11 @@ func (a *app) openRound(ctx context.Context, runID workflows.RunID, st stage, nu
 		if current.Version != version {
 			return approval.ErrConflict
 		}
+		for _, seat := range st.Seats {
+			if err := requireMembership(tx, seat.Actor); err != nil {
+				return err
+			}
+		}
 		scoped, err := a.approvals.WithTx(tx)
 		if err != nil {
 			return err
@@ -181,7 +193,8 @@ func (a *app) openRound(ctx context.Context, runID workflows.RunID, st stage, nu
 func allowedGrant(db *gorm.DB, actor approval.Actor, taskID string) (grant, error) {
 	var access grant
 	err := db.Where("task_id = ? AND case_id = ? AND tenant_id = ? AND member_ref = ? AND user_id = ?",
-		taskID, caseID, actor.TenantID, actor.MemberRef, actor.UserID).Take(&access).Error
+		taskID, caseID, actor.TenantID, actor.MemberRef, actor.UserID).
+		Where("EXISTS (?)", activeMembership(db, actor).Select("1")).Take(&access).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return grant{}, approval.ErrForbidden
 	}
@@ -199,12 +212,12 @@ func (a *app) cast(ctx context.Context, actor approval.Actor, taskID string, vot
 		if err != nil {
 			return err
 		}
-		if access.AccessRevoked {
+		if access.AccessRevoked || access.Version != current.Version {
 			return approval.ErrForbidden
 		}
-		if access.Revoked || access.Version != current.Version {
-			// The same still-authenticated member may replay a settled
-			// receipt, but the revoked grant cannot authorize a fresh vote.
+		if access.Revoked {
+			// Closing the round can end the material grant without ending
+			// the member's right to replay this version's settled receipt.
 			bound, err := humantask.New(tx, a.persistence.WithTx(tx), a.client)
 			if err != nil {
 				return err
@@ -243,6 +256,9 @@ func (a *app) submitRevision(ctx context.Context, taskID, version string) error 
 	return gormstore.Transaction(ctx, a.db, func(txCtx context.Context, tx *gorm.DB) error {
 		current, err := lockedCase(tx)
 		if err != nil {
+			return err
+		}
+		if err := requireMembership(tx, owner); err != nil {
 			return err
 		}
 		tasks, err := humantask.New(tx, a.persistence.WithTx(tx), a.client)
