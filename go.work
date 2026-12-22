@@ -104,6 +104,7 @@ use (
 	./components/webhooks/provider/mq
 	./components/webhooks/provider/rdb
 	./components/workflows
+	./components/workflows/contrib/approval
 	./components/workflows/contrib/gormstore
 	./components/workflows/contrib/humantask
 	./components/workflows/contrib/otelmw
