@@ -1,0 +1,40 @@
+# 固定席位审批轮
+
+`contrib/approval` 是可选 Go module。它用 `humantask` 派单和保存一次办理，用审批轮事务决定是否通过、退回或终止。Worker 负责继续执行已经提交的结论。
+
+## 使用边界
+
+1. 先执行 `gormstore.Migrate` 和 `humantask.Migrate`，再执行 `approval.Migrate`。后者在 PostgreSQL 或 SQLite 加三张表，分别保存轮次、席位和命令回执。
+2. 用 `approval.New(db, workflowStore, client, approval.WithClock(clock))` 装配。传入同库连接，并与 Client 使用同一时钟。模块用现有 `humantask.New` 和 `gormstore.WithTx` 组合事务。
+3. 从服务端认证上下文取得 `Actor`。它的 `UserID` 是跨租户的稳定自然人标识，`MemberRef` 是不可复用的机构成员标识。应用负责鉴权、材料披露和撤权。在 `gormstore.Transaction` 内校验授权，再用 `approval.WithTx(tx)` 调用命令。
+4. 审批任务的提交和关闭应经过审批服务。应用的办理入口需根据可信的任务绑定分派。原始 `humantask.Submit` 可处理普通任务。示例把材料补交放在普通任务路径，把投票放在审批路径。
+5. 对外只暴露接入方授权后的查询。 `Get(ctx, ownerTenantID, roundID)` 是内部读轮次的接口。跨机构场景中，`OpenedTaskIDs` 用于应用建立授权映射，顺序与按席位键排序后的名单一致。
+
+| 模式 | 门槛 | 结束策略 |
+| --- | --- | --- |
+| **All** | 全体席位同意 | 默认 `collect_all`。使用 `early` 时，门槛已不可能达到就退回。 |
+| **Any** | 一个席位同意 | 默认 `early`。第一个有效同意封轮。其他人的退回意见不会单独否决。 |
+| **Quorum** | 调用方固定的 K 票 | `early` 在达到 K 或已不可能达到时封轮。`collect_all` 等本轮意见收齐后再判。 |
+
+`Open` 固化名单和材料版本。同一节点在上一轮退回后，使用递增轮次和未使用过的材料版本重新派单。 `Cast` 核对固定席位、机构、成员和版本，在锁定轮次的事务内写办理事实、计算结论并关闭剩余任务。 `End` 支持零票撤回、到期和取消，要求当前 revision。旧轮不能重开。
+
+每个成功命令写一条回执。相同请求 ID、主体和参数返回原回执，复用 ID 修改内容会冲突。回执记录命令当时的结果。当前状态用 `Get` 查询，待办由 `humantask` 查询。 `TaskID` 由服务端关联席位，信号内容不应放入敏感文书正文。
+
+### Worker 接入
+
+`approval.Token(runID, nodeKey, roundNo)` 为每轮提供一个共享的 Inbox Token。任务派发后，首次等待登记这个 Token。若请求更早到达，提交返回 `ErrNotReady`，调用方可沿用请求 ID 重试。
+
+Worker 每次收到信号或定时检查后，用新的稳定步骤 ID 读取轮次结论。退回由业务 Handler 开启新材料和新轮次。撤回等终止没有投票信号，示例使用每分钟一次的有限等待来重新检查。应用决定何时发出显式到期命令，并把结论幂等写入对应的材料版本。已决议和已应用是两个状态。
+
+## 四机构复核示例
+
+从此目录运行：
+
+```sh
+GOWORK=off go run ./examples/institution-review
+GOWORK=off go test -race ./...
+```
+
+A 主办，B 看对账单，C 看脱敏合同，D 看复核提案。样例先跑 All 和 Any，再跑 Quorum 2/3。V1 退回后，A 从普通人工任务补交 V2。第二轮通过后先显示「已决议，待应用」，Worker 再落一次应用记录。示例用内存 SQLite 和可信的模拟身份。它在应用事务内检查或撤销材料授权，并在写回前比较当前材料版本。
+
+设置 `WORKFLOWS_APPROVAL_POSTGRES_DSN` 为专用 PostgreSQL 测试库 URL，可运行同一组模块集成测试。每个用例使用独立 schema，示例仍使用 SQLite。
