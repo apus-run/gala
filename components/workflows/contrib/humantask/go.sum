@@ -1,5 +1,7 @@
 filippo.io/edwards25519 v1.2.0 h1:crnVqOiS4jqYleHd9vaKZ+HKtHfllngJIiOpNpoJsjo=
 filippo.io/edwards25519 v1.2.0/go.mod h1:xzAOLCNug/yB62zG1bQ8uziwrIqIuxhctzJT18Q77mc=
+github.com/apus-run/gala/components/workflows v0.21.4 h1:eQMA193+USV+Sz6c2XA9Z0fc19HpApl4qKP8S6HfrLM=
+github.com/apus-run/gala/components/workflows v0.21.4/go.mod h1:tEfUX67EgKEilpkwsw/xP9AiriL1EaBw+pe7II07bXg=
 github.com/apus-run/gala/components/workflows/contrib/gormstore v0.21.3 h1:JHJtUvQzwsU7jaCkmpMsJiYLOwDWk2N/LgQENayPGCo=
 github.com/apus-run/gala/components/workflows/contrib/gormstore v0.21.3/go.mod h1:IQYiBut+dtZuuuGLnW7Nq3O4xzKY5pvF4ZE8kZ13M2k=
 github.com/davecgh/go-spew v1.1.0/go.mod h1:J7Y8YcW2NihsgmVo/mv3lAwl/skON4iLHjSsI+c5H38=

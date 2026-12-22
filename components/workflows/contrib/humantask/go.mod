@@ -3,7 +3,7 @@ module github.com/apus-run/gala/components/workflows/contrib/humantask
 go 1.27.5
 
 require (
-	github.com/apus-run/gala/components/workflows v0.21.0
+	github.com/apus-run/gala/components/workflows v0.21.4
 	github.com/apus-run/gala/components/workflows/contrib/gormstore v0.21.3
 	github.com/glebarez/sqlite v1.11.0
 	gorm.io/driver/postgres v1.6.0
@@ -31,5 +31,3 @@ require (
 	modernc.org/memory v1.12.1 // indirect
 	modernc.org/sqlite v1.64.0 // indirect
 )
-
-replace github.com/apus-run/gala/components/workflows => ../..

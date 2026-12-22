@@ -29,4 +29,4 @@ GOWORK=off go test -race ./...
 
 设置 `WORKFLOWS_HUMANTASK_POSTGRES_DSN` 为专用 PostgreSQL 测试库的连接 URL，可用真实数据库重复办理事务、并发提交和幂等测试。测试为每个用例建独立 schema 并在结束后清理。复评示例继续使用 SQLite。
 
-`flowgraph` 随 `components/workflows` 发布，本地替换用于开发尚未发布的流程图包。发布时先发布含 `flowgraph` 的核心版本，再把 `humantask/go.mod` 的核心依赖更新到该版本并移除本地替换。关闭 workspace 执行 `go mod tidy`、竞态测试和独立示例后，再发布 `humantask`。`gormstore` 已使用发布版本。
+`humantask` 依赖包含 `flowgraph` 的 `workflows v0.21.4` 与 `gormstore v0.21.3`。关闭 workspace 时，测试和示例直接使用已发布的依赖版本。
