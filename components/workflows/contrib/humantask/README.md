@@ -15,6 +15,26 @@
 - 使用 `WaitFor` 接收一次办理，或用共享 Token 的 `Inbox` 汇总同一轮的多条办理结果。可在启动时预登记已知 Token。动态 Token 在首次进入等待时登记，登记前提交返回 `ErrNotReady`，任务可以重试。
 - `CloseOpen` 用于期限结束、取消或提前结束会签时关闭剩余待办。应用负责在这些路径调用它。提交记录表示已入队的办理事实，`WaitFor` 或 `Inbox` 决定何时消费结果。
 
+## 在外层事务中提交
+
+应用可以用同一事务处理本地授权或业务写入，再执行人工办理。将事务同时传给任务 Service 和工作流 Store，并使用事务回调提供的上下文。复用原 Client 和逻辑时钟可保持编解码和通知配置一致。
+
+```go
+err := gormstore.Transaction(ctx, db, func(txCtx context.Context, tx *gorm.DB) error {
+    // 在 tx 上完成应用自己的授权校验和业务写入。
+    scoped, err := humantask.New(tx, workflowStore.WithTx(tx), client, humantask.WithClock(clock))
+    if err != nil {
+        return err
+    }
+    _, err = scoped.Submit(txCtx, actor, request)
+    return err
+})
+```
+
+事务回调返回错误时，任务状态、决定和 Signal 一起回滚。最外层事务提交后才发送唤醒。确认回滚后，可以用原请求 ID 和相同内容重试。事务绑定的 Service 只在回调内使用。
+
+从此模块目录运行 `GOWORK=off go test -race -run '^TestOuterTransactionRollbackAndRetry$' -v .` 可以复跑该契约。设置下文的 PostgreSQL DSN 时，同一测试会在 PostgreSQL 执行。
+
 ## 科研项目复评
 
 从此模块目录运行：

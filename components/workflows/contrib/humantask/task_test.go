@@ -27,21 +27,25 @@ type fixture struct {
 	t            *testing.T
 	now          time.Time
 	signalOffset time.Duration
+	db           *gorm.DB
+	persistence  *gormstore.Store
 	client       *workflows.Client
 	worker       *workflows.Worker
 	tasks        *humantask.Service
 	handle       workflows.Handle[humantask.Decision]
 }
 
-func setup(t *testing.T) *fixture {
+func setup(t *testing.T, opts ...workflows.ClientOption) *fixture {
 	t.Helper()
 	db := testDatabase(t)
-	f := &fixture{t: t, now: time.Date(2026, 1, 1, 10, 0, 0, 0, time.UTC)}
+	f := &fixture{t: t, db: db, now: time.Date(2026, 1, 1, 10, 0, 0, 0, time.UTC)}
 	clock := func() time.Time { return f.now }
 	persistence, err := gormstore.New(db)
 	check(t, err)
 	check(t, persistence.Migrate(t.Context()))
-	f.client, err = workflows.NewClient(persistence, workflows.WithClock(func() time.Time { return clock().Add(f.signalOffset) }))
+	f.persistence = persistence
+	clockOpt := workflows.WithClock(func() time.Time { return clock().Add(f.signalOffset) })
+	f.client, err = workflows.NewClient(persistence, append([]workflows.ClientOption{clockOpt}, opts...)...)
 	check(t, err)
 	f.tasks, err = humantask.New(db, persistence, f.client, humantask.WithClock(clock))
 	check(t, err)
