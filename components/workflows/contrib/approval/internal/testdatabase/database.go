@@ -20,6 +20,31 @@ import (
 // two real transactions can coexist.
 func Open(t *testing.T, concurrent bool) *gorm.DB {
 	t.Helper()
+	db, _ := open(t, concurrent)
+	return db
+}
+
+// Connection identifies the same disposable database to a child process.
+type Connection struct {
+	Dialect string
+	DSN     string
+}
+
+func (c Connection) Open() (*gorm.DB, error) {
+	if c.Dialect == "postgres" {
+		return gorm.Open(postgres.Open(c.DSN), config())
+	}
+	return gorm.Open(sqlite.Open(c.DSN), config())
+}
+
+// OpenPersistent always uses a database that survives the worker process.
+func OpenPersistent(t *testing.T) (*gorm.DB, Connection) {
+	t.Helper()
+	return open(t, true)
+}
+
+func open(t *testing.T, concurrent bool) (*gorm.DB, Connection) {
+	t.Helper()
 	if dsn := os.Getenv("WORKFLOWS_APPROVAL_POSTGRES_DSN"); dsn != "" {
 		return postgresDB(t, dsn)
 	}
@@ -28,7 +53,8 @@ func Open(t *testing.T, concurrent bool) *gorm.DB {
 		query := url.Values{"_pragma": {"foreign_keys(1)", "busy_timeout(5000)"}}
 		dsn = (&url.URL{Scheme: "file", Path: filepath.Join(t.TempDir(), "approval.db"), RawQuery: query.Encode()}).String()
 	}
-	db, err := gorm.Open(sqlite.Open(dsn), config())
+	conn := Connection{Dialect: "sqlite", DSN: dsn}
+	db, err := conn.Open()
 	check(t, err)
 	pool, err := db.DB()
 	check(t, err)
@@ -39,10 +65,10 @@ func Open(t *testing.T, concurrent bool) *gorm.DB {
 	} else {
 		pool.SetMaxOpenConns(1)
 	}
-	return db
+	return db, conn
 }
 
-func postgresDB(t *testing.T, dsn string) *gorm.DB {
+func postgresDB(t *testing.T, dsn string) (*gorm.DB, Connection) {
 	t.Helper()
 	parsed, err := url.Parse(dsn)
 	if err != nil || (parsed.Scheme != "postgres" && parsed.Scheme != "postgresql") {
@@ -59,13 +85,14 @@ func postgresDB(t *testing.T, dsn string) *gorm.DB {
 	params := parsed.Query()
 	params.Set("search_path", schema)
 	parsed.RawQuery = params.Encode()
-	db, err := gorm.Open(postgres.Open(parsed.String()), config())
+	conn := Connection{Dialect: "postgres", DSN: parsed.String()}
+	db, err := conn.Open()
 	check(t, err)
 	pool, err := db.DB()
 	check(t, err)
 	pool.SetMaxOpenConns(3)
 	t.Cleanup(func() { _ = pool.Close() })
-	return db
+	return db, conn
 }
 
 func config() *gorm.Config { return &gorm.Config{Logger: logger.Discard} }

@@ -46,3 +46,10 @@ A 主办，B 看对账单，C 看脱敏合同，D 看复核提案。样例先跑
 设置 `WORKFLOWS_APPROVAL_POSTGRES_DSN` 为专用 PostgreSQL 测试库 URL，可运行同一组模块集成测试。每个用例使用独立 schema，示例仍使用 SQLite。
 
 并发用例 `TestConcurrentRevocationAndVote` 按两个顺序控制提交点。撤权先提交时拒绝投票且无决定、Signal 残留；投票先提交时保留历史，撤权后拒绝材料访问和再次办理。PostgreSQL 版本同时检查后到连接实际等待案件锁。
+
+### T08 崩溃恢复验收
+
+从此模块运行 `GOWORK=off go test -race -count=1 -run '^TestT08CrashAfter' -v ./examples/institution-review`。两条用例使用持久化 SQLite 文件，或通过 `WORKFLOWS_APPROVAL_POSTGRES_DSN` 使用 PostgreSQL 的专用测试 schema。故障点只存在于测试子进程。
+
+- **业务提交后、Step 记账前**：子进程在 `apply` 成功返回、Journal 尚未记账时退出。新 Worker 扫描并接管后重新执行该 Step，原业务记录仍只有一条，随后流程完成。
+- **事务提交后、通知前**：子进程提交 V2 补交、决定和 Signal 后，在通知回调前退出。新 Worker 不补发通知，直接从持久化信号恢复，为第二轮派齐三条待办。继续提交一票触发重放，核对三条任务 ID 都保持不变。
