@@ -13,9 +13,12 @@ import (
 // readMaterial checks the current material and task grant in the same
 // statement. Approval receipts never confer material access.
 func (a *app) readMaterial(ctx context.Context, actor approval.Actor, taskID string) (grant, error) {
-	current := a.db.WithContext(ctx).Model(&caseVersion{}).Select("version").Where("id = ?", caseID)
-	return allowedGrant(a.db.WithContext(ctx).
-		Where("NOT revoked AND NOT access_revoked AND version = (?)", current), actor, taskID)
+	return materialGrant(a.db.WithContext(ctx), actor, taskID)
+}
+
+func materialGrant(db *gorm.DB, actor approval.Actor, taskID string) (grant, error) {
+	current := db.Session(&gorm.Session{NewDB: true}).Model(&caseVersion{}).Select("version").Where("id = ?", caseID)
+	return allowedGrant(db.Where("NOT revoked AND NOT access_revoked AND version = (?)", current), actor, taskID)
 }
 
 // revoke removes application access without discarding a historical vote or
@@ -26,6 +29,9 @@ func (a *app) revoke(ctx context.Context, actor approval.Actor, taskID string) e
 	}
 	return gormstore.Transaction(ctx, a.db, func(_ context.Context, tx *gorm.DB) error {
 		if _, err := lockedCase(tx); err != nil {
+			return err
+		}
+		if err := requireMembership(tx, actor); err != nil {
 			return err
 		}
 		updated := tx.Model(&grant{}).Where("case_id = ? AND task_id = ?", caseID, taskID).
@@ -52,6 +58,11 @@ func (a *app) transferReview(ctx context.Context, actor approval.Actor, request 
 		current, err := lockedCase(tx)
 		if err != nil {
 			return err
+		}
+		for _, member := range []approval.Actor{actor, request.To} {
+			if err := requireMembership(tx, member); err != nil {
+				return err
+			}
 		}
 		var previous grant
 		err = tx.Where("case_id = ? AND task_id = ?", caseID, request.TaskID).Take(&previous).Error
