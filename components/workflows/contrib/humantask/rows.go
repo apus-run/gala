@@ -12,8 +12,8 @@ const (
 )
 
 type taskRow struct {
-	ID          string                    `gorm:"size:40;primaryKey;index:workflow_tasks_inbox,priority:5"`
-	TenantID    string                    `gorm:"size:128;not null;index:workflow_tasks_inbox,priority:1"`
+	ID          string                    `gorm:"size:40;primaryKey;index:workflow_tasks_inbox,priority:5;index:workflow_tasks_reconcile,priority:4"`
+	TenantID    string                    `gorm:"size:128;not null;index:workflow_tasks_inbox,priority:1;index:workflow_tasks_reconcile,priority:1"`
 	RunID       workflows.RunID           `gorm:"size:36;not null;uniqueIndex:workflow_tasks_run_key,priority:1"`
 	TaskKey     string                    `gorm:"size:191;not null;uniqueIndex:workflow_tasks_run_key,priority:2"`
 	AssigneeID  string                    `gorm:"size:128;not null;index:workflow_tasks_inbox,priority:2"`
@@ -21,8 +21,8 @@ type taskRow struct {
 	Title       string                    `gorm:"type:text"`
 	SubjectRef  string                    `gorm:"type:text"`
 	FormRef     string                    `gorm:"type:text"`
-	Status      Status                    `gorm:"size:16;not null;index:workflow_tasks_inbox,priority:3"`
-	CreatedAt   time.Time                 `gorm:"not null;autoCreateTime:false;precision:6;index:workflow_tasks_inbox,priority:4"`
+	Status      Status                    `gorm:"size:16;not null;index:workflow_tasks_inbox,priority:3;index:workflow_tasks_reconcile,priority:2"`
+	CreatedAt   time.Time                 `gorm:"not null;autoCreateTime:false;precision:6;index:workflow_tasks_inbox,priority:4;index:workflow_tasks_reconcile,priority:3"`
 	DeadlineAt  *time.Time                `gorm:"precision:6"`
 	ClosedAt    *time.Time                `gorm:"precision:6"`
 	CloseReason string                    `gorm:"type:text"`
