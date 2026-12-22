@@ -20,6 +20,7 @@ var (
 	auditor = approval.Actor{TenantID: "B", MemberRef: "B-audit-1", UserID: "auditor"}
 	lawyer  = approval.Actor{TenantID: "C", MemberRef: "C-law-1", UserID: "lawyer"}
 	expert  = approval.Actor{TenantID: "D", MemberRef: "D-expert-1", UserID: "expert"}
+	backup  = approval.Actor{TenantID: "C", MemberRef: "C-backup-1", UserID: "backup"}
 )
 
 const caseID = "case-42"
@@ -51,15 +52,16 @@ type caseVersion struct {
 	Version string
 }
 type grant struct {
-	TaskID    string `gorm:"primaryKey"`
-	CaseID    string
-	RoundID   string
-	TenantID  string
-	MemberRef string
-	UserID    string
-	Version   string
-	Resource  string
-	Revoked   bool
+	TaskID        string `gorm:"primaryKey"`
+	CaseID        string
+	RoundID       string
+	TenantID      string
+	MemberRef     string
+	UserID        string
+	Version       string
+	Resource      string
+	Revoked       bool
+	AccessRevoked bool
 }
 type materialVersion struct {
 	CaseID  string `gorm:"primaryKey"`
@@ -127,8 +129,8 @@ func lockedCase(tx *gorm.DB) (caseVersion, error) {
 	return current, err
 }
 
-func disclosure(seat approval.Seat, version string) string {
-	switch seat.Actor.TenantID {
+func disclosure(actor approval.Actor, version string) string {
+	switch actor.TenantID {
 	case "B":
 		return "ledger/" + version
 	case "C":
@@ -165,7 +167,7 @@ func (a *app) openRound(ctx context.Context, runID workflows.RunID, st stage, nu
 			seat := st.Seats[i]
 			row := grant{
 				TaskID: taskID, CaseID: caseID, RoundID: result.RoundID, TenantID: seat.Actor.TenantID,
-				MemberRef: seat.Actor.MemberRef, UserID: seat.Actor.UserID, Version: version, Resource: disclosure(seat, version),
+				MemberRef: seat.Actor.MemberRef, UserID: seat.Actor.UserID, Version: version, Resource: disclosure(seat.Actor, version),
 			}
 			if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&row).Error; err != nil {
 				return err
@@ -178,8 +180,8 @@ func (a *app) openRound(ctx context.Context, runID workflows.RunID, st stage, nu
 
 func allowedGrant(db *gorm.DB, actor approval.Actor, taskID string) (grant, error) {
 	var access grant
-	err := db.Where("task_id = ? AND tenant_id = ? AND member_ref = ? AND user_id = ?",
-		taskID, actor.TenantID, actor.MemberRef, actor.UserID).Take(&access).Error
+	err := db.Where("task_id = ? AND case_id = ? AND tenant_id = ? AND member_ref = ? AND user_id = ?",
+		taskID, caseID, actor.TenantID, actor.MemberRef, actor.UserID).Take(&access).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return grant{}, approval.ErrForbidden
 	}
@@ -196,6 +198,9 @@ func (a *app) cast(ctx context.Context, actor approval.Actor, taskID string, vot
 		access, err := allowedGrant(tx, actor, taskID)
 		if err != nil {
 			return err
+		}
+		if access.AccessRevoked {
+			return approval.ErrForbidden
 		}
 		if access.Revoked || access.Version != current.Version {
 			// The same still-authenticated member may replay a settled
