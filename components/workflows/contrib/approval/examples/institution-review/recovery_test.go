@@ -147,7 +147,7 @@ type recoveryFixture struct {
 	revision   humantask.Task
 }
 
-func prepareRevision(t *testing.T) recoveryFixture {
+func prepareRevision(t *testing.T, opts ...workflows.StartOption) recoveryFixture {
 	t.Helper()
 	ctx := t.Context()
 	db, connection := testdatabase.OpenPersistent(t)
@@ -155,7 +155,7 @@ func prepareRevision(t *testing.T) recoveryFixture {
 	check(t, err)
 	worker, err := app.client.NewWorker(review.Bind(app.review))
 	check(t, err)
-	handle, err := app.client.Start(ctx, review, "v1")
+	handle, err := app.client.Start(ctx, review, "v1", opts...)
 	check(t, err)
 	d := demonstration{app: app, worker: worker, handle: handle, out: io.Discard}
 	check(t, d.advance(ctx))
