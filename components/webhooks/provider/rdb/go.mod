@@ -1,6 +1,6 @@
 module github.com/apus-run/gala/components/webhooks/provider/rdb
 
-go 1.27
+go 1.27.5
 
 require (
 	github.com/alicebob/miniredis/v2 v2.40.0
@@ -19,7 +19,7 @@ require (
 	github.com/standard-webhooks/standard-webhooks/libraries v1.4.2 // indirect
 	github.com/yuin/gopher-lua v1.1.1 // indirect
 	go.uber.org/atomic v1.12.0 // indirect
-	golang.org/x/sys v0.48.0 // indirect
+	golang.org/x/sys v0.49.0 // indirect
 )
 
 replace (

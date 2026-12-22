@@ -1,6 +1,6 @@
 module github.com/apus-run/gala/components/mq/rmq
 
-go 1.27
+go 1.27.5
 
 require (
 	github.com/apache/rocketmq-client-go/v2 v2.1.2
@@ -26,7 +26,7 @@ require (
 	github.com/tidwall/pretty v1.2.0 // indirect
 	go.uber.org/atomic v1.12.0 // indirect
 	go.yaml.in/yaml/v3 v3.0.6 // indirect
-	golang.org/x/sys v0.48.0 // indirect
+	golang.org/x/sys v0.49.0 // indirect
 	gopkg.in/natefinch/lumberjack.v2 v2.2.1 // indirect
 	stathat.com/c/consistent v1.0.0 // indirect
 )

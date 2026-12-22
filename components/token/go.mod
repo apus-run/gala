@@ -11,7 +11,7 @@ require (
 
 require (
 	go.yaml.in/yaml/v3 v3.0.6 // indirect
-	golang.org/x/crypto v0.57.0 // indirect
+	golang.org/x/crypto v0.58.0 // indirect
 )
 
 // 本地开发用：jwtx 发新 tag 后删掉这行，把上面的 require 提到该版本

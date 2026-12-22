@@ -8,6 +8,4 @@ require (
 	go.uber.org/mock v0.6.0
 )
 
-require go.yaml.in/yaml/v3 v3.0.6 // indirect
-
 replace github.com/apus-run/gala/pkg/safego => ../../pkg/safego

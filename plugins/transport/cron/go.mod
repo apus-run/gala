@@ -11,4 +11,5 @@ require (
 require (
 	github.com/apus-run/gala/pkg/chain v0.18.1 // indirect
 	github.com/apus-run/gala/pkg/ctxkey v0.18.1 // indirect
+	golang.org/x/net v0.61.0 // indirect
 )

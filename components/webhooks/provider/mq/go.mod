@@ -1,6 +1,6 @@
 module github.com/apus-run/gala/components/webhooks/provider/mq
 
-go 1.27
+go 1.27.5
 
 require (
 	github.com/apus-run/gala/components/mq v0.20.0
