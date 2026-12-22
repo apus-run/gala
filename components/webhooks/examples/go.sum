@@ -4,8 +4,8 @@ github.com/alicebob/miniredis/v2 v2.40.0 h1:6IgTQbvm2JiMYZ8yur/acNJzVjtSOWCelxXb
 github.com/alicebob/miniredis/v2 v2.40.0/go.mod h1:TcL7YfarKPGDAthEtl5NBeHZfeUQj6OXMm/+iu5cLMM=
 github.com/apus-run/gala/components/db/page v0.18.1 h1:DwvOztesusDABGLQ5Awio714KgOjNU56LRZPajcm7Kg=
 github.com/apus-run/gala/components/db/page v0.18.1/go.mod h1:HsGDhxrM58p04/tYeZ1sl/SVwN5GzOvInkTYZCFix2o=
-github.com/apus-run/gala/components/db/where v0.18.1 h1:uDLZ4Cg96R5cOwyxTq5yZwSY9FVFQzKjWhYGnsc8uMQ=
-github.com/apus-run/gala/components/db/where v0.18.1/go.mod h1:ttMaFfNmRXh4VkcCcQ8jX+bvkslfttpAxszYcjX6XRk=
+github.com/apus-run/gala/components/db/where v0.21.3 h1:Qvil4PFlr2TUzAgYJ6/vmCCVAfLQyfdq/b8cMiaP6IM=
+github.com/apus-run/gala/components/db/where v0.21.3/go.mod h1:xOBZoxK5drkOh9N6qoyltk3LbLyOmxBHA+UxgcOQTP4=
 github.com/apus-run/gala/components/fileserver v0.18.1 h1:oe6YbOCIepOtp7PzldYIpoUQRjZY54MhHQ+Avq/bDJk=
 github.com/apus-run/gala/components/fileserver v0.18.1/go.mod h1:0PuQAjw7L42rTE6JB0Q3OlZXmkzTLcVPEYm8k/dhlkk=
 github.com/apus-run/gala/pkg/lang v0.20.0 h1:9356R+byYFRFraAoWOnTQ2Jb/UqWUtFpe1q9RfvPp9g=

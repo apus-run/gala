@@ -163,3 +163,15 @@ replace (
 	github.com/apus-run/gala/components/bdb v0.21.2 => ./components/bdb
 	github.com/apus-run/gala/components/bdb/driver/sqlite v0.21.2 => ./components/bdb/driver/sqlite
 )
+
+// Resolve same-release dependencies from this checkout before the tags exist.
+replace (
+	github.com/apus-run/gala v0.21.3 => .
+	github.com/apus-run/gala/components/authz/adapter/gorm v0.21.3 => ./components/authz/adapter/gorm
+	github.com/apus-run/gala/components/authz/adapter/redis v0.21.3 => ./components/authz/adapter/redis
+	github.com/apus-run/gala/components/cache v0.21.3 => ./components/cache
+	github.com/apus-run/gala/components/db/where v0.21.3 => ./components/db/where
+	github.com/apus-run/gala/components/log v0.21.3 => ./components/log
+	github.com/apus-run/gala/components/token v0.21.3 => ./components/token
+	github.com/apus-run/gala/pkg/jwtx v0.21.3 => ./pkg/jwtx
+)

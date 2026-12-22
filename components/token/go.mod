@@ -3,7 +3,7 @@ module github.com/apus-run/gala/components/token
 go 1.27
 
 require (
-	github.com/apus-run/gala/pkg/jwtx v0.18.1
+	github.com/apus-run/gala/pkg/jwtx v0.21.3
 	github.com/apus-run/gala/pkg/option v0.18.1
 	github.com/golang-jwt/jwt/v5 v5.3.1
 	github.com/stretchr/testify v1.12.1

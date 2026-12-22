@@ -3,7 +3,7 @@ module github.com/apus-run/gala/components/db/repo
 go 1.27.5
 
 require (
-	github.com/apus-run/gala/components/db v0.21.0
+	github.com/apus-run/gala/components/db v0.21.3
 	github.com/apus-run/gala/components/db/page v0.18.1
 	github.com/stretchr/testify v1.12.1
 	gorm.io/driver/sqlite v1.6.0

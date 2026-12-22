@@ -4,7 +4,7 @@ go 1.27
 
 require (
 	github.com/alicebob/miniredis/v2 v2.40.0
-	github.com/apus-run/gala/components/rdb v0.21.0
+	github.com/apus-run/gala/components/rdb v0.21.3
 	github.com/glebarez/sqlite v1.11.0
 	github.com/go-sql-driver/mysql v1.11.0
 	github.com/hashicorp/consul/api v1.32.1

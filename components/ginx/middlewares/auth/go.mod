@@ -3,15 +3,14 @@ module github.com/apus-run/gala/components/ginx/middlewares/auth
 go 1.27
 
 require (
-	github.com/apus-run/gala/components/authn v0.18.1
-	github.com/apus-run/gala/components/ginx v0.18.1
+	github.com/apus-run/gala/components/authn v0.21.3
+	github.com/apus-run/gala/components/ginx v0.21.3
 	github.com/gin-gonic/gin v1.12.0
 )
 
 require (
-	github.com/apus-run/gala/components/sse v0.18.1 // indirect
-	github.com/apus-run/gala/components/token v0.18.1 // indirect
-	github.com/apus-run/gala/pkg/jwtx v0.18.1 // indirect
+	github.com/apus-run/gala/components/token v0.21.3 // indirect
+	github.com/apus-run/gala/pkg/jwtx v0.21.3 // indirect
 	github.com/apus-run/gala/pkg/lang v0.18.1 // indirect
 	github.com/apus-run/gala/pkg/option v0.18.1 // indirect
 	github.com/bytedance/gopkg v0.1.3 // indirect
@@ -38,7 +37,6 @@ require (
 	github.com/twitchyliquid64/golang-asm v0.15.1 // indirect
 	github.com/ugorji/go/codec v1.3.1 // indirect
 	go.mongodb.org/mongo-driver/v2 v2.5.0 // indirect
-	go.yaml.in/yaml/v3 v3.0.6 // indirect
 	golang.org/x/arch v0.22.0 // indirect
 	golang.org/x/crypto v0.58.0 // indirect
 	golang.org/x/net v0.61.0 // indirect

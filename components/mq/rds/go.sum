@@ -1,7 +1,7 @@
 github.com/alicebob/miniredis/v2 v2.40.0 h1:6IgTQbvm2JiMYZ8yur/acNJzVjtSOWCelxXbk/LUBXc=
 github.com/alicebob/miniredis/v2 v2.40.0/go.mod h1:TcL7YfarKPGDAthEtl5NBeHZfeUQj6OXMm/+iu5cLMM=
-github.com/apus-run/gala/components/mq v0.18.1 h1:+q09dwQsYx2G9jkba1ulVTgj33ArTmAsh77Nh5yurJY=
-github.com/apus-run/gala/components/mq v0.18.1/go.mod h1:Z52krSQS6eAnXBQ+bZk1bWFxg6SXXDXmjjGi7Vd4K6o=
+github.com/apus-run/gala/components/mq v0.21.3 h1:whGQL1ijAFhvHu6ijVzGNNujpwyB7o/0x/a/W84mbGE=
+github.com/apus-run/gala/components/mq v0.21.3/go.mod h1:ZK0Tti7PzgLxeX7j9u9TH9MHiJOEZ7qlzr3iztAaofc=
 github.com/apus-run/gala/pkg/scope v0.18.1 h1:iptRQbTGFFi1aNpIoZo8OVtLDpvyupVJgO0S6ahmSxQ=
 github.com/apus-run/gala/pkg/scope v0.18.1/go.mod h1:NLIPqaQFxEhElN5rqhVJzEiH7Z5Vl0ck5j9fdWenRnk=
 github.com/bsm/ginkgo/v2 v2.12.0 h1:Ny8MWAHyOepLGlLKYmXG4IEkioBysk6GpaRTLC8zwWs=

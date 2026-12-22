@@ -4,8 +4,8 @@ go 1.27
 
 require (
 	github.com/alicebob/miniredis/v2 v2.40.0
-	github.com/apus-run/gala/components/token v0.18.1
-	github.com/apus-run/gala/pkg/jwtx v0.18.1
+	github.com/apus-run/gala/components/token v0.21.3
+	github.com/apus-run/gala/pkg/jwtx v0.21.3
 	github.com/apus-run/gala/pkg/option v0.18.1
 	github.com/go-sql-driver/mysql v1.11.0
 	github.com/golang-jwt/jwt/v5 v5.3.1

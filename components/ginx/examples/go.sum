@@ -10,10 +10,10 @@ github.com/andybalholm/brotli v1.2.6 h1:ftYnfj6usCp+UGV5kSJ3+chpMQgU+gJf/AxsUQ52
 github.com/andybalholm/brotli v1.2.6/go.mod h1:rzTDkvFWvIrjDXZHkuS16NPggd91W3kUSvPlQ1pLaKY=
 github.com/apus-run/gala/components/ecache v0.18.1 h1:zF0ZnAh3EK/ZUm8AhdgL47g/2lCRB1j2yj7i7vmZetI=
 github.com/apus-run/gala/components/ecache v0.18.1/go.mod h1:HQL8lQi5mR4ckrwqOgVUgBy8bsEf6sLhRYtYHSqIAwY=
-github.com/apus-run/gala/components/token v0.18.1 h1:X7fp5d6vgO0fi5vyU8H32BEmzKf8YoJa5E8PxzGUt00=
-github.com/apus-run/gala/components/token v0.18.1/go.mod h1:RuNn1LfPwYL/FyhE3XZVaK4xLiX/svxSSkDZiPlY2HE=
-github.com/apus-run/gala/pkg/jwtx v0.18.1 h1:J6584V0XN6Z83SGrTQtcuSk+zN+64JrlBsESyHhtOcg=
-github.com/apus-run/gala/pkg/jwtx v0.18.1/go.mod h1:+dFPwCd4sejHRTsvyPAlX4sv7SwLyYqvup8Sn0b9cN4=
+github.com/apus-run/gala/components/token v0.21.3 h1:WkR1EAMfO1nTEueV7WM3YHePzqWS+ErJNipl0zA8qS8=
+github.com/apus-run/gala/components/token v0.21.3/go.mod h1:mC9aaPYWzPKzwWGglHGNzfgHtsuEV3UPDgq49BCh59o=
+github.com/apus-run/gala/pkg/jwtx v0.21.3 h1:sC/03H6o7UVmvlmJE86VNmXCuj/0sLTVpnWNlmZ9l1g=
+github.com/apus-run/gala/pkg/jwtx v0.21.3/go.mod h1:fyDa6rcP7FFADsvoKLKOLhHs2OdLU1y6rgGtAW2uLiA=
 github.com/apus-run/gala/pkg/lang v0.18.1 h1:s+wWjU3LDYtc0kjaD9bsXAGue7aF9Q79ZPKwktHDC8w=
 github.com/apus-run/gala/pkg/lang v0.18.1/go.mod h1:zbsVOuCfUV/l4IROjCGUe0TQs2B4tFoGU4YS9mwYC34=
 github.com/apus-run/gala/pkg/option v0.18.1 h1:sbXeV7sFEBKYt7Zugo7rUtCMYCVQ/V+WilzJh2lyDA4=

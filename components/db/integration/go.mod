@@ -8,13 +8,13 @@ replace (
 )
 
 require (
-	github.com/apus-run/gala/components/db v0.21.0
+	github.com/apus-run/gala/components/db v0.21.3
 	github.com/apus-run/gala/components/db/page v0.18.1
 	github.com/apus-run/gala/components/db/repo v0.21.0
-	github.com/apus-run/gala/components/db/where v0.18.1
+	github.com/apus-run/gala/components/db/where v0.21.3
 	github.com/apus-run/gala/pkg/numeric v0.20.0
 	github.com/apus-run/gala/pkg/optional v0.20.0
-	github.com/apus-run/gala/pkg/sqljson v0.20.0
+	github.com/apus-run/gala/pkg/sqljson v0.21.3
 	github.com/glebarez/sqlite v1.11.0
 	github.com/stretchr/testify v1.12.1
 	gorm.io/driver/mysql v1.6.0

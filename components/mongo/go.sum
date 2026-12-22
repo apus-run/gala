@@ -1,5 +1,5 @@
-github.com/apus-run/gala/components/log v0.18.1 h1:EveZoeF2Ra5b0YIK5KI3/IIN+0A41t8zs6CXvUQ2ewI=
-github.com/apus-run/gala/components/log v0.18.1/go.mod h1:4tRBQTcVqW+wj7hj5dWeVBNFIsJzxWD7VoDyXVmQ5oY=
+github.com/apus-run/gala/components/log v0.21.3 h1:RdhYLIxQ3uy5yjkPGEI0/vve1lfGDT5XBbGJH/mswA0=
+github.com/apus-run/gala/components/log v0.21.3/go.mod h1:bHAaxOd0hBBs+4hfDlATqqkcs4L53GQnycNOle3ZlMU=
 github.com/davecgh/go-spew v1.1.2-0.20180830191138-d8f796af33cc h1:U9qPSI2PIWSS1VwoXQT9A3Wy9MM3WgvqSxFWenqJduM=
 github.com/davecgh/go-spew v1.1.2-0.20180830191138-d8f796af33cc/go.mod h1:J7Y8YcW2NihsgmVo/mv3lAwl/skON4iLHjSsI+c5H38=
 github.com/golang/snappy v0.0.4 h1:yAGX7huGHXlcLOEtBnF4w7FQwA26wojNCwOYAEhLjQM=

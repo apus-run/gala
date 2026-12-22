@@ -1,5 +1,5 @@
-github.com/apus-run/gala v0.19.2 h1:DnyOcNzmoJKgt8ewKPNG31hQ9zCPPAfJDOIjv9A3zMY=
-github.com/apus-run/gala v0.19.2/go.mod h1:sOSfkeKGVmG0R3mSD7FPlJjsevyuSx055jz9M1/IZ1c=
+github.com/apus-run/gala v0.21.3 h1:C6XX8p4c3VKrZYDnB7BqNOr1bsXUBoC6TFFVgeU42aQ=
+github.com/apus-run/gala v0.21.3/go.mod h1:nQ8Q5SMeOcmd3CE1Cc3Wh8aJfzXFKCe6QIR1f16jwDY=
 github.com/apus-run/gala/components/task v0.18.2 h1:AauuYIro4VEvS295UCjXvH5E2f6wLLEJr1d0At/SvHw=
 github.com/apus-run/gala/components/task v0.18.2/go.mod h1:pGobQJinhptwXw3GS7PhCDWudBYI7e4R4VtiTuH80WA=
 github.com/apus-run/gala/pkg/chain v0.18.1 h1:u/ZVZNo27POmzvR9zxxBva/+//rTdFaOsDFZ9n67qdY=

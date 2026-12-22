@@ -3,18 +3,18 @@ module github.com/apus-run/gala/components/webhooks/provider/db
 go 1.27.5
 
 require (
-	github.com/apus-run/gala/components/db v0.21.0
+	github.com/apus-run/gala/components/db v0.21.3
 	github.com/apus-run/gala/components/webhooks v0.21.0
 	github.com/apus-run/gala/pkg/crypt v0.21.0
 	github.com/apus-run/gala/pkg/lang v0.20.0
-	github.com/apus-run/gala/pkg/sqljson v0.20.0
+	github.com/apus-run/gala/pkg/sqljson v0.21.3
 	github.com/glebarez/sqlite v1.11.0
 	gorm.io/gorm v1.31.1
 )
 
 require (
 	github.com/apus-run/gala/components/retry v0.21.0 // indirect
-	github.com/apus-run/gala/pkg/safego v0.20.0 // indirect
+	github.com/apus-run/gala/pkg/safego v0.21.3 // indirect
 	github.com/apus-run/gala/pkg/scope v0.18.2 // indirect
 	github.com/apus-run/gala/pkg/ssrf v0.21.0 // indirect
 	github.com/dustin/go-humanize v1.1.0 // indirect

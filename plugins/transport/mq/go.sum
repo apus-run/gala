@@ -1,7 +1,7 @@
-github.com/apus-run/gala v0.19.2 h1:DnyOcNzmoJKgt8ewKPNG31hQ9zCPPAfJDOIjv9A3zMY=
-github.com/apus-run/gala v0.19.2/go.mod h1:sOSfkeKGVmG0R3mSD7FPlJjsevyuSx055jz9M1/IZ1c=
-github.com/apus-run/gala/components/mq v0.18.2 h1:8tjnvi5glp0v+UlP9MjEBsW4Z0k8e8SBLLtL+HPdC1k=
-github.com/apus-run/gala/components/mq v0.18.2/go.mod h1:bmChyO11fPSG4gwdghBET6oE3x2mzeAF5HtNbf+JogY=
+github.com/apus-run/gala v0.21.3 h1:C6XX8p4c3VKrZYDnB7BqNOr1bsXUBoC6TFFVgeU42aQ=
+github.com/apus-run/gala v0.21.3/go.mod h1:nQ8Q5SMeOcmd3CE1Cc3Wh8aJfzXFKCe6QIR1f16jwDY=
+github.com/apus-run/gala/components/mq v0.21.3 h1:whGQL1ijAFhvHu6ijVzGNNujpwyB7o/0x/a/W84mbGE=
+github.com/apus-run/gala/components/mq v0.21.3/go.mod h1:ZK0Tti7PzgLxeX7j9u9TH9MHiJOEZ7qlzr3iztAaofc=
 github.com/apus-run/gala/pkg/chain v0.18.1 h1:u/ZVZNo27POmzvR9zxxBva/+//rTdFaOsDFZ9n67qdY=
 github.com/apus-run/gala/pkg/chain v0.18.1/go.mod h1:FznEYDyyRJLBbt0Sur7FGrXO1OtzO62UgkZseh84w7w=
 github.com/apus-run/gala/pkg/ctxkey v0.18.1 h1:p61FhfoHl+gxZBGvFGPuuQWT4NN9BmYGEzVyMXJrahk=

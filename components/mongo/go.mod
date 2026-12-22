@@ -3,7 +3,7 @@ module github.com/apus-run/gala/components/mongo
 go 1.27
 
 require (
-	github.com/apus-run/gala/components/log v0.18.1
+	github.com/apus-run/gala/components/log v0.21.3
 	github.com/stretchr/testify v1.12.1
 	go.mongodb.org/mongo-driver v1.17.9
 )

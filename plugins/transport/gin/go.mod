@@ -3,7 +3,7 @@ module github.com/apus-run/gala/plugins/transport/gin
 go 1.27.5
 
 require (
-	github.com/apus-run/gala v0.19.2
+	github.com/apus-run/gala v0.21.3
 	github.com/gin-gonic/gin v1.12.0
 )
 

@@ -5,7 +5,7 @@ go 1.27.5
 require (
 	github.com/apache/rocketmq-client-go/v2 v2.1.2
 	github.com/apus-run/gala/components/mq v0.20.0
-	github.com/apus-run/gala/pkg/safego v0.20.0
+	github.com/apus-run/gala/pkg/safego v0.21.3
 	github.com/stretchr/testify v1.12.1
 )
 

@@ -14,10 +14,10 @@ require (
 )
 
 require (
-	github.com/apus-run/gala v0.19.2 // indirect
-	github.com/apus-run/gala/components/token v0.18.1 // indirect
+	github.com/apus-run/gala v0.21.3 // indirect
+	github.com/apus-run/gala/components/token v0.21.3 // indirect
 	github.com/apus-run/gala/pkg/ctxkey v0.18.1 // indirect
-	github.com/apus-run/gala/pkg/jwtx v0.18.1 // indirect
+	github.com/apus-run/gala/pkg/jwtx v0.21.3 // indirect
 	github.com/apus-run/gala/pkg/lazy v0.18.1 // indirect
 	github.com/apus-run/gala/pkg/option v0.18.1 // indirect
 	github.com/apus-run/gala/pkg/ssrf v0.21.0 // indirect

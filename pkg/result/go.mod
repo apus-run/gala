@@ -3,7 +3,7 @@ module github.com/apus-run/gala/pkg/result
 go 1.27
 
 require (
-	github.com/apus-run/gala/pkg/optional v0.20.0
+	github.com/apus-run/gala/pkg/optional v0.21.3
 	github.com/stretchr/testify v1.12.1
 )
 

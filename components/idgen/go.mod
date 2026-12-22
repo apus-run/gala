@@ -11,7 +11,7 @@ require (
 
 require (
 	github.com/alicebob/miniredis/v2 v2.40.0
-	github.com/apus-run/gala/components/rdb v0.21.0
+	github.com/apus-run/gala/components/rdb v0.21.3
 	github.com/redis/go-redis/v9 v9.23.0
 	go.uber.org/mock v0.6.0
 )
