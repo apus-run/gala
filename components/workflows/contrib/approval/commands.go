@@ -244,7 +244,7 @@ func openSeats(ctx context.Context, tx *gorm.DB, tasks *humantask.Service, round
 		for _, i := range group {
 			seat := req.Seats[i]
 			specs = append(specs, humantask.TaskSpec{
-				TaskKey:    "approval/" + round.ID + "/" + seat.Key + "/1",
+				TaskKey:    assignmentTaskKey(round.ID, seat.Key, 1),
 				AssigneeID: seat.Actor.UserID, Title: "文书复核", SubjectRef: round.SubjectRef,
 			})
 		}

@@ -2,24 +2,18 @@ package approval_test
 
 import (
 	"context"
-	"crypto/rand"
 	"errors"
-	"net/url"
-	"os"
 	"reflect"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/apus-run/gala/components/workflows"
 	"github.com/apus-run/gala/components/workflows/contrib/approval"
+	"github.com/apus-run/gala/components/workflows/contrib/approval/internal/testdatabase"
 	"github.com/apus-run/gala/components/workflows/contrib/gormstore"
 	"github.com/apus-run/gala/components/workflows/contrib/humantask"
-	"github.com/glebarez/sqlite"
-	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
-	"gorm.io/gorm/logger"
 )
 
 var owner = approval.Actor{TenantID: "A", MemberRef: "A-owner", UserID: "owner"}
@@ -42,7 +36,7 @@ type fixture struct {
 
 func setup(t *testing.T, ready bool) *fixture {
 	t.Helper()
-	db := testDB(t)
+	db := testdatabase.Open(t, false)
 	ctx := t.Context()
 	f := &fixture{t: t, db: db, now: time.Date(2026, 2, 1, 10, 0, 0, 0, time.UTC)}
 	clock := func() time.Time { return f.now }
@@ -413,40 +407,4 @@ func want(t *testing.T, err, expected error) {
 	if !errors.Is(err, expected) {
 		t.Fatalf("error = %v, want %v", err, expected)
 	}
-}
-
-func testDB(t *testing.T) *gorm.DB {
-	t.Helper()
-	cfg := func() *gorm.Config { return &gorm.Config{Logger: logger.Discard} }
-	dsn := os.Getenv("WORKFLOWS_APPROVAL_POSTGRES_DSN")
-	if dsn == "" {
-		db, err := gorm.Open(sqlite.Open("file::memory:?_pragma=foreign_keys(1)"), cfg())
-		check(t, err)
-		pool, err := db.DB()
-		check(t, err)
-		pool.SetMaxOpenConns(1)
-		t.Cleanup(func() { _ = pool.Close() })
-		return db
-	}
-	parsed, err := url.Parse(dsn)
-	if err != nil || (parsed.Scheme != "postgres" && parsed.Scheme != "postgresql") {
-		t.Fatal("WORKFLOWS_APPROVAL_POSTGRES_DSN must be a PostgreSQL URL")
-	}
-	admin, err := gorm.Open(postgres.Open(dsn), cfg())
-	check(t, err)
-	adminPool, err := admin.DB()
-	check(t, err)
-	t.Cleanup(func() { _ = adminPool.Close() })
-	schema := "approval_test_" + strings.ToLower(rand.Text())
-	check(t, admin.Exec("CREATE SCHEMA "+schema).Error)
-	t.Cleanup(func() { check(t, admin.Exec("DROP SCHEMA "+schema+" CASCADE").Error) })
-	params := parsed.Query()
-	params.Set("search_path", schema)
-	parsed.RawQuery = params.Encode()
-	db, err := gorm.Open(postgres.Open(parsed.String()), cfg())
-	check(t, err)
-	pool, err := db.DB()
-	check(t, err)
-	t.Cleanup(func() { _ = pool.Close() })
-	return db
 }

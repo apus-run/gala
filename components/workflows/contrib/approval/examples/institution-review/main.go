@@ -8,6 +8,7 @@ import (
 	"io"
 	"log"
 	"os"
+	"strings"
 
 	"github.com/apus-run/gala/components/workflows"
 	"github.com/apus-run/gala/components/workflows/contrib/approval"
@@ -34,10 +35,21 @@ func (d demonstration) pending(ctx context.Context, actor approval.Actor) (human
 	if err != nil {
 		return humantask.Task{}, err
 	}
-	if len(page.Tasks) != 1 {
-		return humantask.Task{}, fmt.Errorf("%s has %d open tasks, want one", actor.TenantID, len(page.Tasks))
+	var visible []humantask.Task
+	for _, task := range page.Tasks {
+		if strings.HasPrefix(task.TaskKey, "approval/") {
+			if _, err := d.app.readMaterial(ctx, actor, task.ID); errors.Is(err, approval.ErrForbidden) {
+				continue
+			} else if err != nil {
+				return humantask.Task{}, err
+			}
+		}
+		visible = append(visible, task)
 	}
-	return page.Tasks[0], nil
+	if len(visible) != 1 {
+		return humantask.Task{}, fmt.Errorf("%s has %d visible open tasks, want one", actor.TenantID, len(visible))
+	}
+	return visible[0], nil
 }
 
 func (d demonstration) vote(ctx context.Context, actor approval.Actor, vote approval.Vote, expected approval.State) error {
@@ -45,7 +57,7 @@ func (d demonstration) vote(ctx context.Context, actor approval.Actor, vote appr
 	if err != nil {
 		return err
 	}
-	access, err := allowedGrant(d.app.db.WithContext(ctx), actor, task.ID)
+	access, err := d.app.readMaterial(ctx, actor, task.ID)
 	if err != nil {
 		return err
 	}
@@ -156,7 +168,35 @@ func runExample(ctx context.Context, out io.Writer) error {
 	}
 
 	fmt.Fprintln(out, "Quorum 2/3 | 第二轮 v2")
-	if err := d.vote(ctx, auditor, approval.Approve, approval.OpenState); err != nil {
+	previous, err := d.pending(ctx, auditor)
+	if err != nil {
+		return err
+	}
+	access, err := a.readMaterial(ctx, auditor, previous.ID)
+	if err != nil {
+		return err
+	}
+	if err := a.revoke(ctx, owner, previous.ID); err != nil {
+		return err
+	}
+	if _, err := a.readMaterial(ctx, auditor, previous.ID); !errors.Is(err, approval.ErrForbidden) {
+		return fmt.Errorf("revoked material still readable: %v", err)
+	}
+	if _, err := a.cast(ctx, auditor, previous.ID, approval.Approve); !errors.Is(err, approval.ErrForbidden) {
+		return fmt.Errorf("revoked reviewer still able to vote: %v", err)
+	}
+	round, err := a.approvals.Get(ctx, owner.TenantID, access.RoundID)
+	if err != nil {
+		return err
+	}
+	if _, err := a.transferReview(ctx, owner, approval.TransferRequest{
+		RequestID: "transfer/" + previous.ID, RoundID: round.RoundID, TaskID: previous.ID, To: backup,
+		ExpectedRevision: round.Revision, Reason: "原机构成员撤权",
+	}); err != nil {
+		return err
+	}
+	fmt.Fprintln(out, "B 已撤权 | 原席位转交 C 的替补成员 | 门槛仍为 2/3")
+	if err := d.vote(ctx, backup, approval.Approve, approval.OpenState); err != nil {
 		return err
 	}
 	if err := d.vote(ctx, expert, approval.Approve, approval.Approved); err != nil {
