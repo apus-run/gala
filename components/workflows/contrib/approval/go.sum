@@ -8,8 +8,8 @@ github.com/apus-run/gala/components/workflows v0.21.4 h1:eQMA193+USV+Sz6c2XA9Z0f
 github.com/apus-run/gala/components/workflows v0.21.4/go.mod h1:tEfUX67EgKEilpkwsw/xP9AiriL1EaBw+pe7II07bXg=
 github.com/apus-run/gala/components/workflows/contrib/gormstore v0.21.3 h1:JHJtUvQzwsU7jaCkmpMsJiYLOwDWk2N/LgQENayPGCo=
 github.com/apus-run/gala/components/workflows/contrib/gormstore v0.21.3/go.mod h1:IQYiBut+dtZuuuGLnW7Nq3O4xzKY5pvF4ZE8kZ13M2k=
-github.com/apus-run/gala/components/workflows/contrib/humantask v0.21.4 h1:YWX1dJaF5cEnv1yOuatXdaFG4cJg+ff93l1AzPeoIqg=
-github.com/apus-run/gala/components/workflows/contrib/humantask v0.21.4/go.mod h1:orSOy/rb9hAIexQfmSWD26IgamlVBNksLP0MVe+HmsM=
+github.com/apus-run/gala/components/workflows/contrib/humantask v0.21.5 h1:y6MbLQ8a3+SCNpNPYmQP8nBfzdDSzrrS7mJUy5x7AHA=
+github.com/apus-run/gala/components/workflows/contrib/humantask v0.21.5/go.mod h1:orSOy/rb9hAIexQfmSWD26IgamlVBNksLP0MVe+HmsM=
 github.com/apus-run/gala/pkg/jwtx v0.21.3 h1:sC/03H6o7UVmvlmJE86VNmXCuj/0sLTVpnWNlmZ9l1g=
 github.com/apus-run/gala/pkg/jwtx v0.21.3/go.mod h1:fyDa6rcP7FFADsvoKLKOLhHs2OdLU1y6rgGtAW2uLiA=
 github.com/aws/aws-sdk-go-v2 v1.47.3 h1:HRoT/MkNi3bjO5xF4dCzLzvVmkvRGHj3/cLINDnJejk=

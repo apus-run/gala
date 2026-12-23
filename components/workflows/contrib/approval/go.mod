@@ -7,7 +7,7 @@ require (
 	github.com/apus-run/gala/components/fileserver/objectstore/s3 v0.21.0
 	github.com/apus-run/gala/components/workflows v0.21.4
 	github.com/apus-run/gala/components/workflows/contrib/gormstore v0.21.3
-	github.com/apus-run/gala/components/workflows/contrib/humantask v0.21.4
+	github.com/apus-run/gala/components/workflows/contrib/humantask v0.21.5
 	github.com/apus-run/gala/pkg/jwtx v0.21.3
 	github.com/aws/aws-sdk-go-v2 v1.47.3
 	github.com/aws/aws-sdk-go-v2/service/s3 v1.114.3
