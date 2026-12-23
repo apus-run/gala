@@ -34,6 +34,8 @@ Worker 每次收到信号或定时检查后，用新的稳定步骤 ID 读取轮
 
 ## 四机构复核示例
 
+[v0.21.5 独立接入验收与上线清单](../../docs/approval-v0.21.5-acceptance.md)记录了 SQLite、PostgreSQL 和 RustFS 的验证结果及复跑命令。
+
 从此目录运行：
 
 ```sh

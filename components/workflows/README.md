@@ -100,6 +100,7 @@ go get github.com/apus-run/gala/components/workflows/contrib/gormstore@v0.0.0
 | 让业务写入和工作流命令一起提交 | [事务与提交后投递](docs/integration.md#事务与提交后投递) |
 | 查询进度、取消或重试实例、排查卡住的流程 | [查询与人工操作](docs/integration.md#查询与人工操作) · [测试与排查](docs/integration.md#测试与排查) |
 | 发布新版定义、迁移已有工作流 | [版本与结转](docs/authoring.md#版本与结转) · [从旧版切换](docs/integration.md#从旧版切换) |
+| 接入固定席位审批、验证升级和清理 | [v0.21.5 独立接入验收与上线清单](docs/approval-v0.21.5-acceptance.md) |
 
 租约、重放和原子提交的设计见[架构设计](DESIGN.md)和[存储契约](store/store.go)。
 
