@@ -2,11 +2,13 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -22,11 +24,13 @@ import (
 )
 
 const (
-	crashApply         = "application-committed-before-journal"
-	crashNotify        = "revision-committed-before-notification"
-	crashApplyCode     = 86
-	crashNotifyCode    = 87
-	notificationMarker = "T08 notifier entered"
+	crashApply           = "application-committed-before-journal"
+	crashNotify          = "revision-committed-before-notification"
+	crashApplyCode       = 86
+	crashNotifyCode      = 87
+	crashAfterNotify     = "revision-committed-after-notification"
+	crashAfterNotifyCode = 88
+	notificationMarker   = "T08 wakeup: "
 )
 
 func TestT08CrashAfterApplicationBeforeJournal(t *testing.T) {
@@ -81,6 +85,79 @@ func TestT08CrashAfterCommitBeforeNotification(t *testing.T) {
 	assertApplicationCount(t, f.app.db, 0)
 	signalsBefore := signalCount(t, f.app, runID)
 	f.crash(t, crashNotify, crashNotifyCode)
+	f.assertCommittedRevision(t, signalsBefore+1)
+
+	recovered := reopenForRecovery(t, f.connection)
+	token := approval.Token(runID, "proposal", 2)
+	rows := recoverRevisionRound(t, recovered, runID, token)
+	// Another opinion triggers replay of the handler and its dispatch step.
+	d := demonstration{app: recovered, handle: f.handle, out: io.Discard}
+	check(t, d.vote(ctx, auditor, approval.Approve, approval.OpenState))
+	runRecoveryScan(t, recovered, runID, workflows.StatusWaiting, inboxAt(recovered, token, 2))
+	current := grantsForVersion(t, recovered.db, "v2")
+	if !sameTasks(rows, current) {
+		t.Fatalf("replay duplicated or lost tasks: before %v, after %v", taskIDs(rows), taskIDs(current))
+	}
+	assertApplicationCount(t, recovered.db, 0)
+}
+
+func TestT08CrashAfterCommitAfterNotification(t *testing.T) {
+	f := prepareRevision(t)
+	ctx := t.Context()
+	runID := f.handle.ID()
+	assertApplicationCount(t, f.app.db, 0)
+	signalsBefore := signalCount(t, f.app, runID)
+	wakeup := f.crash(t, crashAfterNotify, crashAfterNotifyCode)
+	f.assertCommittedRevision(t, signalsBefore+1)
+
+	recovered := reopenForRecovery(t, f.connection)
+	// The caller can retry after missing the response from the crashed process.
+	check(t, recovered.submitRevision(ctx, f.revision.ID, "v2"))
+	f.assertCommittedRevision(t, signalsBefore+1)
+	token := approval.Token(runID, "proposal", 2)
+	rows := recoverRevisionRound(t, recovered, runID, token)
+	worker, err := recovered.client.NewWorker(review.Bind(recovered.review))
+	check(t, err)
+
+	// A delayed copy of the delivered hint can arrive after the sweep.
+	advanced, err := worker.Advance(ctx, wakeup.RunID)
+	check(t, err)
+	if advanced.State != workflows.AdvanceNotDue {
+		t.Fatalf("delayed wakeup after dispatch = %+v, want not due", advanced)
+	}
+	assertApplicationCount(t, recovered.db, 0)
+
+	d := demonstration{app: recovered, handle: f.handle, out: io.Discard}
+	check(t, d.vote(ctx, auditor, approval.Approve, approval.OpenState))
+	runRecoveryScan(t, recovered, runID, workflows.StatusWaiting, inboxAt(recovered, token, 2))
+	check(t, d.vote(ctx, expert, approval.Approve, approval.Approved))
+	runRecoveryScan(t, recovered, runID, workflows.StatusCompleted, nil)
+
+	advanced, err = worker.Advance(ctx, wakeup.RunID)
+	check(t, err)
+	if advanced.State != workflows.AdvanceEnded {
+		t.Fatalf("delayed wakeup after completion = %+v, want ended", advanced)
+	}
+	assertApplication(t, recovered.db, rows[0].RoundID)
+	if !journalContainsApply(t, recovered.client, runID) {
+		t.Fatal("recovered application has no completed Step")
+	}
+	result, err := recovered.client.Attach(review, runID).Result(ctx)
+	check(t, err)
+	if result != "v2" {
+		t.Fatalf("recovered result = %q, want v2", result)
+	}
+	current := grantsForVersion(t, recovered.db, "v2")
+	if !sameTasks(rows, current) {
+		t.Fatalf("replay duplicated or lost tasks: before %v, after %v", taskIDs(rows), taskIDs(current))
+	}
+	assertRoundTaskIDs(t, recovered.db, runID, token, rows)
+}
+
+func (f recoveryFixture) assertCommittedRevision(t *testing.T, wantSignals int64) {
+	t.Helper()
+	ctx := t.Context()
+	runID := f.handle.ID()
 
 	task, err := f.app.tasks.GetTask(ctx, asTaskActor(owner), f.revision.ID)
 	check(t, err)
@@ -92,15 +169,17 @@ func TestT08CrashAfterCommitBeforeNotification(t *testing.T) {
 		history.Decisions[0].TaskID != task.ID || history.Decisions[0].Action != "resubmit" {
 		t.Fatalf("crash left an incomplete commit: material=%q task=%s decisions=%+v", material.Version, task.Status, history.Decisions)
 	}
-	if got := signalCount(t, f.app, runID); got != signalsBefore+1 {
-		t.Fatalf("committed signals = %d, want %d", got, signalsBefore+1)
+	if got := signalCount(t, f.app, runID); got != wantSignals {
+		t.Fatalf("committed signals = %d, want %d", got, wantSignals)
 	}
 	if rows := grantsForVersion(t, f.app.db, "v2"); len(rows) != 0 {
 		t.Fatalf("new review tasks existed before recovery: %+v", rows)
 	}
+}
 
-	recovered := reopenForRecovery(t, f.connection)
-	token := approval.Token(runID, "proposal", 2)
+func recoverRevisionRound(t *testing.T, recovered *app, runID workflows.RunID, token workflows.Token[humantask.Decision]) []grant {
+	t.Helper()
+	ctx := t.Context()
 	runRecoveryScan(t, recovered, runID, workflows.StatusWaiting, inboxAt(recovered, token, 1))
 	rows := grantsForVersion(t, recovered.db, "v2")
 	if len(rows) != 3 {
@@ -129,16 +208,18 @@ func TestT08CrashAfterCommitBeforeNotification(t *testing.T) {
 			t.Fatalf("seat %q has no matching V2 grant for %s", seat.Key, page.Tasks[0].ID)
 		}
 	}
-	// Drive the handler through replay once more. Later opinions are a
-	// normal replay trigger, so dispatch must retain all recovered task IDs.
-	d := demonstration{app: recovered, handle: f.handle, out: io.Discard}
-	check(t, d.vote(ctx, auditor, approval.Approve, approval.OpenState))
-	runRecoveryScan(t, recovered, runID, workflows.StatusWaiting, inboxAt(recovered, token, 2))
-	current := grantsForVersion(t, recovered.db, "v2")
-	if !sameTasks(rows, current) {
-		t.Fatalf("replay duplicated or lost tasks: before %v, after %v", taskIDs(rows), taskIDs(current))
+	assertRoundTaskIDs(t, recovered.db, runID, token, rows)
+	return rows
+}
+
+func assertRoundTaskIDs(t *testing.T, db *gorm.DB, runID workflows.RunID, token workflows.Token[humantask.Decision], rows []grant) {
+	t.Helper()
+	var ids []string
+	check(t, db.WithContext(t.Context()).Table("workflow_tasks").Where("run_id = ? AND token = ?", runID, token).
+		Order("id").Pluck("id", &ids).Error)
+	if want := taskIDs(rows); !slices.Equal(ids, want) {
+		t.Fatalf("stored tasks for the V2 round = %v, want %v", ids, want)
 	}
-	assertApplicationCount(t, recovered.db, 0)
 }
 
 type recoveryFixture struct {
@@ -172,7 +253,7 @@ func prepareRevision(t *testing.T, opts ...workflows.StartOption) recoveryFixtur
 	return recoveryFixture{demonstration: d, connection: connection, revision: revision}
 }
 
-func (f recoveryFixture) crash(t *testing.T, window string, exitCode int) {
+func (f recoveryFixture) crash(t *testing.T, window string, exitCode int) workflows.Wakeup {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 12*time.Second)
 	defer cancel()
@@ -191,9 +272,27 @@ func (f recoveryFixture) crash(t *testing.T, window string, exitCode int) {
 	if !errors.As(err, &exited) || exited.ExitCode() != exitCode || !strings.Contains(string(out), window) {
 		t.Fatalf("child did not exit at %s (want code %d): %v\n%s", window, exitCode, err, out)
 	}
-	if strings.Contains(string(out), notificationMarker) {
-		t.Fatalf("notifier ran before the injected exit:\n%s", out)
+	var wakeup workflows.Wakeup
+	output := string(out)
+	if window != crashAfterNotify {
+		if strings.Contains(output, notificationMarker) {
+			t.Fatalf("notifier ran before the injected exit:\n%s", out)
+		}
+		return wakeup
 	}
+	beforeExit, _, _ := strings.Cut(output, window+"\n")
+	_, delivered, found := strings.Cut(beforeExit, notificationMarker)
+	if !found || strings.Count(output, notificationMarker) != 1 {
+		t.Fatalf("expected one delivered wakeup before exit:\n%s", out)
+	}
+	payload, _, _ := strings.Cut(delivered, "\n")
+	check(t, json.Unmarshal([]byte(payload), &wakeup))
+	run, found, err := f.app.client.Find(t.Context(), f.handle.ID())
+	check(t, err)
+	if !found || wakeup.RunID != run.ID || wakeup.Queue != run.Queue || wakeup.At.IsZero() {
+		t.Fatalf("unexpected delivered wakeup: %+v", wakeup)
+	}
+	return wakeup
 }
 
 func TestT08CrashHelper(t *testing.T) {
@@ -201,15 +300,19 @@ func TestT08CrashHelper(t *testing.T) {
 	if window == "" {
 		t.Skip("subprocess only")
 	}
-	if window != crashApply && window != crashNotify {
-		t.Fatal("unknown T08 crash window")
-	}
 	ctx := t.Context()
 	db, err := (testdatabase.Connection{Dialect: os.Getenv("GALA_T08_DIALECT"), DSN: os.Getenv("GALA_T08_DSN")}).Open()
 	check(t, err)
-	a := connectRecoveryApp(t, db, workflows.WithNotifier(workflows.NotifierFunc(func(context.Context, workflows.Wakeup) error {
-		fmt.Fprintln(os.Stdout, notificationMarker)
-		return nil
+	var delivered bool
+	a := connectRecoveryApp(t, db, workflows.WithNotifier(workflows.NotifierFunc(func(_ context.Context, wakeup workflows.Wakeup) error {
+		// The subprocess pipe is the test notification transport.
+		payload, err := json.Marshal(wakeup)
+		if err != nil {
+			return err
+		}
+		_, err = fmt.Fprintf(os.Stdout, "%s%s\n", notificationMarker, payload)
+		delivered = err == nil
+		return err
 	})))
 	switch window {
 	case crashApply:
@@ -246,6 +349,15 @@ func TestT08CrashHelper(t *testing.T) {
 			return bound.submitRevision(txCtx, os.Getenv("GALA_T08_TASK"), "v2")
 		})
 		check(t, err)
+	case crashAfterNotify:
+		check(t, a.submitRevision(ctx, os.Getenv("GALA_T08_TASK"), "v2"))
+		if !delivered {
+			t.Fatal("revision committed without delivering its wakeup")
+		}
+		fmt.Fprintln(os.Stdout, crashAfterNotify)
+		os.Exit(crashAfterNotifyCode)
+	default:
+		t.Fatal("unknown T08 crash window")
 	}
 	t.Fatal("crash hook was not reached")
 }
