@@ -79,6 +79,12 @@ HTTP 验收使用示例的案件会话和应用内下载直链。外部身份提
 - 新启动的实例显式使用 V2 引用，在新等待点办理。V1 Worker 无法领取该实例。
 - V1 显式结转后，源实例保留 V1 定义、等待历史和结转记录，目标 Run 使用 V2 及新的 Token。旧 Token 投给目标时不会入队。使用不同定义版本的流程图投影实例会返回错误。
 
+`TestT10MultiProcessRollingUpgrade` 使用同一测试可执行文件启动独立进程，分别运行只注册 V1、同时注册 V1/V2、只注册 V2 的 Worker。每个进程用自己的连接扫描同一持久化数据库。
+
+- 发布时先启动替换进程，再停止旧进程。兼容 Worker 重放旧实例的 V1 快照和原等待点，新实例使用 V2 定义。
+- 模拟回滚时停止新建 V2 实例和 V2-only Worker，恢复 V1-only Worker，并保留兼容 Worker。已有 V1、已有 V2 和回滚期新建的 V1 都可完成。
+- 恢复发布后先停止创建 V1 实例。通过分页查询确认仍有等待中的 V1 时拒绝退役。最后一个 V1 显式结转，确认没有待处理或可重试的 V1，唯一开放的待办属于结转后的 V2。退出所有支持 V1 的进程后，仅由 V2-only Worker 完成结转实例和新实例，旧 Journal 仍可查询和投影。
+
 ### T11 数据保留与清理
 
 从本模块运行 `GOWORK=off go test -race -count=1 -run '^TestT11' -v ./examples/institution-review`。设置 `WORKFLOWS_APPROVAL_POSTGRES_DSN` 可用专用 PostgreSQL schema 复跑。
